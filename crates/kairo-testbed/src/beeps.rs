@@ -200,21 +200,21 @@ impl Beeper {
 /// it has settled: the logs need their `b` and `v` lines in order.
 #[derive(Debug, Clone, Default)]
 pub struct InOrder {
-    sent: std::collections::BTreeSet<u64>,
+    sent: std::collections::BTreeMap<u64, Beep>,
     settled: std::collections::BTreeMap<u64, Played>,
 }
 
 impl InOrder {
-    /// Beep `index` was handed to the stream.
-    pub fn sent(&mut self, index: u64) {
-        self.sent.insert(index);
+    /// `beep` was handed to the stream.
+    pub fn sent(&mut self, beep: Beep) {
+        self.sent.insert(beep.index, beep);
     }
 
     /// `played` settled; returns every beep now due, in order.
     pub fn settle(&mut self, played: Played) -> Vec<Played> {
         self.settled.insert(played.beep.index, played);
         let mut out = Vec::new();
-        while let Some(&first) = self.sent.first() {
+        while let Some(&first) = self.sent.keys().next() {
             let Some(p) = self.settled.remove(&first) else {
                 break;
             };
@@ -224,10 +224,17 @@ impl InOrder {
         out
     }
 
-    /// Everything settled but held, in order, at the end.
+    /// Every beep left at the end, in order: settled ones as they settled, and ones the stream
+    /// never reported (it stopped) as unplayed.
     pub fn rest(&mut self) -> Vec<Played> {
-        self.sent.clear();
-        std::mem::take(&mut self.settled).into_values().collect()
+        let mut out = std::mem::take(&mut self.settled);
+        for (index, beep) in std::mem::take(&mut self.sent) {
+            out.entry(index).or_insert(Played {
+                beep,
+                played_hns: None,
+            });
+        }
+        out.into_values().collect()
     }
 }
 
@@ -335,7 +342,7 @@ mod tests {
         };
         let mut order = InOrder::default();
         for i in 1..=4 {
-            order.sent(i);
+            order.sent(played(i).beep);
         }
         assert!(order.settle(played(2)).is_empty());
         let due: Vec<u64> = order
@@ -345,8 +352,9 @@ mod tests {
             .collect();
         assert_eq!(due, [1, 2]);
         assert!(order.settle(played(4)).is_empty());
+        // Beep 3 never settled (the stream stopped): it comes out unplayed, in its place.
         let rest: Vec<u64> = order.rest().iter().map(|p| p.beep.index).collect();
-        assert_eq!(rest, [4]);
+        assert_eq!(rest, [3, 4]);
     }
 
     #[test]

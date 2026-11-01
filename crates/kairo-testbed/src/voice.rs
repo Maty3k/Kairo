@@ -94,12 +94,13 @@ pub fn run(config: &ToneConfig) -> u8 {
             if target >= end || target > now + LEAD_HNS {
                 break;
             }
-            audio.beep(Beep {
+            let beep = Beep {
                 index: next,
                 frame: 0,
                 target_hns: target,
-            });
-            order.sent(next);
+            };
+            audio.beep(beep);
+            order.sent(beep);
             next += 1;
         }
         for report in audio.reports() {

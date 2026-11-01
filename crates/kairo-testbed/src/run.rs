@@ -529,12 +529,13 @@ impl Ctx<'_> {
                 if target_hns > now + LEAD_HNS {
                     break;
                 }
-                audio.beep(Beep {
+                let beep = Beep {
                     index: self.beeps.next,
                     frame: flash,
                     target_hns,
-                });
-                self.beeps.order.sent(self.beeps.next);
+                };
+                audio.beep(beep);
+                self.beeps.order.sent(beep);
                 self.beeps.next += 1;
             }
         }
