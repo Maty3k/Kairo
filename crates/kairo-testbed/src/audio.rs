@@ -79,6 +79,16 @@ impl Audio {
     }
 }
 
+impl Drop for Audio {
+    /// A run that ends on an error still stops the stream and its thread.
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The thread's body: open the device, then fill its buffer on each event until told to stop.
 fn stream(
     hz: u32,
