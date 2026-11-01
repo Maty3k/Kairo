@@ -401,6 +401,19 @@ impl VsyncPacer {
             .presented(frame, target_hns, present_id, present_hns, false);
     }
 
+    /// When a future frame should first show, on the cadence as it stands: k vblanks a frame
+    /// after the last frame shown (or drawn), on the latest grid (README §4.7: the last known
+    /// vblank plus whole refresh periods). `None` before frame 0 or for a frame already drawn.
+    pub fn predict(&self, frame: u64) -> Option<i64> {
+        let grid = self.shown.grid().or(self.dwm_grid)?;
+        let (previous, last_target) = self.last?;
+        let (from, v) = match self.shown.last_shown() {
+            Some((shown, v)) if shown == previous => (shown, v),
+            _ => (previous, last_target),
+        };
+        (frame > previous).then(|| grid.time_of(v + self.k * (frame - from) as i64))
+    }
+
     /// The frames still waiting for statistics at the end: their display times are unknown.
     pub fn finish(&mut self) -> Vec<Resolved> {
         self.shown.finish()
@@ -728,6 +741,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn future_frames_are_predicted_on_the_cadence() {
+        let mut pacer = VsyncPacer::new(2, HZ180, 0);
+        assert_eq!(pacer.predict(10), None);
+        pacer.on_dwm_vblank(0, 0);
+        let Step::Frame {
+            frame, target_hns, ..
+        } = pacer.next(1)
+        else {
+            panic!("warm-up")
+        };
+        assert_eq!(frame, 0);
+        pacer.presented(0, target_hns, 1, 2);
+        // Frame 0 at vblank 1, so frame 180 at vblank 361.
+        assert!(near(pacer.predict(180).unwrap(), HZ180.times(361)));
+        assert_eq!(pacer.predict(0), None);
+        // Once frame 0 is reported a vblank late, the cadence follows it.
+        let stats = Stats {
+            present_count: 1,
+            present_refresh: 2,
+            sync_refresh: 2,
+            sync_hns: HZ180.times(2),
+        };
+        pacer.on_stats(stats);
+        assert!(near(pacer.predict(180).unwrap(), HZ180.times(362)));
     }
 
     #[test]

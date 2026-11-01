@@ -16,12 +16,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kairo_core::testbed_log::{
-    Event, Miss, Mode, Pace, TESTBED_LOG_HEADER, TestbedHeader, TestbedRecord,
+    BeepRecord, Event, Miss, Mode, Pace, TESTBED_LOG_HEADER, TestbedHeader, TestbedRecord,
 };
-use kairo_core::testsig::{Options, PATTERN_VERSION, Patches, Scene, Size};
+use kairo_core::testsig::{BEEP_PEAK_DBFS, Options, PATTERN_VERSION, Patches, Scene, Size, Tone};
 use kairo_core::timeline::HNS_PER_SECOND;
 use kairo_display::DisplayTarget;
 
+use crate::audio::{Audio, Report};
+use crate::beeps::{Beep, InOrder, LEAD_HNS, Played};
 use crate::cli::{self, Config, Hdr, exit};
 use crate::draw::{self, Format, Plan};
 use crate::gpu::{self, Chain, Gpu, PresentError};
@@ -140,6 +142,18 @@ impl Log {
         self.write(TestbedRecord::Miss(frame, miss).line());
     }
 
+    fn beep(&mut self, played: Played) {
+        self.write(
+            TestbedRecord::Beep(BeepRecord {
+                beep: played.beep.index,
+                flash_frame: played.beep.frame,
+                target_hns: played.beep.target_hns,
+                played_hns: played.played_hns,
+            })
+            .line(),
+        );
+    }
+
     /// The `end` event; if frame 0 never came, the header still opens the log (with the time
     /// now), so the setup events parse.
     fn finish(&mut self) {
@@ -149,6 +163,15 @@ impl Log {
             self.start(platform::now_hns());
         }
     }
+}
+
+/// The game beeps (README §4.7): the audio stream, the next flash to aim at, and the beeps sent
+/// but not yet logged.
+struct Beeps {
+    audio: Option<Audio>,
+    /// Beep m is aimed at flash frame N_f = F·m, from m = 1.
+    next: u64,
+    order: InOrder,
 }
 
 /// What a run holds once it is set up. Fields drop in order: the swap chain (which leaves
@@ -169,6 +192,7 @@ struct Ctx<'a> {
     stdin_eof: Arc<AtomicBool>,
     next_check_hns: i64,
     fullscreen_lost: bool,
+    beeps: Beeps,
 }
 
 /// Sets the run up and runs it.
@@ -333,6 +357,14 @@ fn go(config: &Config, log: &mut Log) -> Result<(), Stop> {
         stdin_eof,
         next_check_hns: 0,
         fullscreen_lost: false,
+        beeps: Beeps {
+            // The stream starts now, so it runs well before the first beep's lead time.
+            audio: config
+                .beep
+                .then(|| Audio::start(Tone::Game.hz(), BEEP_PEAK_DBFS)),
+            next: 1,
+            order: InOrder::default(),
+        },
     };
     match (config.pace, k) {
         (Pace::Vsync, Some(k)) => vsync_loop(&mut ctx, k),
@@ -484,6 +516,70 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Hands the audio stream each flash's beep once the flash's predicted display time is
+    /// within [`LEAD_HNS`], and logs what the stream reports.
+    fn aim_beeps(&mut self, now: i64, predict: impl Fn(u64) -> Option<i64>) {
+        if let Some(audio) = &self.beeps.audio {
+            let flash_rate = u64::from(self.options.nominal_fps);
+            loop {
+                let flash = self.beeps.next * flash_rate;
+                let Some(target_hns) = predict(flash) else {
+                    break;
+                };
+                if target_hns > now + LEAD_HNS {
+                    break;
+                }
+                audio.beep(Beep {
+                    index: self.beeps.next,
+                    frame: flash,
+                    target_hns,
+                });
+                self.beeps.order.sent(self.beeps.next);
+                self.beeps.next += 1;
+            }
+        }
+        let reports = self
+            .beeps
+            .audio
+            .as_ref()
+            .map(Audio::reports)
+            .unwrap_or_default();
+        self.audio_reports(reports);
+    }
+
+    fn audio_reports(&mut self, reports: Vec<Report>) {
+        for report in reports {
+            match report {
+                Report::Played(played) => {
+                    for p in self.beeps.order.settle(played) {
+                        self.log.beep(p);
+                    }
+                }
+                Report::DeviceChanged => self.log.event("audio_device_changed", &[]),
+                Report::Failed(message) => {
+                    // The video carries on without sound (README §4.7).
+                    self.log.event("audio_failed", &[]);
+                    eprintln!("testbed: audio: {message}");
+                    if let Some(audio) = self.beeps.audio.take() {
+                        let rest = audio.stop();
+                        self.audio_reports(rest);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stops the stream and logs every beep sent.
+    fn stop_beeps(&mut self) {
+        if let Some(audio) = self.beeps.audio.take() {
+            let rest = audio.stop();
+            self.audio_reports(rest);
+        }
+        for p in self.beeps.order.rest() {
+            self.log.beep(p);
+        }
+    }
+
     fn end_hns(&self, start_hns: i64) -> i64 {
         start_hns.saturating_add(i64::from(self.config.seconds).saturating_mul(HNS_PER_SECOND))
     }
@@ -532,6 +628,7 @@ fn vsync_loop(ctx: &mut Ctx<'_>, k: u32) -> Result<(), Stop> {
             },
             None => {}
         }
+        ctx.aim_beeps(now, |flash| pacer.predict(flash));
         match pacer.next(platform::now_hns()) {
             Step::Warmup => {
                 ctx.chain.draw(&black);
@@ -568,6 +665,7 @@ fn vsync_loop(ctx: &mut Ctx<'_>, k: u32) -> Result<(), Stop> {
     for r in pacer.finish() {
         ctx.log.frame(r, Miss::Vblank);
     }
+    ctx.stop_beeps();
     Ok(())
 }
 
@@ -594,6 +692,12 @@ fn timer_loop(ctx: &mut Ctx<'_>) -> Result<(), Stop> {
                 ctx.log.frame(r, Miss::Slot);
             }
         }
+        // A frame shows at the first vblank at or after its slot.
+        let grid = shown.grid();
+        ctx.aim_beeps(now, |flash| {
+            let slot = pacer.slot_time(flash);
+            Some(grid.map_or(slot, |g| g.time_of(g.at_or_after(slot))))
+        });
         let Step::Frame {
             frame,
             target_hns,
@@ -638,5 +742,6 @@ fn timer_loop(ctx: &mut Ctx<'_>) -> Result<(), Stop> {
     for r in shown.finish() {
         ctx.log.frame(r, Miss::Slot);
     }
+    ctx.stop_beeps();
     Ok(())
 }
