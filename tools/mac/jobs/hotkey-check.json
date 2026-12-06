@@ -1,0 +1,1 @@
+{"id":"hotkey-check","cmd":["C:\\kairo\\bin\\current\\kairo-hotkey-probe.exe","check"],"cwd":null,"max_seconds":30,"abort_on_input":true,"window":"hidden"}
