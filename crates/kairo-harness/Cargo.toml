@@ -1,6 +1,6 @@
 [package]
 name = "kairo-harness"
-description = "M1's Windows orchestrator behind pc harness: displays, and gate 2's capture (research 16 §8)."
+description = "M1's Windows orchestrator behind pc harness: displays, gate 2's capture and gate 1's PC corpus (research 16 §7-8)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

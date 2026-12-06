@@ -6,8 +6,8 @@
 # House rules (CLAUDE.md; docs/PLAN.md Appendix A): run "pc status" first. BUSY means the owner
 # may be playing, so work on the Mac. Every verb except status, doctor and ssh checks the busy
 # state on the PC itself and refuses unless --force, which needs the owner's OK in this session.
-# harness capture's two read-only steps (harness-pre and harness-events) never refuse: they
-# change nothing, and the reset check must run whatever the owner is doing.
+# harness capture's and harness corpus's two read-only steps (harness-pre and harness-events)
+# never refuse: they change nothing, and the reset check must run whatever the owner is doing.
 #
 # How it works: a remote verb pipes "prelude + tools/mac/remote/lib.ps1 + <verb>.ps1" over ssh
 # into '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -NonInteractive ... -EncodedCommand
@@ -1258,15 +1258,16 @@ harness_capture() {
 }
 
 # Decodes the fetched Base64 key $2 into $1/$3, checked with jq program $4 (none for text).
+# harness capture and harness corpus both keep their reports with it.
 harness_keep() {
     local dir=$1 key=$2 name=$3 check=$4 value tmp
     value=$(kv_get "$key")
     [ -n "$value" ] || return 0
     tmp=$(mktemp "$dir/.$name.XXXXXX") || die "mktemp failed"
     register_temp "$tmp"
-    printf '%s' "$value" | /usr/bin/base64 -D >"$tmp" 2>/dev/null || die "harness capture: $name isn't Base64"
+    printf '%s' "$value" | /usr/bin/base64 -D >"$tmp" 2>/dev/null || die "harness: the fetched $name isn't Base64"
     if [ -n "$check" ]; then
-        /usr/bin/jq -e "$check" "$tmp" >/dev/null 2>&1 || die "harness capture: $name isn't the expected report"
+        /usr/bin/jq -e "$check" "$tmp" >/dev/null 2>&1 || die "harness: the fetched $name isn't the expected report"
     fi
     mv -f "$tmp" "$dir/$name" || die "cannot write $dir/$name"
 }
@@ -1297,7 +1298,7 @@ harness_keep_clip() {
 # carries the good clips' SPS as fields, never bytes (M1:74, M1:195).
 
 # The job's max_seconds for the presets $1, as crates/kairo-harness/src/corpus.rs's max_seconds()
-# computes them (its test pins the same numbers): change both together.
+# computes them: change both together (its test the_limits_fit_the_job reads these lines).
 corpus_max_seconds() {
     case "$1" in
     1080p60,1440p60) printf '2040\n' ;;

@@ -10,8 +10,9 @@ publish.workspace = true
 
 [features]
 default = ["dev-tools"]
-# The CLI decoder, which spawns an FFmpeg given with --ffmpeg (research 16 README section 3.3).
-# Never in a shipped build.
+# The CLI decoder, which spawns an FFmpeg given with --ffmpeg (research 16 README section 3.3),
+# and the corpus verbs, which spawn one too and, for corpus check --ffprobe, an ffprobe (section
+# 6.1). Never in a shipped build: ffprobe never ships (M1).
 dev-tools = []
 
 [dependencies]

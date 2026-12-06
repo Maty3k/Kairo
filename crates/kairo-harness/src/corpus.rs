@@ -236,7 +236,10 @@ pub struct Ended {
 
 /// What the build's end means: a hang, a read-back that failed (an AMF session's log lacks a
 /// line, `readback_failed`, while FFmpeg itself didn't fail: kairo-verify's last message,
-/// `message`, says which), or kairo-verify's own exit.
+/// `message`, says which), or kairo-verify's own exit. A failed read-back stops the run before
+/// the corpus is judged (README §8.5), as the capture's does, even after a build that ended 0:
+/// kairo-verify checks the same lines, so the two disagreeing is itself a reason to trust
+/// nothing.
 pub fn build_outcome(
     ended: Ended,
     message: Option<&str>,
@@ -252,11 +255,11 @@ pub fn build_outcome(
     let ffmpeg_failed =
         message.is_some_and(|m| m.contains(FFMPEG_FAILED) || m.contains(FFMPEG_DIDNT_START));
     match ended.code {
-        Some(0) => Ok(()),
-        Some(3) if readback_failed && !ffmpeg_failed => Err(Outcome::new(
+        Some(0 | 3) if readback_failed && !ffmpeg_failed => Err(Outcome::new(
             exit::READBACK,
             "an AMF session's log lacks a line the read-back needs: nothing is verified",
         )),
+        Some(0) => Ok(()),
         Some(3) if ffmpeg_failed => fail("FFmpeg failed in the corpus build: did AMF open?"),
         Some(3) => fail("the corpus build failed: build.err names the step"),
         Some(2) => Err(Outcome::new(
@@ -695,9 +698,18 @@ mod tests {
         assert_eq!(max_seconds(&BOTH), 2_040);
         assert_eq!(max_seconds(&[Output::P1080]), 1_850);
         assert_eq!(max_seconds(&[Output::P1440]), 380);
+        // pc's own table holds the same numbers, so a limit changed here alone fails this test
+        // instead of a job that kairo-devrun stops before the harness's own limits.
+        let pc = include_str!("../../../tools/mac/pc");
         for presets in [&BOTH[..], &[Output::P1080], &[Output::P1440]] {
             // Two kills, the build's and the check's, each wait up to 2 s more.
             assert!(total_limit_s(presets) + 2 * 2 < max_seconds(presets));
+            let line = format!(
+                "    {}) printf '{}\\n' ;;",
+                presets_arg(presets),
+                max_seconds(presets)
+            );
+            assert!(pc.contains(&line), "tools/mac/pc lacks {line:?}");
         }
         // Where the limits are long, a hang is caught well before them.
         for presets in [&BOTH[..], &[Output::P1080]] {
@@ -741,6 +753,9 @@ mod tests {
         let code = |e: Ended, message: Option<&str>, readback: bool| {
             build_outcome(e, message, readback).map_err(|o| o.code)
         };
+        // A build kairo-verify passed whose sessions the harness can't read back: nothing is
+        // judged, as after a capture whose log lacks a line.
+        assert_eq!(code(ended(0), None, true), Err(exit::READBACK));
         // A log without a line, FFmpeg having run: the read-back failed.
         assert_eq!(
             code(
