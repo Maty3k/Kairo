@@ -14,7 +14,8 @@
 //! For `corpus build`: 0 built, 2 usage (an `--out` folder that exists included), 3 a step
 //! failed (FFmpeg, or what its log shows), 4 a file couldn't be written. For `corpus check`: 0
 //! every clip behaves, 1 one doesn't, 2 usage, 3 the corpus can't be judged (no manifest, a
-//! missing clip or expect file, an FFmpeg that won't start), 4 a report couldn't be written.
+//! missing clip or expect file, an FFmpeg or an `--ffprobe` that won't start), 4 a report
+//! couldn't be written; what `--ffprobe` finds is a warning and never changes the exit code.
 //! Messages and reports name the file only.
 
 use std::ffi::{OsStr, OsString};
@@ -26,7 +27,7 @@ use std::str::FromStr;
 use kairo_core::testbed_log::{TestbedLog, ToneLog};
 use kairo_core::testsig::Curve;
 
-use crate::corpus::Encoder;
+use crate::corpus::{Encoder, Preset};
 use crate::expect::Expect;
 use crate::mutate::{MutateError, Op};
 use crate::profile::{Plan, Profile};
@@ -50,9 +51,11 @@ pub const USAGE: &str =
                           (frames on stdout; mix, game, mic and voice.wav in DIR)
        kairo-verify corpus build --encoder h264_amf|h264_mf|h264_videotoolbox|ipcm
                                  --ffmpeg PATH [--hw-index N [--hw-device VVVV:DDDD]]
-                                 [--finishing h264_metadata] --out DIR
+                                 [--presets 1080p60,1440p60] [--finishing h264_metadata]
+                                 --out DIR
                           (h264_amf needs --hw-index)
-       kairo-verify corpus check DIR [--ffmpeg PATH]
+       kairo-verify corpus check DIR [--ffmpeg PATH] [--ffprobe PATH]
+                          (--ffprobe: the PC's cross-check of the parser; never shipped)
        kairo-verify --version | --help
 profiles: test capture smoke engine share discord whatsapp reels original
 defects: drop[@K] dup[@K] judder corrupt-bars bars-sparse unreadable (video);
@@ -120,12 +123,14 @@ enum Command {
         ffmpeg: PathBuf,
         hw_index: Option<u32>,
         hw_device: Option<String>,
+        presets: Vec<Preset>,
         finishing: bool,
         out: PathBuf,
     },
     CorpusCheck {
         dir: PathBuf,
         decoder: DecoderChoice,
+        ffprobe: Option<PathBuf>,
     },
     Version,
     Help,
@@ -526,7 +531,7 @@ fn parse_corpus(rest: &[OsString]) -> Result<Command, String> {
         return Err(usage());
     };
     let (mut encoder, mut ffmpeg, mut hw_index, mut out, mut dir) = (None, None, None, None, None);
-    let (mut hw_device, mut finishing) = (None, false);
+    let (mut hw_device, mut finishing, mut presets, mut ffprobe) = (None, false, None, None);
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         let flag = word.to_str().unwrap_or_default();
@@ -572,12 +577,12 @@ fn parse_corpus(rest: &[OsString]) -> Result<Command, String> {
                 Some("h264_metadata") => finishing = true,
                 _ => return Err(format!("--finishing takes h264_metadata\n{USAGE}")),
             },
-            "--ffprobe" => {
-                return Err(
-                    "--ffprobe, the PC's cross-check of the parser, comes with research 16's PR 9"
-                        .to_owned(),
-                );
+            "--presets" => {
+                let list = value("--presets")?.to_str().unwrap_or_default();
+                presets =
+                    Some(crate::corpus::parse_presets(list).map_err(|e| format!("{e}\n{USAGE}"))?);
             }
+            "--ffprobe" => ffprobe = Some(PathBuf::from(value("--ffprobe")?)),
             _ if flag.starts_with('-') && flag.len() > 1 => {
                 let name = OsStr::new(flag.split('=').next().unwrap_or_default());
                 return Err(format!("unknown option {}\n{USAGE}", shown(name)));
@@ -591,6 +596,11 @@ fn parse_corpus(rest: &[OsString]) -> Result<Command, String> {
             if dir.is_some() {
                 return Err(format!(
                     "corpus build makes its folder: give it as --out DIR\n{USAGE}"
+                ));
+            }
+            if ffprobe.is_some() {
+                return Err(format!(
+                    "--ffprobe goes with corpus check, which compares the clips with it\n{USAGE}"
                 ));
             }
             let encoder =
@@ -610,6 +620,7 @@ fn parse_corpus(rest: &[OsString]) -> Result<Command, String> {
                 ffmpeg,
                 hw_index,
                 hw_device,
+                presets: presets.unwrap_or_else(crate::corpus::all_presets),
                 finishing,
                 out,
             })
@@ -620,9 +631,10 @@ fn parse_corpus(rest: &[OsString]) -> Result<Command, String> {
                 || out.is_some()
                 || hw_device.is_some()
                 || finishing
+                || presets.is_some()
             {
                 return Err(format!(
-                    "corpus check takes the corpus folder and --ffmpeg PATH\n{USAGE}"
+                    "corpus check takes the corpus folder, --ffmpeg PATH and --ffprobe PATH; the manifest says the rest\n{USAGE}"
                 ));
             }
             let dir =
@@ -633,7 +645,11 @@ fn parse_corpus(rest: &[OsString]) -> Result<Command, String> {
                     "corpus check needs --ffmpeg PATH: the linked decoder is Windows-only\n{USAGE}"
                 ));
             }
-            Ok(Command::CorpusCheck { dir, decoder })
+            Ok(Command::CorpusCheck {
+                dir,
+                decoder,
+                ffprobe,
+            })
         }
         _ => Err(usage()),
     }
@@ -646,6 +662,7 @@ struct CorpusBuild<'a> {
     ffmpeg: &'a Path,
     hw_index: Option<u32>,
     hw_device: Option<&'a str>,
+    presets: &'a [Preset],
     finishing: bool,
     folder: &'a Path,
 }
@@ -658,6 +675,7 @@ fn corpus_build(settings: CorpusBuild<'_>, out: &mut dyn Write, err: &mut dyn Wr
         ffmpeg: settings.ffmpeg,
         hw_index: settings.hw_index,
         hw_device: settings.hw_device,
+        presets: settings.presets,
         finishing: settings.finishing,
         out: settings.folder,
     };
@@ -677,6 +695,7 @@ fn corpus_build(settings: CorpusBuild<'_>, out: &mut dyn Write, err: &mut dyn Wr
 fn corpus_check(
     dir: &Path,
     choice: &DecoderChoice,
+    ffprobe: Option<&Path>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -700,6 +719,7 @@ fn corpus_check(
     let check = crate::corpus::check::Check {
         dir,
         decoder: &decoder,
+        ffprobe,
     };
     let result = check.run(&mut |line| {
         let _ = writeln!(out, "{line}");
@@ -1249,6 +1269,7 @@ pub fn run_with(
             ffmpeg,
             hw_index,
             hw_device,
+            presets,
             finishing,
             out: folder,
         }) => corpus_build(
@@ -1257,6 +1278,7 @@ pub fn run_with(
                 ffmpeg: &ffmpeg,
                 hw_index,
                 hw_device: hw_device.as_deref(),
+                presets: &presets,
                 finishing,
                 folder: &folder,
             },
@@ -1264,7 +1286,11 @@ pub fn run_with(
             err,
         ),
         #[cfg(feature = "dev-tools")]
-        Ok(Command::CorpusCheck { dir, decoder }) => corpus_check(&dir, &decoder, out, err),
+        Ok(Command::CorpusCheck {
+            dir,
+            decoder,
+            ffprobe,
+        }) => corpus_check(&dir, &decoder, ffprobe.as_deref(), out, err),
         Ok(command) => check(command, out, err),
         Err(message) => {
             let _ = writeln!(err, "{message}");
@@ -1410,6 +1436,7 @@ mod tests {
             for line in [
                 "corpus build --encoder h264_amf --ffmpeg f --hw-index 1 --out c",
                 "corpus check c --ffmpeg f",
+                "corpus check c --ffmpeg f --ffprobe p",
                 "check a.mp4 --profile engine --ffmpeg f",
                 "check a.mp4 --profile engine --decoder cli",
             ] {
@@ -1425,6 +1452,7 @@ mod tests {
                     ffmpeg: PathBuf::from("f"),
                     hw_index: Some(1),
                     hw_device: None,
+                    presets: vec![Preset::P1080, Preset::P1440],
                     finishing: false,
                     out: PathBuf::from("c"),
                 })
@@ -1438,15 +1466,38 @@ mod tests {
                     ffmpeg: PathBuf::from("f"),
                     hw_index: Some(0),
                     hw_device: Some("1002:7550".to_owned()),
+                    presets: vec![Preset::P1080, Preset::P1440],
                     finishing: true,
                     out: PathBuf::from("c"),
                 })
             );
+            // --presets in any order comes back in order; one alone is a corpus of its own.
+            for (list, want) in [
+                ("1440p60,1080p60", vec![Preset::P1080, Preset::P1440]),
+                ("1440p60", vec![Preset::P1440]),
+                ("1080p60", vec![Preset::P1080]),
+            ] {
+                let line =
+                    format!("corpus build --encoder ipcm --ffmpeg f --presets {list} --out c");
+                assert!(
+                    matches!(parse_args(&args(&line)), Ok(Command::CorpusBuild { ref presets, .. }) if *presets == want),
+                    "{line}"
+                );
+            }
             assert_eq!(
                 parse_args(&args("corpus check c --ffmpeg f")),
                 Ok(Command::CorpusCheck {
                     dir: PathBuf::from("c"),
                     decoder: DecoderChoice::Cli(PathBuf::from("f")),
+                    ffprobe: None,
+                })
+            );
+            assert_eq!(
+                parse_args(&args("corpus check c --ffprobe p --ffmpeg f")),
+                Ok(Command::CorpusCheck {
+                    dir: PathBuf::from("c"),
+                    decoder: DecoderChoice::Cli(PathBuf::from("f")),
+                    ffprobe: Some(PathBuf::from("p")),
                 })
             );
             // --ffmpeg alone means the cli decoder; --decoder wins over it.
@@ -1587,7 +1638,15 @@ mod tests {
             "corpus check c --ffmpeg f --finishing h264_metadata",
             "corpus check --ffmpeg f",
             "corpus check c --ffmpeg f --encoder ipcm",
-            "corpus check c --ffmpeg f --ffprobe p",
+            "corpus check c --ffmpeg f --presets 1080p60",
+            "corpus check c --ffmpeg f --ffprobe",
+            "corpus build --encoder ipcm --ffmpeg f --ffprobe p --out c",
+            "corpus build --encoder ipcm --ffmpeg f --presets --out c",
+            "corpus build --encoder ipcm --ffmpeg f --presets 720p60 --out c",
+            "corpus build --encoder ipcm --ffmpeg f --presets 1080p60,1080p60 --out c",
+            "corpus build --encoder ipcm --ffmpeg f --presets 1080p60, --out c",
+            "corpus build --encoder ipcm --ffmpeg f --presets , --out c",
+            "check a.mp4 --profile engine --ffprobe p",
             "--version extra",
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");

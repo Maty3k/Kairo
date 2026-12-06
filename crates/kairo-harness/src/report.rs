@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::phases::{Phase, exit};
 use crate::prune::Pruned;
@@ -101,6 +102,44 @@ pub struct AdapterFacts {
     pub matches: Option<bool>,
 }
 
+/// The pinned FFmpeg build, from `KAIRO-PIN.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct Pin {
+    /// The build's asset name.
+    pub asset: Option<String>,
+    /// Its SHA-256.
+    pub sha256: Option<String>,
+    /// When the bootstrap installed it.
+    pub installed_utc: Option<String>,
+    /// `LGPL` when the asset name says so, else `unknown`.
+    pub licence: String,
+}
+
+/// The pin in `KAIRO-PIN.json`'s `text` (`None`: missing or unreadable).
+pub fn pin(text: Option<&str>) -> Pin {
+    let Some(json) =
+        text.and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+    else {
+        return Pin {
+            licence: "unknown".to_owned(),
+            ..Pin::default()
+        };
+    };
+    let field = |key: &str| json.get(key).and_then(Value::as_str).map(str::to_owned);
+    let asset = field("asset");
+    Pin {
+        licence: if asset.as_deref().is_some_and(|a| a.contains("-lgpl-")) {
+            "LGPL"
+        } else {
+            "unknown"
+        }
+        .to_owned(),
+        asset,
+        sha256: field("sha256"),
+        installed_utc: field("installed_utc"),
+    }
+}
+
 /// FFmpeg's build and run.
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct FfmpegFacts {
@@ -182,6 +221,8 @@ pub struct VerifyFacts {
 pub struct Report {
     /// The format's version: 1.
     pub kairo_harness: u32,
+    /// The verb that wrote it: `run`.
+    pub verb: &'static str,
     /// This program's version.
     pub tool: &'static str,
     /// The run's id.
@@ -229,6 +270,7 @@ impl Report {
     pub fn new(run_id: &str, started_utc: String, request: Asked) -> Report {
         Report {
             kairo_harness: 1,
+            verb: "run",
             tool: env!("CARGO_PKG_VERSION"),
             run_id: run_id.to_owned(),
             started_utc,
@@ -437,6 +479,7 @@ mod tests {
         assert_eq!(r.phases[5].outcome, PhaseOutcome::Skipped);
         let value: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
         assert_eq!(value["kairo_harness"], 1);
+        assert_eq!(value["verb"], "run");
         assert_eq!(value["adapter"]["match"], true);
         assert_eq!(value["phases"][3]["limit_s"], 60);
         let dir = std::env::temp_dir().join(format!("kairo-harness-report-{}", std::process::id()));
@@ -444,6 +487,19 @@ mod tests {
         r.write(&dir).unwrap();
         assert!(dir.join(REPORT).is_file() && !dir.join("harness.json.tmp").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_ffmpeg_pin() {
+        assert_eq!(pin(None).licence, "unknown");
+        assert_eq!(pin(Some("not json")), pin(None));
+        let text = "\u{feff}{\"asset\":\"ffmpeg-n9.0.2-17-g2a571b6068-win64-lgpl-shared-9.0.zip\",\"sha256\":\"ab\",\"installed_utc\":\"2026-10-24T00:00:00Z\"}";
+        let p = pin(Some(text));
+        assert_eq!(p.licence, "LGPL");
+        assert_eq!(p.sha256.as_deref(), Some("ab"));
+        assert_eq!(p.installed_utc.as_deref(), Some("2026-10-24T00:00:00Z"));
+        let gpl = pin(Some("{\"asset\":\"ffmpeg-n9.0.2-win64-gpl-shared.zip\"}"));
+        assert_eq!((gpl.licence.as_str(), gpl.sha256), ("unknown", None));
     }
 
     #[test]

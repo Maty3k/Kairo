@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
+#[cfg(feature = "dev-tools")]
+use crate::Report;
 use crate::checks::Finding;
 use crate::profile::{CONTENT_CHECKS, STRUCTURE_CHECKS};
 
@@ -275,6 +277,7 @@ fn a_relative_ffmpeg_is_found_from_the_callers_folder() {
             ffmpeg,
             hw_index: None,
             hw_device: None,
+            presets: &Preset::ALL,
             finishing: false,
             out: std::path::Path::new("corpus"),
         }
@@ -551,6 +554,7 @@ fn the_pc_calibrates_and_manifests_round_trip() {
         encoder: "ipcm".to_owned(),
         ffmpeg: "8.0.1".to_owned(),
         finishing: Vec::new(),
+        presets: all_presets(),
         calibration: [(
             CALIBRATED.to_owned(),
             Calibration {
@@ -595,6 +599,7 @@ fn the_ci_corpus_builds_and_behaves() {
         ffmpeg: &ffmpeg,
         hw_index: None,
         hw_device: None,
+        presets: &Preset::ALL,
         finishing: false,
         out: &dir,
     };
@@ -616,12 +621,18 @@ fn the_ci_corpus_builds_and_behaves() {
     let decoder = |clip: &std::path::Path| -> Box<dyn crate::decode::Decoder> {
         Box::new(crate::decode::cli::Cli::new(&ffmpeg, clip))
     };
+    // With KAIRO_FFPROBE, ffprobe reads every clip as the parser does.
+    let ffprobe = std::env::var_os("KAIRO_FFPROBE").map(std::path::PathBuf::from);
     let check = check::Check {
         dir: &dir,
         decoder: &decoder,
+        ffprobe: ffprobe.as_deref(),
     };
     let report = check.run(&mut |line| lines.push(line.to_owned())).unwrap();
     assert!(report.pass && report.complete, "{}", report.to_text());
+    if let Some(f) = &report.ffprobe {
+        assert_eq!(f.agree, report.clips.len(), "{}", report.to_text());
+    }
     assert!(dir.join(REPORT).exists());
     // A second build can't reuse the folder.
     assert_eq!(build.run(&mut |_| {}).map_err(|e| e.code), Err(2));
@@ -662,6 +673,7 @@ fn a_manifest_must_hold_this_builds_recipes() {
         encoder: encoder.to_string(),
         ffmpeg: "8.0.1".to_owned(),
         finishing: Vec::new(),
+        presets: all_presets(),
         adapter: None,
         calibration: BTreeMap::new(),
         clips: recipes(encoder).iter().map(|r| r.entry(encoder)).collect(),
@@ -782,4 +794,390 @@ fn hashes_and_drop_counts_tell_clips_apart() {
         judge(&dup1, Verdict::Fail, &counted(2, 1)).problems.len(),
         1
     );
+}
+
+#[test]
+fn presets_choose_the_clips() {
+    assert_eq!(
+        parse_presets("1440p60,1080p60"),
+        Ok(vec![Preset::P1080, Preset::P1440])
+    );
+    assert_eq!(parse_presets("1440p60"), Ok(vec![Preset::P1440]));
+    for bad in [
+        "",
+        "720p60",
+        "1080p60,",
+        "1080p60,1080p60",
+        "1080P60",
+        " 1080p60",
+    ] {
+        assert!(parse_presets(bad).is_err(), "{bad:?}");
+    }
+    for encoder in [Encoder::Amf, Encoder::VideoToolbox, Encoder::Ipcm] {
+        let all: Vec<&str> = recipes(encoder).iter().map(|r| r.name).collect();
+        let names = |presets: &[Preset]| -> Vec<&str> {
+            recipes_for(encoder, presets)
+                .iter()
+                .map(|r| r.name)
+                .collect()
+        };
+        assert_eq!(names(&Preset::ALL), all, "{encoder}");
+        // 1440p60 is High's good clip alone; 1080p60 is every other clip, all made from
+        // good-1080p60's recipe.
+        assert_eq!(names(&[Preset::P1440]), ["good-1440p60"], "{encoder}");
+        let p1080 = names(&[Preset::P1080]);
+        assert_eq!(p1080.len(), all.len() - 1, "{encoder}");
+        assert!(!p1080.contains(&"good-1440p60"));
+        assert_eq!(p1080[..2], ["good-1080p60", "good-hdr-1080p60"]);
+    }
+}
+
+#[test]
+fn a_manifest_says_its_presets() {
+    let manifest = |presets: Vec<Preset>| Manifest {
+        kairo_corpus: VERSION,
+        pattern: 1,
+        encoder: "h264_amf".to_owned(),
+        ffmpeg: "n9.0.2-17-g2a571b6068".to_owned(),
+        finishing: Vec::new(),
+        presets: presets.clone(),
+        adapter: None,
+        calibration: BTreeMap::new(),
+        clips: recipes_for(Encoder::Amf, &presets)
+            .iter()
+            .map(|r| r.entry(Encoder::Amf))
+            .collect(),
+        missing: Vec::new(),
+    };
+    let high = manifest(vec![Preset::P1440]);
+    let text = serde_json::to_string(&high).unwrap();
+    assert!(
+        text.contains(r#""finishing":[],"presets":["1440p60"],"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Manifest>(&text).unwrap(), high);
+    let (_, entries) = expected(&high).unwrap();
+    assert_eq!(
+        entries.iter().map(|e| e.file.as_str()).collect::<Vec<_>>(),
+        ["good-1440p60.mp4"]
+    );
+    // A manifest from before the field holds both presets, as every corpus did.
+    let both = manifest(all_presets());
+    let old = serde_json::to_string(&both)
+        .unwrap()
+        .replace(r#""presets":["1080p60","1440p60"],"#, "");
+    assert_eq!(serde_json::from_str::<Manifest>(&old).unwrap(), both);
+    assert_eq!(
+        expected(&both).unwrap().1.len(),
+        recipes(Encoder::Amf).len()
+    );
+    // A clip of another preset, no preset, or one twice: refused.
+    let mut extra = manifest(vec![Preset::P1440]);
+    extra.clips.push(
+        recipes(Encoder::Amf)
+            .into_iter()
+            .find(|r| r.name == "drop1")
+            .unwrap()
+            .entry(Encoder::Amf),
+    );
+    assert!(
+        expected(&extra)
+            .unwrap_err()
+            .contains("drop1.mp4: not a clip of this corpus")
+    );
+    let mut none = manifest(vec![Preset::P1440]);
+    none.presets.clear();
+    assert!(expected(&none).unwrap_err().starts_with("presets"));
+    let mut twice = manifest(vec![Preset::P1440]);
+    twice.presets.push(Preset::P1440);
+    assert!(expected(&twice).unwrap_err().starts_with("presets"));
+    // 1080p60 alone leaves good-1440p60 out and is still whole.
+    let p1080 = manifest(vec![Preset::P1080]);
+    let (_, entries) = expected(&p1080).unwrap();
+    assert!(entries.iter().all(|e| e.file != "good-1440p60.mp4"));
+    assert_eq!(entries.len(), recipes(Encoder::Amf).len() - 1);
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn each_encoder_session_has_its_own_log() {
+    use super::build::encode_log_name;
+    // The names kairo-harness corpus reads AMF's sessions back from.
+    assert_eq!(
+        encode_log_name(Video::Good, Encoder::Amf),
+        "logs/good-h264_amf.log"
+    );
+    assert_eq!(
+        encode_log_name(Video::High, Encoder::Amf),
+        "logs/high-h264_amf.log"
+    );
+    assert_eq!(
+        encode_log_name(Video::Hdr(Curve::Natural), Encoder::Amf),
+        "logs/hdr-natural-h264_amf.log"
+    );
+    assert_eq!(
+        encode_log_name(Video::Bframes, Encoder::Mf),
+        "logs/bframes-h264_mf.log"
+    );
+}
+
+/// A report of a clip `file` whose bars measured `bars_min_db`, its line error `line_codes`,
+/// and its SPS fields `sps`.
+#[cfg(feature = "dev-tools")]
+fn synthetic_report(file: &str, bars_min_db: f64, line_codes: Option<f64>, sps: Value) -> Report {
+    let mut checks = vec![
+        finding("content.bars", Status::Pass, json!({"min_db": bars_min_db})),
+        finding(
+            "video.params",
+            Status::Pass,
+            json!({"profile": 100, "sps": sps}),
+        ),
+    ];
+    if let Some(codes) = line_codes {
+        checks.push(finding(
+            "content.bars_lines",
+            Status::Pass,
+            json!({"max_codes": codes}),
+        ));
+    }
+    Report {
+        kairo_verify: 1,
+        tool: "test",
+        pattern: Some(1),
+        profile: "test",
+        gate: None,
+        verdict: Verdict::Pass,
+        error: None,
+        file: crate::report::FileInfo {
+            name: file.to_owned(),
+            bytes: 0,
+        },
+        decoder: crate::report::Decoder {
+            kind: "synthetic",
+            ffmpeg: None,
+        },
+        summary: crate::report::Summary::default(),
+        checks,
+        timings_ms: crate::report::Timings::default(),
+    }
+}
+
+/// Checks clips as `check_in_order` asks, recording each call and line, every clip reporting
+/// the line error `codes` gives it.
+#[cfg(feature = "dev-tools")]
+struct Recorder {
+    codes: BTreeMap<&'static str, f64>,
+    calls: Vec<(String, Option<f64>)>,
+    lines: Vec<String>,
+    fail_on: Option<&'static str>,
+}
+
+#[cfg(feature = "dev-tools")]
+impl check::Checker for Recorder {
+    fn check(&mut self, entry: &Entry, limit: Option<f64>) -> Result<Report, check::CheckError> {
+        self.calls.push((entry.file.clone(), limit));
+        if self.fail_on == Some(entry.file.as_str()) {
+            return Err(check::CheckError {
+                code: 3,
+                message: format!("{}: the decoder stopped", entry.file),
+            });
+        }
+        let codes = self.codes.get(entry.file.as_str()).copied();
+        Ok(synthetic_report(&entry.file, 48.0, codes, Value::Null))
+    }
+
+    fn say(&mut self, line: &str) {
+        self.lines
+            .push(format!("{line} (after {} checks)", self.calls.len()));
+    }
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn the_pc_calibrates_from_its_good_clips_first() {
+    // README §7.4: the good clips first, the limit max(4, 2 × their worst), the good clips again
+    // under it if it moved, then the bad clips under it.
+    let entries: Vec<Entry> = recipes(Encoder::Amf)
+        .iter()
+        .map(|r| r.entry(Encoder::Amf))
+        .collect();
+    let order: Vec<&Entry> = entries.iter().collect();
+    let good: Vec<String> = entries
+        .iter()
+        .filter(|e| e.is_good())
+        .map(|e| e.file.clone())
+        .collect();
+    let bad: Vec<String> = entries
+        .iter()
+        .filter(|e| !e.is_good())
+        .map(|e| e.file.clone())
+        .collect();
+    let recorder = |codes: &[(&'static str, f64)]| Recorder {
+        codes: codes.iter().copied().collect(),
+        calls: Vec::new(),
+        lines: Vec::new(),
+        fail_on: None,
+    };
+    let run =
+        |calibrates: bool, r: &mut Recorder| check::check_in_order(calibrates, &order, r).unwrap();
+    // AMF's worst good clip reads 3 codes: the limit is 6.
+    let mut r = recorder(&[
+        ("good-1080p60.mp4", 2.0),
+        ("good-1440p60.mp4", 3.0),
+        ("good-hdr-1080p60.mp4", 1.0),
+        // A bad clip's line error never sets the limit.
+        ("bars-sparse.mp4", 14.3),
+    ]);
+    let (reports, lines) = run(true, &mut r);
+    let mut want: Vec<(String, Option<f64>)> = good.iter().map(|f| (f.clone(), None)).collect();
+    want.extend(good.iter().map(|f| (f.clone(), Some(6.0))));
+    want.extend(bad.iter().map(|f| (f.clone(), Some(6.0))));
+    assert_eq!(r.calls, want);
+    assert_eq!(
+        r.lines,
+        ["  line errors: worst good clip 3.00 codes, so the limit is 6.00 (after 3 checks)"]
+    );
+    assert_eq!(
+        (lines.limit_codes, lines.worst_good_codes),
+        (6.0, Some(3.0))
+    );
+    assert!(lines.source.contains("max(4, 2 × the worst good clip)"));
+    // One report per clip, the good clips' the ones checked under the new limit.
+    assert_eq!(reports.len(), entries.len());
+    assert_eq!(reports[0].0, "good-1080p60.mp4");
+    // Clean enough that 2 × worst stays under 4: one pass, and the bad clips get 4 codes.
+    let mut r = recorder(&[("good-1080p60.mp4", 1.9), ("good-1440p60.mp4", 0.5)]);
+    let (_, lines) = run(true, &mut r);
+    let mut want: Vec<(String, Option<f64>)> = good.iter().map(|f| (f.clone(), None)).collect();
+    want.extend(bad.iter().map(|f| (f.clone(), None)));
+    assert_eq!(r.calls, want);
+    assert_eq!(
+        (lines.limit_codes, lines.worst_good_codes),
+        (4.0, Some(1.9))
+    );
+    // The Mac and CI corpora keep 4 codes whatever their good clips read; the worst is kept.
+    let mut r = recorder(&[("good-1080p60.mp4", 3.0)]);
+    let (_, lines) = run(false, &mut r);
+    assert!(r.calls.iter().all(|(_, limit)| limit.is_none()));
+    assert_eq!(r.calls.len(), entries.len());
+    assert!(r.lines.is_empty());
+    assert_eq!(
+        (lines.limit_codes, lines.worst_good_codes),
+        (4.0, Some(3.0))
+    );
+    assert!(lines.source.starts_with("fixed"));
+    // No good clip measured: the floor.
+    let mut r = recorder(&[]);
+    let (_, lines) = run(true, &mut r);
+    assert_eq!((lines.limit_codes, lines.worst_good_codes), (4.0, None));
+    // A clip that can't be checked stops the run.
+    let mut r = recorder(&[("good-1080p60.mp4", 3.0)]);
+    r.fail_on = Some("drop1.mp4");
+    let stopped = check::check_in_order(true, &order, &mut r).map(|_| ());
+    assert_eq!(stopped.map_err(|e| e.code), Err(3));
+    assert_eq!(r.calls.last().map(|c| c.0.as_str()), Some("drop1.mp4"));
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn the_good_clips_evidence() {
+    let entries: Vec<Entry> = recipes_for(Encoder::Amf, &Preset::ALL)
+        .iter()
+        .map(|r| r.entry(Encoder::Amf))
+        .collect();
+    let good: Vec<&Entry> = entries.iter().filter(|e| e.is_good()).collect();
+    let sps = json!({"profile_idc": 100, "level_idc": 42});
+    let reports = vec![
+        (
+            "good-1080p60.mp4".to_owned(),
+            synthetic_report("good-1080p60.mp4", 47.25, Some(2.5), sps.clone()),
+        ),
+        (
+            "good-1440p60.mp4".to_owned(),
+            synthetic_report("good-1440p60.mp4", 46.5, None, Value::Null),
+        ),
+        (
+            "drop1.mp4".to_owned(),
+            synthetic_report("drop1.mp4", 12.0, Some(9.0), Value::Null),
+        ),
+    ];
+    let e = check::evidence(&good, &reports);
+    // The floor is the good clips' lowest frame; a bad clip's bars never count.
+    assert_eq!(e.psnr_floor_db, Some(46.5));
+    assert_eq!(
+        e.good
+            .iter()
+            .map(|g| (g.file.as_str(), g.bars_min_db, g.line_codes))
+            .collect::<Vec<_>>(),
+        [
+            ("good-1080p60.mp4", Some(47.25), Some(2.5)),
+            ("good-1440p60.mp4", Some(46.5), None),
+        ]
+    );
+    assert_eq!(e.good[0].sps, sps);
+    assert_eq!(e.good[1].sps, Value::Null);
+    let text = serde_json::to_string(&e).unwrap();
+    assert!(
+        text.starts_with(r#"{"psnr_floor_db":46.5,"good":[{"file":"good-1080p60.mp4","bars_min_db":47.25,"line_codes":2.5,"sps":{"#),
+        "{text}"
+    );
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn the_corpus_summary_names_presets_evidence_and_ffprobe() {
+    let mut cross = ffprobe::CrossCheck::failed("bframes.mp4", String::new());
+    cross.error = None;
+    cross.differences = vec!["stream 0: the dts of 3 of 1800 packets differs".to_owned()];
+    cross.differences_total = 2;
+    let agreeing = ffprobe::CrossCheck {
+        file: "good-1080p60.mp4".to_owned(),
+        streams: 5,
+        packets: 7432,
+        differences: Vec::new(),
+        differences_total: 0,
+        error: None,
+    };
+    let report = check::CorpusReport {
+        kairo_corpus_report: VERSION,
+        tool: "kairo-verify 0.1.0",
+        encoder: "h264_amf".to_owned(),
+        ffmpeg: "n9.0.2-17-g2a571b6068".to_owned(),
+        presets: vec![Preset::P1080],
+        decoder: "linked",
+        lines: check::Lines {
+            limit_codes: 6.0,
+            source: "max(4, 2 × the worst good clip), the PC's calibration (README §7.4)"
+                .to_owned(),
+            worst_good_codes: Some(3.0),
+        },
+        complete: true,
+        pass: true,
+        clips: Vec::new(),
+        missing: Vec::new(),
+        evidence: check::Evidence {
+            psnr_floor_db: Some(46.5),
+            good: Vec::new(),
+        },
+        ffprobe: Some(check::FfprobeReport {
+            version: "n9.0.2-17-g2a571b6068".to_owned(),
+            agree: 1,
+            clips: vec![agreeing, cross],
+        }),
+    };
+    let text = report.to_text();
+    for want in [
+        "corpus h264_amf (FFmpeg n9.0.2-17-g2a571b6068, decoder linked, presets 1080p60)\n",
+        "; worst good clip 3.00\n",
+        "  bars: the good clips' floor 46.50 dB\n",
+        "  ffprobe n9.0.2-17-g2a571b6068: 1 of 2 clips read as the parser reads them (differences are warnings)\n",
+        "    bframes.mp4: stream 0: the dts of 3 of 1800 packets differs (+1 more)\n",
+    ] {
+        assert!(text.contains(want), "{want:?} in {text}");
+    }
+    assert!(!text.contains("good-1080p60.mp4:"), "{text}");
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["presets"], json!(["1080p60"]));
+    assert_eq!(json["ffprobe"]["clips"][0]["packets"], 7432);
+    assert!(json["ffprobe"]["clips"][0].get("error").is_none());
 }

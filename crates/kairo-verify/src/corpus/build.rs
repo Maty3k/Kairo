@@ -14,7 +14,8 @@
 //! AMF to Media Foundation, and if neither makes B-frames it is listed as missing, its expect file
 //! written for the Mac's clip to be copied in. FFmpeg is checked before the folder is made; the
 //! video-only files and WAVs go at the end, or when a step fails; `manifest.json`, with every
-//! clip's size and hash, is written last.
+//! clip's size and hash, is written last. `--presets` picks which of §7.1's presets the corpus
+//! holds ([`super::Preset`]); the manifest says which.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,13 +25,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use kairo_core::ffmpeg_cli::{self, UNUSED_OPTION};
+use kairo_core::ffmpeg_cli::{self, FFMPEG_DIDNT_START, FFMPEG_FAILED, UNUSED_OPTION};
 pub use kairo_core::ffmpeg_cli::{H264_METADATA, adapter_device};
 use serde_json::Value;
 
 use super::{
     Adapter, CALIBRATED, Calibration, Encoder, GOOD, LINES_FLOOR_CODES, MANIFEST, Make, Manifest,
-    Missing, Recipe, VERSION, Video, fnv1a64, recipes,
+    Missing, Preset, Recipe, VERSION, Video, fnv1a64, no_window, recipes_for,
 };
 use crate::profile::{Plan, Profile};
 use crate::synth::{AudioTrack, Defect, Synth};
@@ -83,10 +84,18 @@ pub struct Build<'a> {
     pub hw_index: Option<u32>,
     /// The vendor:device AMF's log must name, as the harness resolves it from the LUID.
     pub hw_device: Option<&'a str>,
+    /// The presets to make, at least one.
+    pub presets: &'a [Preset],
     /// Whether to apply [`H264_METADATA`] to every encode.
     pub finishing: bool,
     /// The corpus folder, which must not exist yet.
     pub out: &'a Path,
+}
+
+/// The log of `video`'s encoder session with `encoder`, in the corpus folder: what the harness
+/// reads back an AMF session from.
+pub fn encode_log_name(video: Video, encoder: Encoder) -> String {
+    format!("logs/{}-{encoder}.log", video.name())
 }
 
 /// FFmpeg's arguments for one encoder session of `video` with `encoder`: `synth`'s frames on
@@ -420,6 +429,12 @@ impl Build<'_> {
                 "the folder it goes in doesn't exist",
             ));
         }
+        if self.presets.is_empty() {
+            return Err(BuildError {
+                code: 2,
+                message: "--presets names no preset".to_owned(),
+            });
+        }
         if self.encoder == Encoder::Amf && self.hw_index.is_none() {
             return Err(BuildError {
                 code: 2,
@@ -459,7 +474,7 @@ impl Build<'_> {
         say: &mut dyn FnMut(&str),
     ) -> Result<Manifest, BuildError> {
         let started = Instant::now();
-        let recipes = recipes(self.encoder);
+        let recipes = recipes_for(self.encoder, self.presets);
         let mut last_session: Option<Instant> = None;
         // Each video variant once, in the recipes' order.
         let mut videos: Vec<Video> = Vec::new();
@@ -565,6 +580,7 @@ impl Build<'_> {
             } else {
                 Vec::new()
             },
+            presets: self.presets.to_vec(),
             adapter: self
                 .hw_index
                 .zip(adapter)
@@ -588,12 +604,11 @@ impl Build<'_> {
 
     /// The first line of `ffmpeg -version`, as a version.
     fn ffmpeg_version(&self) -> Result<String, BuildError> {
-        let output = Command::new(self.program())
-            .arg("-version")
+        let output = no_window(Command::new(self.program()).arg("-version"))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+            .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         let text = String::from_utf8_lossy(&output.stdout);
         text.lines()
             .next()
@@ -603,12 +618,15 @@ impl Build<'_> {
 
     /// Refuses `--finishing` with an FFmpeg that lacks the `h264_metadata` filter.
     fn has_h264_metadata(&self) -> Result<(), BuildError> {
-        let output = Command::new(self.program())
-            .args(["-hide_banner", "-h", "bsf=h264_metadata"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+        let output = no_window(Command::new(self.program()).args([
+            "-hide_banner",
+            "-h",
+            "bsf=h264_metadata",
+        ]))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         let text = String::from_utf8_lossy(&output.stdout);
         if output.status.success() && text.contains("h264_metadata") {
             Ok(())
@@ -639,13 +657,12 @@ impl Build<'_> {
         say: &mut dyn FnMut(&str),
     ) -> Result<Option<String>, BuildError> {
         let synth = self.encoder.synth(video);
-        let log_name = format!("logs/{}-{encoder}.log", video.name());
+        let log_name = encode_log_name(video, encoder);
         let log = File::create_new(self.out.join(&log_name))
             .map_err(|e| BuildError::write(&log_name, e))?;
         self.space(last_session);
         let started = Instant::now();
-        let mut child = Command::new(self.program())
-            .current_dir(self.out)
+        let mut child = no_window(Command::new(self.program()).current_dir(self.out))
             .args(encode_args(
                 encoder,
                 video,
@@ -657,7 +674,7 @@ impl Build<'_> {
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+            .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         let written = match child.stdin.take() {
             Some(mut stdin) => synth.write(&mut stdin),
             None => Ok(()),
@@ -669,7 +686,7 @@ impl Build<'_> {
         // FFmpeg's own failure explains a closed pipe, so it comes first.
         if !status.success() {
             return Err(BuildError::step(format!(
-                "{}: FFmpeg ended with {status}; see {log_name}",
+                "{}: {FFMPEG_FAILED} {status}; see {log_name}",
                 video.file()
             )));
         }
@@ -765,17 +782,16 @@ impl Build<'_> {
         let log_name = format!("logs/mux-{}.log", recipe.name);
         let log = File::create_new(self.out.join(&log_name))
             .map_err(|e| BuildError::write(&log_name, e))?;
-        let status = Command::new(self.program())
-            .current_dir(self.out)
+        let status = no_window(Command::new(self.program()).current_dir(self.out))
             .args(mux_args(recipe, video, audio))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
             .status()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+            .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         if !status.success() {
             return Err(BuildError::step(format!(
-                "{}: FFmpeg ended with {status}; see {log_name}",
+                "{}: {FFMPEG_FAILED} {status}; see {log_name}",
                 recipe.file()
             )));
         }

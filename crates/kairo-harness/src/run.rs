@@ -38,22 +38,22 @@ use crate::{prune, report};
 /// of MB, and the PC must not fill up.
 const FREE_MIN: u64 = 2 << 30;
 /// The most of FFmpeg's log the harness reads.
-const LOG_MAX: u64 = 256 << 20;
+pub(crate) const LOG_MAX: u64 = 256 << 20;
 /// The most of kairo-verify's report the harness reads.
-const REPORT_MAX: u64 = 64 << 20;
+pub(crate) const REPORT_MAX: u64 = 64 << 20;
 /// How often a waiting phase looks again.
 const POLL: Duration = Duration::from_millis(50);
 /// How long a killed child may take to go.
 const REAP: Duration = Duration::from_secs(2);
 
 /// A child that is killed and reaped when dropped.
-struct Guarded {
-    child: Child,
-    killed: bool,
+pub(crate) struct Guarded {
+    pub(crate) child: Child,
+    pub(crate) killed: bool,
 }
 
 impl Guarded {
-    fn new(child: Child) -> Guarded {
+    pub(crate) fn new(child: Child) -> Guarded {
         Guarded {
             child,
             killed: false,
@@ -61,12 +61,12 @@ impl Guarded {
     }
 
     /// Its exit status, if it has ended.
-    fn ended(&mut self) -> Option<ExitStatus> {
+    pub(crate) fn ended(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().ok().flatten()
     }
 
     /// Waits until it ends or `deadline` passes.
-    fn wait_until(&mut self, deadline: Instant) -> Option<ExitStatus> {
+    pub(crate) fn wait_until(&mut self, deadline: Instant) -> Option<ExitStatus> {
         loop {
             if let Some(status) = self.ended() {
                 return Some(status);
@@ -79,7 +79,7 @@ impl Guarded {
     }
 
     /// Kills it and waits up to [`REAP`] for it to go.
-    fn kill(&mut self) -> Option<ExitStatus> {
+    pub(crate) fn kill(&mut self) -> Option<ExitStatus> {
         if let Some(status) = self.ended() {
             return Some(status);
         }
@@ -96,7 +96,7 @@ impl Drop for Guarded {
 }
 
 /// An exit status as a number: Windows' 32-bit codes, as `i32`.
-fn code(status: Option<ExitStatus>) -> Option<i32> {
+pub(crate) fn code(status: Option<ExitStatus>) -> Option<i32> {
     status.and_then(|s| s.code())
 }
 
@@ -301,7 +301,7 @@ impl Ctx<'_> {
     fn setup(&mut self) -> Result<(), Outcome> {
         platform::no_error_dialogs();
         kairo_display::make_dpi_aware();
-        self.report.prune = prune::prune(&self.paths.logs, prune::KEEP);
+        self.report.prune = prune::prune(&self.paths.logs, prune::KEEP, prune::Kind::Run);
         let refuse = |reason| Err(Outcome::new(exit::REFUSED, reason));
         match platform::free_bytes(&self.paths.logs) {
             Ok(free) if free >= FREE_MIN => {}
@@ -407,34 +407,14 @@ impl Ctx<'_> {
 
     /// `KAIRO-PIN.json`: which FFmpeg build this is.
     fn read_pin(&mut self) {
-        let Some(pin) = read_capped(&self.paths.pin, 1 << 20)
-            .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
-        else {
-            self.report.ffmpeg.licence = "unknown".to_owned();
-            return;
-        };
-        let text = |key: &str| pin.get(key).and_then(Value::as_str).map(str::to_owned);
-        let asset = text("asset");
-        self.report.ffmpeg.licence = if asset.as_deref().is_some_and(|a| a.contains("-lgpl-")) {
-            "LGPL".to_owned()
-        } else {
-            "unknown".to_owned()
-        };
-        self.report.ffmpeg.asset = asset;
-        self.report.ffmpeg.sha256 = text("sha256");
-        self.report.ffmpeg.installed_utc = text("installed_utc");
+        let pin = report::pin(read_capped(&self.paths.pin, 1 << 20).as_deref());
+        let f = &mut self.report.ffmpeg;
+        (f.asset, f.sha256, f.installed_utc, f.licence) =
+            (pin.asset, pin.sha256, pin.installed_utc, pin.licence);
     }
 
     fn has_h264_metadata(&self) -> bool {
-        Command::new(&self.paths.ffmpeg)
-            .args(["-hide_banner", "-h", "bsf=h264_metadata"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .is_ok_and(|o| {
-                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("h264_metadata")
-            })
+        has_h264_metadata(&self.paths.ffmpeg)
     }
 
     /// Phase 1: the testbed starts, with `kairo-tone` beside it when asked, and writes its
@@ -909,8 +889,21 @@ fn run_tag() -> u8 {
     (hash & 0x7F) as u8
 }
 
+/// Whether the FFmpeg at `ffmpeg` has the `h264_metadata` bitstream filter `--finishing` adds.
+pub(crate) fn has_h264_metadata(ffmpeg: &Path) -> bool {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-h", "bsf=h264_metadata"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("h264_metadata")
+        })
+}
+
 /// A new file for a child's output; it must not exist yet.
-fn output_file(folder: &Path, name: &str) -> Result<File, Outcome> {
+pub(crate) fn output_file(folder: &Path, name: &str) -> Result<File, Outcome> {
     File::options()
         .write(true)
         .create_new(true)
@@ -934,7 +927,7 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// A file's text, if it is a regular file of at most `max` bytes.
-fn read_capped(path: &Path, max: u64) -> Option<String> {
+pub(crate) fn read_capped(path: &Path, max: u64) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > max {
         return None;
@@ -949,7 +942,7 @@ fn read_capped(path: &Path, max: u64) -> Option<String> {
 }
 
 /// The names of the files in the run folder, sorted.
-fn files(folder: &Path) -> Vec<String> {
+pub(crate) fn files(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder)
         .map(|entries| {
             entries

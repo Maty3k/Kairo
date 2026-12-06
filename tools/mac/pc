@@ -6,8 +6,8 @@
 # House rules (CLAUDE.md; docs/PLAN.md Appendix A): run "pc status" first. BUSY means the owner
 # may be playing, so work on the Mac. Every verb except status, doctor and ssh checks the busy
 # state on the PC itself and refuses unless --force, which needs the owner's OK in this session.
-# harness capture's two read-only steps (harness-pre and harness-events) never refuse: they
-# change nothing, and the reset check must run whatever the owner is doing.
+# harness capture's and harness corpus's two read-only steps (harness-pre and harness-events)
+# never refuse: they change nothing, and the reset check must run whatever the owner is doing.
 #
 # How it works: a remote verb pipes "prelude + tools/mac/remote/lib.ps1 + <verb>.ps1" over ssh
 # into '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -NonInteractive ... -EncodedCommand
@@ -336,10 +336,21 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            (pc logs ID shows the job's result). Otherwise it prints the verdict,
                            failing checks, read-back counts and start-to-report time, and keeps
                            the job and reports in .dogfood/ (and the clip with --fetch-clip).
+  harness corpus [--presets 1080p60,1440p60] [--monitor ALIAS] [--finishing] [--force]
+                           Gate 1's PC corpus: one hidden job runs "kairo-harness corpus", which has
+                           kairo-verify build research 16's good and bad clips with AMF on the
+                           adapter that drives monitor ALIAS (default 180hz; never the OLED) and
+                           judge them, ffprobe cross-checking its parser; nothing shows on screen.
+                           --finishing adds h264_metadata's BT.709 fix. Refuses over a fullscreen
+                           window even with --force, checks the System log as capture does, and
+                           keeps the job, harness.json and corpus-report.json (with the good
+                           clips' SPS as fields) in .dogfood/; the clips stay on the PC. Exits 1
+                           unless every clip behaves.
   harness events [--ack STAMP]
-                           Run the reset checks captures left pending. Never refuses. A reset found
-                           blocks every capture until the owner has seen it and said so; then
-                           --ack STAMP (the run's yyyyMMdd-HHmmss) clears it.
+                           Run the reset checks captures and corpus runs left pending. Never
+                           refuses. A reset found blocks every capture and corpus run until the
+                           owner has seen it and said so; then --ack STAMP (the run's
+                           yyyyMMdd-HHmmss) clears it.
   cli ping|keys [--pipe NAME] [--force]
                            Run kairo-cli on the PC as a short \Kairo\Run job. It reaches a named-pipe
                            server running outside \Kairo\Run: refused while a pc run job holds it.
@@ -897,10 +908,11 @@ harness_displays() {
 
 # The device path of alias $a in monitors.json, refusing the OLED: its alias, or any alias that
 # names the same display. Without an oled alias the guard would be blind, so that refuses too.
+# pc harness capture and pc harness corpus both use it (research 16 README section 4.11).
 # shellcheck disable=SC2016 # a jq program: its $a must not expand
 JQ_CAPTURE_MONITOR='
 if .kairo_monitors != 1 then error("monitors.json is not version 1")
-elif $a == "oled" then error("the OLED shows moving content only, never a capture (M1:43)")
+elif $a == "oled" then error("the OLED shows moving content only, never a capture, and takes no corpus run (M1:43)")
 elif (.aliases.oled // null) == null then error("monitors.json has no oled alias: set it with pc harness displays --alias oled=DISPLAYn, so a capture can never land on the OLED")
 elif (.aliases[$a] // null) == null then error("monitors.json has no alias " + $a)
 elif (.aliases[$a] | ascii_downcase) == (.aliases.oled | ascii_downcase) then error($a + " names the same display as oled")
@@ -921,16 +933,28 @@ JQ_HARNESS_SUMMARY='
 # kairo-verify's failing checks, one line each.
 JQ_VERIFY_FAILING='.checks[] | select(.status == "fail" or .status == "error") | "\(.id): \(.detail)" | gsub("[[:cntrl:]]"; " ")'
 
+# The job id of run $1 (yyyyMMdd-HHmmss): a corpus run's when pc wrote a corpus job for that
+# stamp, else a capture's. Both keep their reports and reset-check markers in
+# .dogfood/harness/<stamp>/.
+harness_job_id() {
+    if [ -f "$REPO_ROOT/.dogfood/jobs/corpus-$1.json" ]; then
+        printf 'corpus-%s\n' "$1"
+    else
+        printf 'harness-%s\n' "$1"
+    fi
+}
+
 # A reset check for run $1 (yyyyMMdd-HHmmss), covering the job from $2 (UTC) to its end. 0: none,
 # and the pending marker is gone; 7: found, and it stays a P0 until acknowledged; anything else:
 # still pending (5: the job still runs), with harness-events' own exit code.
 harness_check() {
-    local stamp=$1 since=$2 rc max dir="$REPO_ROOT/.dogfood/harness/$1"
+    local stamp=$1 since=$2 rc max id dir="$REPO_ROOT/.dogfood/harness/$1"
+    id=$(harness_job_id "$stamp")
     # The job's time limit bounds a job that ended without a result (0: not known).
-    max=$(/usr/bin/jq -r '.max_seconds // empty' "$REPO_ROOT/.dogfood/jobs/harness-$stamp.json" 2>/dev/null)
+    max=$(/usr/bin/jq -r '.max_seconds // empty' "$REPO_ROOT/.dogfood/jobs/$id.json" 2>/dev/null)
     case "$max" in '' | *[!0-9]*) max=0 ;; esac
     pre_reset
-    pre_str Id "harness-$stamp"
+    pre_str Id "$id"
     pre_str Since "$since"
     pre_int MaxSeconds "$max"
     run_ps harness-events
@@ -939,28 +963,28 @@ harness_check() {
     0) rm -f "$dir/tdr-pending" ;;
     7)
         mv -f "$dir/tdr-pending" "$dir/tdr-p0" 2>/dev/null || printf '%s\n' "$since" >"$dir/tdr-p0"
-        err "P0: a display-driver reset or an unexpected reboot during harness-$stamp: stop all PC work and report it to the owner (read-only follow-up: pc logs harness-$stamp); after the owner's OK, pc harness events --ack $stamp"
+        err "P0: a display-driver reset or an unexpected reboot during $id: stop all PC work and report it to the owner (read-only follow-up: pc logs $id); after the owner's OK, pc harness events --ack $stamp"
         ;;
-    *) err "the reset check for harness-$stamp is still pending (exit $rc): pc harness events runs it again" ;;
+    *) err "the reset check for $id is still pending (exit $rc): pc harness events runs it again" ;;
     esac
     return "$rc"
 }
 
-# Earlier captures' reset checks: a P0 not yet acknowledged, or a check that hasn't covered its
-# whole job, blocks the next capture.
+# Earlier captures' and corpus runs' reset checks: a P0 not yet acknowledged, or a check that
+# hasn't covered its whole job, blocks the next capture or corpus run.
 harness_pending_checks() {
     local marker stamp rc
     for marker in "$REPO_ROOT"/.dogfood/harness/*/tdr-p0; do
         [ -f "$marker" ] || continue
         stamp=${marker%/tdr-p0}
         stamp=${stamp##*/}
-        die "P0 not yet acknowledged: a display-driver reset or an unexpected reboot during harness-$stamp; once the owner has seen it and said so: pc harness events --ack $stamp" 7
+        die "P0 not yet acknowledged: a display-driver reset or an unexpected reboot during $(harness_job_id "$stamp"); once the owner has seen it and said so: pc harness events --ack $stamp" 7
     done
     for marker in "$REPO_ROOT"/.dogfood/harness/*/tdr-pending; do
         [ -f "$marker" ] || continue
         stamp=${marker%/tdr-pending}
         stamp=${stamp##*/}
-        say "checking the System log after harness-$stamp, whose check didn't finish"
+        say "checking the System log after $(harness_job_id "$stamp"), whose check didn't finish"
         harness_check "$stamp" "$(head -n 1 "$marker")"
         rc=$?
         [ "$rc" = 0 ] || exit "$rc"
@@ -983,7 +1007,7 @@ harness_events() {
     if [ -n "$ack" ]; then
         [ -f "$REPO_ROOT/.dogfood/harness/$ack/tdr-p0" ] || die "harness events: no P0 to acknowledge for $ack" 2
         rm -f "$REPO_ROOT/.dogfood/harness/$ack/tdr-p0"
-        say "the P0 of harness-$ack is acknowledged (with the owner's OK); captures can start again"
+        say "the P0 of $(harness_job_id "$ack") is acknowledged (with the owner's OK); captures and corpus runs can start again"
         return 0
     fi
     before=$(find "$REPO_ROOT/.dogfood/harness" -name tdr-pending 2>/dev/null | wc -l | tr -d ' ')
@@ -1085,7 +1109,7 @@ harness_capture() {
     stamp=$(date -u +%Y%m%d-%H%M%S)
     id="harness-$stamp"
     dir="$REPO_ROOT/.dogfood/harness/$stamp"
-    if [ -e "$REPO_ROOT/.dogfood/jobs/$id.json" ] || [ -e "$dir" ]; then
+    if [ -e "$REPO_ROOT/.dogfood/jobs/$id.json" ] || [ -e "$REPO_ROOT/.dogfood/jobs/corpus-$stamp.json" ] || [ -e "$dir" ]; then
         die "harness capture: $id exists already; try again in a second"
     fi
     (umask 077 && mkdir -p "$REPO_ROOT/.dogfood/jobs" "$dir") || die "cannot create .dogfood/harness/$stamp"
@@ -1248,15 +1272,16 @@ harness_capture() {
 }
 
 # Decodes the fetched Base64 key $2 into $1/$3, checked with jq program $4 (none for text).
+# harness capture and harness corpus both keep their reports with it.
 harness_keep() {
     local dir=$1 key=$2 name=$3 check=$4 value tmp
     value=$(kv_get "$key")
     [ -n "$value" ] || return 0
     tmp=$(mktemp "$dir/.$name.XXXXXX") || die "mktemp failed"
     register_temp "$tmp"
-    printf '%s' "$value" | /usr/bin/base64 -D >"$tmp" 2>/dev/null || die "harness capture: $name isn't Base64"
+    printf '%s' "$value" | /usr/bin/base64 -D >"$tmp" 2>/dev/null || die "harness: the fetched $name isn't Base64"
     if [ -n "$check" ]; then
-        /usr/bin/jq -e "$check" "$tmp" >/dev/null 2>&1 || die "harness capture: $name isn't the expected report"
+        /usr/bin/jq -e "$check" "$tmp" >/dev/null 2>&1 || die "harness: the fetched $name isn't the expected report"
     fi
     mv -f "$tmp" "$dir/$name" || die "cannot write $dir/$name"
 }
@@ -1275,15 +1300,218 @@ harness_keep_clip() {
     say "fetched the clip into .dogfood/harness/${dir##*/}/capture.mp4 ($(kv_get clip_bytes) bytes)"
 }
 
+# --- harness corpus ------------------------------------------------------------------------
+# Gate 1's PC corpus (research 16 README sections 7.2 to 7.5 and 8.7): one hidden job runs
+# "kairo-harness corpus", which has kairo-verify build research 16's good and bad clips with AMF on
+# the adapter that drives the monitor, one encoder session at a time, then judge them, the good
+# clips first so the PC sets its line-error limit from them, with ffprobe cross-checking the
+# parser. Nothing shows on any screen; the monitor only names the adapter, so the OLED is refused
+# as for a capture. The clips stay on the PC (C:\kairo\logs\corpus-<stamp>\, the newest 2 kept);
+# harness.json and corpus-report.json come back into .dogfood/harness/<stamp>/ beside the job's
+# reset-check markers, so a reset found after a corpus run blocks captures too. corpus-report.json
+# carries the good clips' SPS as fields, never bytes (M1:74, M1:195).
+
+# The job's max_seconds for the presets $1, as crates/kairo-harness/src/corpus.rs's max_seconds()
+# computes them: change both together (its test the_limits_fit_the_job reads these lines).
+corpus_max_seconds() {
+    case "$1" in
+    1080p60,1440p60) printf '2040\n' ;;
+    1080p60) printf '1850\n' ;;
+    1440p60) printf '380\n' ;;
+    *) return 1 ;;
+    esac
+}
+
+# The corpus report, for this terminal: clip names, counts and the cross-check's first lines.
+# shellcheck disable=SC2016 # a jq program
+JQ_CORPUS_SUMMARY='
+"corpus \(.encoder) (FFmpeg \(.ffmpeg), presets \(.presets // [] | join(", "))): "
+  + (if .pass then "PASS, every clip behaves"
+     elif ([.clips[] | select(.problems | length > 0)] | length) > 0 then "FAIL"
+     else "INCOMPLETE" end),
+(.clips[] | select(.problems | length > 0) | "  BAD \(.file): \(.problems | join("; "))"),
+(.missing[]? | "  missing \(.file): \(.why)"),
+"line errors: limit \(.lines.limit_codes) codes (worst good clip \(.lines.worst_good_codes // "not measured"))",
+(if .evidence.psnr_floor_db != null then "bars: the good clips'"'"' floor \(.evidence.psnr_floor_db) dB" else empty end),
+(if .ffprobe != null then "ffprobe \(.ffprobe.version): \(.ffprobe.agree) of \(.ffprobe.clips | length) clips read as the parser reads them (differences are warnings)" else empty end),
+(.ffprobe.clips[]? | select(.error != null or .differences_total > 0) | "  ffprobe \(.file): \(.error // .differences[0])"),
+"SPS fields kept for the parser'"'"'s test vector: \([.evidence.good[]? | select(.sps != null) | .file] | join(", ") | if . == "" then "none" else . end)"
+| gsub("[[:cntrl:]]"; " ")
+'
+
+harness_corpus() {
+    local force=0 alias=180hz presets=1080p60,1440p60 finishing=0 path stamp id dir job_tmp max
+    local encoded started final run_rc events_rc rc asset pinned job_exit job_reason finishing_on
+    local start=$SECONDS
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --force) force=1 ;;
+        --finishing) finishing=1 ;;
+        --monitor)
+            need_value "$1" $#
+            is_alias "$2" || usage_error "harness corpus: --monitor takes an alias from monitors.json"
+            alias=$2
+            shift
+            ;;
+        --presets)
+            need_value "$1" $#
+            case "$2" in
+            1080p60 | 1440p60 | 1080p60,1440p60) presets=$2 ;;
+            1440p60,1080p60) presets=1080p60,1440p60 ;;
+            *) usage_error "harness corpus: --presets takes 1080p60, 1440p60 or both, separated by a comma" ;;
+            esac
+            shift
+            ;;
+        *) usage_error "harness corpus: unknown argument $1" ;;
+        esac
+        shift
+    done
+    [ -x /usr/bin/jq ] || die "harness corpus needs /usr/bin/jq"
+    max=$(corpus_max_seconds "$presets") || die "internal: no max_seconds for $presets"
+
+    harness_pending_checks
+
+    # The monitor only names AMF's adapter, but never the OLED; the path stays in .dogfood/.
+    [ -f "$REPO_ROOT/.dogfood/pc/monitors.json" ] ||
+        die "harness corpus: run pc harness displays, then --alias 180hz=DISPLAYn --alias oled=DISPLAYm" 2
+    path=$(/usr/bin/jq -r --arg a "$alias" "$JQ_CAPTURE_MONITOR" "$REPO_ROOT/.dogfood/pc/monitors.json" 2>&1) ||
+        die "harness corpus: $(printf '%s' "$path" | sed 's/^jq: error (at [^)]*): //')" 2
+    case "$path" in "\\\\?\\"*) ;; *) die "harness corpus: the alias $alias doesn't hold a device path" 2 ;; esac
+    case "$path" in *[![:print:]]*) die "harness corpus: the alias $alias holds a control character" 2 ;; esac
+
+    stamp=$(date -u +%Y%m%d-%H%M%S)
+    id="corpus-$stamp"
+    dir="$REPO_ROOT/.dogfood/harness/$stamp"
+    if [ -e "$REPO_ROOT/.dogfood/jobs/$id.json" ] || [ -e "$REPO_ROOT/.dogfood/jobs/harness-$stamp.json" ] || [ -e "$dir" ]; then
+        die "harness corpus: $id exists already; try again in a second"
+    fi
+    (umask 077 && mkdir -p "$REPO_ROOT/.dogfood/jobs" "$dir") || die "cannot create .dogfood/harness/$stamp"
+    job_tmp=$(mktemp "$REPO_ROOT/.dogfood/jobs/.$id.json.XXXXXX") || die "mktemp failed"
+    register_temp "$job_tmp"
+    finishing_on=false
+    [ "$finishing" = 0 ] || finishing_on=true
+    /usr/bin/jq -n --arg id "$id" --arg path "$path" --arg presets "$presets" \
+        --argjson max "$max" --argjson finishing "$finishing_on" \
+        '{id: $id,
+          cmd: (["C:\\kairo\\bin\\current\\kairo-harness.exe", "corpus", "--run-id", $id, "--monitor", $path,
+                 "--presets", $presets]
+                + (if $finishing then ["--finishing", "h264_metadata"] else [] end)),
+          cwd: "C:\\kairo\\logs", max_seconds: $max, abort_on_input: true, window: "hidden"}' >"$job_tmp" ||
+        die "harness corpus: cannot write the job"
+    mv -f "$job_tmp" "$REPO_ROOT/.dogfood/jobs/$id.json" || die "harness corpus: cannot write the job"
+    check_job_file "$REPO_ROOT/.dogfood/jobs/$id.json"
+
+    # Read-only notes first: Instant Replay's registry hints and the FFmpeg build. Never refuses.
+    pre_reset
+    run_ps harness-pre >/dev/null
+    /usr/bin/jq -n --arg r "$(kv_get ir_replay)" --arg d "$(kv_get ir_dvr)" --arg a "$(kv_get ffmpeg_asset)" \
+        '{ir_replay: $r, ir_dvr: $d, ffmpeg_asset: $a}' >"$dir/pre.json" || die "cannot write $dir/pre.json"
+
+    encoded=$(/usr/bin/base64 <"$REPO_ROOT/.dogfood/jobs/$id.json" | tr -d '\n') || die "base64 failed"
+    pre_reset
+    pre_bool Force "$force"
+    pre_str JobB64 "$encoded"
+    pre_bool FullscreenRefuses 1
+    pre_int Wait "$((max + 30))"
+    pre_int Tail 40
+    say "job $id (corpus, presets $presets, AMF on monitor $alias's adapter, max_seconds $max)"
+    # Pending from before the job can start, as for a capture (harness_capture).
+    date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || die "cannot write $dir/tdr-pending"
+    run_ps run
+    run_rc=$?
+    started=$(kv_get started)
+    job_exit=$(kv_get job_exit)
+    job_reason=$(kv_get job_reason)
+    if [ -z "$started" ]; then
+        case "$run_rc" in
+        1 | 2 | 3 | 4) rm -f "$dir/tdr-pending" ;;
+        *) err "harness corpus: no answer from the PC (exit $run_rc), so $id may have started: its reset check is pending (pc harness events)" ;;
+        esac
+        return "$run_rc"
+    fi
+    printf '%s\n' "$started" >"$dir/tdr-pending"
+    case "$run_rc" in
+    0 | 1 | 6) ;;
+    *)
+        err "harness corpus: the job may still be running (exit $run_rc): run pc harness events once it has ended"
+        return "$run_rc"
+        ;;
+    esac
+    harness_check "$stamp" "$started"
+    events_rc=$?
+    final=$run_rc
+    case "$events_rc" in
+    0) ;;
+    7) exit 7 ;;
+    *) [ "$final" -ne 0 ] || final=1 ;;
+    esac
+    case "$run_rc" in 0 | 1) ;; *) return "$run_rc" ;; esac
+
+    pre_reset
+    pre_bool Force "$force"
+    pre_str Id "$id"
+    pre_list Files harness.json corpus-report.json
+    run_ps harness-fetch
+    rc=$?
+    case "$rc" in
+    0) ;;
+    3 | 4)
+        err "harness corpus: $id ended (${job_reason:-no result}${job_exit:+, exit $job_exit}), but the PC was no longer free for the fetch, so its reports stay on the PC; pc logs $id shows the job's result"
+        [ "$final" -ne 0 ] || final=1
+        return "$final"
+        ;;
+    *)
+        err "harness corpus: the reports couldn't be fetched (exit $rc); pc logs $id shows the job's result"
+        return "$rc"
+        ;;
+    esac
+    harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "corpus"'
+    harness_keep "$dir" corpus-report_json corpus-report.json '.kairo_corpus_report == 1'
+
+    if [ -f "$dir/harness.json" ]; then
+        /usr/bin/jq -r "$JQ_HARNESS_SUMMARY" "$dir/harness.json"
+    else
+        say "no harness.json: the harness didn't finish (job exit $(kv_get result_exit), $(kv_get result_reason))"
+        [ "$final" -ne 0 ] || final=1
+    fi
+    if [ -f "$dir/corpus-report.json" ]; then
+        /usr/bin/jq -r "$JQ_CORPUS_SUMMARY" "$dir/corpus-report.json"
+    else
+        say "no corpus-report.json: the corpus wasn't judged"
+        [ "$final" -ne 0 ] || final=1
+    fi
+    say "Instant Replay (registry hints, read only): $(/usr/bin/jq -r '"InstantReplayEnabled \(.ir_replay), DvrEnabled \(.ir_dvr)"' "$dir/pre.json"); encoder use: not measured yet (PR 9c)"
+    [ "$events_rc" != 0 ] || say "System events 4101 and 41 since the job started: none"
+    asset=$(/usr/bin/jq -r '.ffmpeg_asset' "$dir/pre.json")
+    pinned=$(sed -n "s/^\$FfmpegAsset *= *'\([^']*\)'.*/\1/p" "$REPO_ROOT/tools/pc/bootstrap.ps1" | head -n 1)
+    case "$asset" in
+    "$pinned".zip | "$pinned") ;;
+    *) say "warning: the PC's FFmpeg isn't the pinned build (M1:163): this corpus doesn't count for gate 1" ;;
+    esac
+    say "kept in .dogfood/harness/$stamp/ (the clips stay on the PC)"
+    say "start -> report: $((SECONDS - start)) s"
+
+    # Exit: the harness's own non-zero codes all become 1, as do a corpus that misbehaves and one
+    # still missing a clip.
+    if [ "$final" = 0 ] && [ -f "$dir/harness.json" ] && [ "$(/usr/bin/jq -r '.exit_code' "$dir/harness.json")" != 0 ]; then
+        final=1
+    fi
+    if [ "$final" = 0 ] && [ "$(/usr/bin/jq -r '.pass' "$dir/corpus-report.json" 2>/dev/null)" != true ]; then
+        final=1
+    fi
+    return "$final"
+}
+
 cmd_harness() {
-    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, events)"
+    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, events)"
     local verb=$1
     shift
     case "$verb" in
     displays) harness_displays "$@" ;;
     capture) harness_capture "$@" ;;
+    corpus) harness_corpus "$@" ;;
     events) harness_events "$@" ;;
-    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, events)" ;;
+    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, events)" ;;
     esac
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `kairo-harness`'s command line (docs/research/16-verify-testbed/README.md §8.2, §8.7).
+//! `kairo-harness`'s command line (docs/research/16-verify-testbed/README.md §7.5, §8.2, §8.7).
 
 use std::path::PathBuf;
 
@@ -9,11 +9,15 @@ pub const USAGE: &str =
            --seconds 5..60 --profile capture|smoke [--testbed-fps N] [--mode borderless]
            [--output 1920x1080@60|2560x1440@60] [--capture gfxcapture|ddagrab] [--capture-rate 90]
            [--loglevel debug|verbose] [--finishing h264_metadata] [--voice] [--oled]
+       kairo-harness corpus --run-id corpus-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
+           [--presets 1080p60,1440p60] [--finishing h264_metadata] [--oled]
        kairo-harness displays --out FILE
        kairo-harness --version | --help
 run starts the testbed on the monitor, records it with FFmpeg into AMF and has kairo-verify judge
 the clip, all in the folder <logs>\\<run id>. --run-id is the job's own id. Only borderless runs
-in this version. --oled is refused: the OLED shows moving content only, never a capture's.
+in this version. corpus has kairo-verify build gate 1's PC corpus with AMF on the adapter that
+drives the monitor, then judge it, ffprobe cross-checking its parser, all in <logs>\\<run id>;
+it shows nothing on any screen. --oled is refused by both: the OLED shows moving content only.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
 3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, a missing
 program), 4 the encoder's read-back failed, 5 internal.";
@@ -47,6 +51,9 @@ pub enum Output {
 }
 
 impl Output {
+    /// Both presets, in order.
+    pub const PRESETS: [Output; 2] = [Output::P1080, Output::P1440];
+
     /// Width and height.
     pub fn size(self) -> (u32, u32) {
         match self {
@@ -59,6 +66,32 @@ impl Output {
     pub fn fps(self) -> u32 {
         60
     }
+
+    /// Its preset's name, as `kairo-verify corpus build --presets` takes it.
+    pub fn preset(self) -> &'static str {
+        match self {
+            Self::P1080 => "1080p60",
+            Self::P1440 => "1440p60",
+        }
+    }
+}
+
+/// `--presets`' value: `1080p60`, `1440p60` or both, separated by a comma, each at most once;
+/// returned in order.
+pub fn parse_presets(text: &str) -> Result<Vec<Output>, String> {
+    let mut presets = Vec::new();
+    for name in text.split(',') {
+        let preset = Output::PRESETS
+            .into_iter()
+            .find(|p| p.preset() == name)
+            .ok_or("--presets takes 1080p60, 1440p60 or both, separated by a comma")?;
+        if presets.contains(&preset) {
+            return Err(format!("--presets names {name} twice"));
+        }
+        presets.push(preset);
+    }
+    presets.sort_by_key(|p| p.preset());
+    Ok(presets)
 }
 
 /// How FFmpeg takes the testbed's pictures (house rule 2: WGC or DDA only).
@@ -118,11 +151,28 @@ pub struct Request {
     pub oled: bool,
 }
 
+/// What `corpus` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusRequest {
+    /// `corpus-<yyyyMMdd-HHmmss>`: the job's id and the run folder's name.
+    pub run_id: String,
+    /// The monitor whose adapter AMF encodes on, by its `monitorDevicePath`.
+    pub monitor: String,
+    /// The presets to build, in order, at least one.
+    pub presets: Vec<Output>,
+    /// Apply `h264_metadata`'s BT.709 colour fix after the encoder (README §7.2).
+    pub finishing: bool,
+    /// The monitor was given as the OLED: refused before anything runs.
+    pub oled: bool,
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Gate 2's capture.
     Run(Request),
+    /// Gate 1's PC corpus.
+    Corpus(CorpusRequest),
     /// The displays and adapters, written to a file.
     Displays {
         /// Where.
@@ -134,9 +184,9 @@ pub enum Command {
     Help,
 }
 
-/// The run id's shape: `harness-` and a UTC stamp, `yyyyMMdd-HHmmss`.
-pub fn valid_run_id(id: &str) -> bool {
-    let Some(stamp) = id.strip_prefix("harness-") else {
+/// Whether `id` is `prefix` and a UTC stamp, `yyyyMMdd-HHmmss`.
+fn stamped(id: &str, prefix: &str) -> bool {
+    let Some(stamp) = id.strip_prefix(prefix) else {
         return false;
     };
     let bytes = stamp.as_bytes();
@@ -146,6 +196,16 @@ pub fn valid_run_id(id: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(i, b)| i == 8 || b.is_ascii_digit())
+}
+
+/// The run id's shape: `harness-` and a UTC stamp, `yyyyMMdd-HHmmss`.
+pub fn valid_run_id(id: &str) -> bool {
+    stamped(id, "harness-")
+}
+
+/// The corpus run id's shape: `corpus-` and a UTC stamp, `yyyyMMdd-HHmmss` (README §7.5).
+pub fn valid_corpus_id(id: &str) -> bool {
+    stamped(id, "corpus-")
 }
 
 /// The value after flag `name` at `i`: a missing, empty or `--` value is an error.
@@ -168,6 +228,7 @@ fn once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<(), String> {
 pub fn parse(args: &[String]) -> Result<Command, String> {
     match args.first().map(String::as_str) {
         Some("run") => parse_run(&args[1..]).map(Command::Run),
+        Some("corpus") => parse_corpus(&args[1..]).map(Command::Corpus),
         Some("displays") => match &args[1..] {
             [flag, out] if flag == "--out" && !out.is_empty() => Ok(Command::Displays {
                 out: PathBuf::from(out),
@@ -304,6 +365,46 @@ fn parse_run(args: &[String]) -> Result<Request, String> {
     })
 }
 
+fn parse_corpus(args: &[String]) -> Result<CorpusRequest, String> {
+    let (mut run_id, mut monitor, mut presets, mut finishing) = (None, None, None, None);
+    let mut oled = false;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "--run-id" => once(&mut run_id, value(args, i, flag)?.to_owned(), flag)?,
+            "--monitor" => once(&mut monitor, value(args, i, flag)?.to_owned(), flag)?,
+            "--presets" => once(&mut presets, parse_presets(value(args, i, flag)?)?, flag)?,
+            "--finishing" => {
+                if value(args, i, flag)? != "h264_metadata" {
+                    return Err("--finishing takes h264_metadata".to_owned());
+                }
+                once(&mut finishing, true, flag)?;
+            }
+            "--oled" => {
+                if std::mem::replace(&mut oled, true) {
+                    return Err("--oled given twice".to_owned());
+                }
+                i += 1;
+                continue;
+            }
+            _ => return Err(format!("unknown argument: {flag}\n{USAGE}")),
+        }
+        i += 2;
+    }
+    let run_id = run_id.ok_or("--run-id is required")?;
+    if !valid_corpus_id(&run_id) {
+        return Err("--run-id takes corpus-<yyyyMMdd-HHmmss>, the job's id".to_owned());
+    }
+    Ok(CorpusRequest {
+        run_id,
+        monitor: monitor.ok_or("--monitor is required: AMF encodes on its adapter")?,
+        presets: presets.unwrap_or_else(|| Output::PRESETS.to_vec()),
+        finishing: finishing.unwrap_or(false),
+        oled,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,8 +510,89 @@ mod tests {
         }
     }
 
+    const CORPUS: &str = "corpus --run-id corpus-20261124-101500 --monitor \\\\?\\DISPLAY#X";
+
+    #[test]
+    fn a_corpus_with_its_defaults() {
+        let Ok(Command::Corpus(r)) = parse(&args(CORPUS)) else {
+            panic!("{:?}", parse(&args(CORPUS)));
+        };
+        assert_eq!(r.run_id, "corpus-20261124-101500");
+        assert_eq!(r.monitor, "\\\\?\\DISPLAY#X");
+        assert_eq!(r.presets, [Output::P1080, Output::P1440]);
+        assert!(!r.finishing && !r.oled);
+    }
+
+    #[test]
+    fn every_corpus_flag() {
+        let line = format!("{CORPUS} --presets 1440p60 --finishing h264_metadata --oled");
+        let Ok(Command::Corpus(r)) = parse(&args(&line)) else {
+            panic!("{line}");
+        };
+        assert_eq!(r.presets, [Output::P1440]);
+        assert!(r.finishing && r.oled);
+        // In any order, each once: back in order.
+        let line = format!("{CORPUS} --presets 1440p60,1080p60");
+        let Ok(Command::Corpus(r)) = parse(&args(&line)) else {
+            panic!("{line}");
+        };
+        assert_eq!(r.presets, [Output::P1080, Output::P1440]);
+        assert_eq!(
+            r.presets.iter().map(|p| p.preset()).collect::<Vec<_>>(),
+            ["1080p60", "1440p60"]
+        );
+    }
+
+    #[test]
+    fn corpus_refusals() {
+        let mut bad: Vec<String> = [
+            "corpus",
+            "corpus --run-id corpus-20261124-101500",
+            "corpus --monitor \\\\?\\DISPLAY#X",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for extra in [
+            "--presets",
+            "--presets 720p60",
+            "--presets 1080p60,1080p60",
+            "--presets 1080p60,",
+            "--presets 1080p60 --presets 1440p60",
+            "--finishing h264_mp4toannexb",
+            "--finishing",
+            "--oled --oled",
+            "--seconds 30",
+            "--profile capture",
+            "--monitor x",
+            "--run-id corpus-20261124-101501",
+        ] {
+            bad.push(format!("{CORPUS} {extra}"));
+        }
+        // A capture's id, or none of the right shape.
+        for id in [
+            "harness-20261124-101500",
+            "corpus-2026112-101500",
+            "corpus-displays",
+        ] {
+            bad.push(CORPUS.replace("corpus-20261124-101500", id));
+        }
+        for line in bad {
+            assert!(parse(&args(&line)).is_err(), "{line}");
+        }
+        // run doesn't take a corpus id either.
+        assert!(
+            parse(&args(
+                &BASE.replace("harness-20261111-203000", "corpus-20261111-203000")
+            ))
+            .is_err()
+        );
+    }
+
     #[test]
     fn run_ids_are_stamps() {
+        assert!(valid_corpus_id("corpus-20261124-101500"));
+        assert!(!valid_corpus_id("harness-20261124-101500"));
+        assert!(!valid_run_id("corpus-20261124-101500"));
         assert!(valid_run_id("harness-20261111-203000"));
         for bad in [
             "harness-20261111203000",

@@ -8,11 +8,12 @@
 //! and a rename, for `pc harness displays` to fetch into `.dogfood/pc/`. The file names the
 //! owner's monitors and GPU, so it stays local (CLAUDE.md), and standard output, which
 //! `kairo-devrun` keeps as the job's `.out.log` and `pc` prints, gets only a count. `run` is gate
-//! 2's capture, started by `pc harness capture` (`kairo_harness::run`); `corpus` and `probe`
-//! come with research 16's PR 9b and 9c.
+//! 2's capture, started by `pc harness capture` (`kairo_harness::run`); `corpus` is gate 1's PC
+//! corpus, started by `pc harness corpus` (`kairo_harness::corpus_run`); `probe` comes with
+//! research 16's PR 9c.
 //!
-//! Exit codes: `displays` 0 ok, 1 failed, 2 usage; `run` as `kairo_harness::phases::exit`. On
-//! other systems both fail.
+//! Exit codes: `displays` 0 ok, 1 failed, 2 usage; `run` and `corpus` as
+//! `kairo_harness::phases::exit`. On other systems all three fail.
 
 #![deny(unsafe_code)]
 
@@ -76,12 +77,28 @@ fn run(_: &cli::Request) -> u8 {
     kairo_harness::phases::exit::FAILED
 }
 
+#[cfg(windows)]
+fn corpus(request: &cli::CorpusRequest) -> u8 {
+    kairo_harness::corpus_run::run(request)
+}
+
+#[cfg(not(windows))]
+fn corpus(_: &cli::CorpusRequest) -> u8 {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "kairo-harness: corpus runs on the Windows PC"
+    );
+    kairo_harness::phases::exit::FAILED
+}
+
 fn main() -> ExitCode {
     use std::io::Write;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     match cli::parse(&args) {
         Ok(Command::Run(request)) => ExitCode::from(run(&request)),
+        Ok(Command::Corpus(request)) => ExitCode::from(corpus(&request)),
         Ok(Command::Displays { out }) => {
             match displays().and_then(|doc| write_displays(&doc, &out)) {
                 Ok(line) => {

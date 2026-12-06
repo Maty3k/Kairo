@@ -467,8 +467,9 @@ kairo-verify synth --preset 1080p60|1440p60|WxH@fps [--source-hz 180] [--seconds
       (frames on stdout; without --wav-dir the expect file lists no tracks, for video-only clips)
 kairo-verify mutate undo-faststart|add-elst|set-colr P T M R|remove-colr|set-default TRACK|perturb-stts S D  IN OUT
 kairo-verify corpus build --encoder h264_amf|h264_mf|h264_videotoolbox|ipcm --ffmpeg PATH
-      [--hw-index N [--hw-device VVVV:DDDD]] [--finishing h264_metadata] --out DIR    (h264_amf needs --hw-index)
-kairo-verify corpus check DIR [--ffmpeg PATH]    (on Windows without --ffmpeg, the linked decoder; --ffprobe with PR 9)
+      [--hw-index N [--hw-device VVVV:DDDD]] [--presets 1080p60,1440p60] [--finishing h264_metadata] --out DIR
+      (h264_amf needs --hw-index; PR 9b added --presets for pc harness corpus)
+kairo-verify corpus check DIR [--ffmpeg PATH] [--ffprobe PATH]    (on Windows without --ffmpeg, the linked decoder; --ffprobe since PR 9b)
 kairo-verify boxes <clip.mp4>      (box tree; file name and `ilst` keys only; replaces prototypes/scripts/mp4boxes.py)
 kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (ยง4.12's acceptance rules for one run)
 ```
@@ -776,7 +777,7 @@ Structure checks without a real-file extra are covered by the in-code builder (ย
 ### 7.5 Where clips live
 
 - **Mac:** `.dogfood/corpus-mac/<stamp>/` (the newest 2 are kept).
-- **PC:** `C:\kairo\logs\corpus-<stamp>\` (the harness keeps the newest 2). Only reports come back to `.dogfood/corpus-pc/<stamp>/`.
+- **PC:** `C:\kairo\logs\corpus-<stamp>\` (the harness keeps the newest 2). Only reports come back, to `.dogfood/harness/<stamp>/` beside the job's reset-check markers (PR 9b; this design first said `.dogfood/corpus-pc/<stamp>/`).
 - **CI:** the runner's temp folder, never uploaded.
 - **Nothing is committed** (CL:18, M1:119). The VideoToolbox SPS vector is a Mac parameter set; AMF's is rebuilt in code.
 
@@ -877,7 +878,7 @@ pc harness capture [--monitor 180hz] [--seconds 30 | --smoke] [--testbed-fps 180
                    [--capture gfxcapture|ddagrab] [--capture-rate 90] [--output 1080p60|1440p60]
                    [--loglevel debug|verbose] [--finishing] [--voice] [--fetch-clip] [--force]
 pc harness events
-pc harness corpus  [--presets 1080p60,1440p60] [--force]
+pc harness corpus  [--presets 1080p60,1440p60] [--monitor 180hz] [--finishing] [--force]
 pc harness probe   --monitor 180hz|oled --seconds N [--force] -- <probe args>      (gate 3)
 pc harness displays
 ```

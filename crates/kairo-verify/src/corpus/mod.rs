@@ -6,12 +6,20 @@
 //! encoder session into a video-only MP4; each clip is then muxed from one of them with its
 //! WAVs and no encoder session, which applies cookbook P8's held first frame once (§7.2); the
 //! container defects are [`crate::mutate`] edits of the finished good clip. `corpus check` runs
-//! `check --profile test` on every clip with its expect file and applies §7.4's rules.
+//! `check --profile test` on every clip with its expect file and applies §7.4's rules; with
+//! `--ffprobe` it also compares the parser's view of every clip with ffprobe's ([`ffprobe`]).
+//!
+//! A corpus holds one or both of §7.1's presets ([`Preset`]): 1080p60, whose good clip every
+//! bad clip is made from, and 1440p60, the High preset's good clip.
 
 #[cfg(feature = "dev-tools")]
 pub mod build;
 #[cfg(feature = "dev-tools")]
 pub mod check;
+#[cfg(feature = "dev-tools")]
+pub mod ffprobe;
+#[cfg(test)]
+mod ffprobe_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +38,21 @@ use crate::synth::{Codec, Defect, Format, HdrSource, Synth};
 
 /// The manifest's file name in a corpus folder.
 pub const MANIFEST: &str = "manifest.json";
+
+/// `command` with no console window of its own on Windows (`CREATE_NO_WINDOW`): on the PC,
+/// corpus build and check run inside a hidden `\Kairo\Run` job, and an FFmpeg or ffprobe they
+/// start must never show one on the owner's screen, whatever console it would inherit.
+/// Elsewhere it is unchanged.
+#[cfg(feature = "dev-tools")]
+pub(crate) fn no_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW (winbase.h).
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
 
 /// `corpus check`'s report in a corpus folder.
 pub const REPORT: &str = "corpus-report.json";
@@ -67,6 +90,9 @@ pub struct Manifest {
     pub ffmpeg: String,
     /// Steps applied to every encode, such as README §7.2's `h264_metadata` colour fix.
     pub finishing: Vec<String>,
+    /// The presets it holds; a manifest without the field holds both.
+    #[serde(default = "all_presets")]
+    pub presets: Vec<Preset>,
     /// AMF's adapter: the index asked for and the vendor:device FFmpeg reported using.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<Adapter>,
@@ -166,6 +192,61 @@ pub struct Missing {
     pub file: String,
     /// Why, and what stands in for it.
     pub why: String,
+}
+
+/// A preset of README §7.1's good clips: PLAN's Recommended (1080p60, 25/40 Mbps) or High
+/// (1440p60, 36/50 Mbps). Every bad clip is made from 1080p60's good clip (§7.3), so it
+/// belongs to that preset, as does the HDR good clip; 1440p60 holds its good clip alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Preset {
+    /// Recommended: `good-1080p60` and every clip made from it.
+    #[serde(rename = "1080p60")]
+    P1080,
+    /// High: `good-1440p60`.
+    #[serde(rename = "1440p60")]
+    P1440,
+}
+
+impl Preset {
+    /// Both, in order.
+    pub const ALL: [Preset; 2] = [Preset::P1080, Preset::P1440];
+
+    /// Its name: `1080p60` or `1440p60`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::P1080 => "1080p60",
+            Self::P1440 => "1440p60",
+        }
+    }
+}
+
+impl fmt::Display for Preset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Every preset: what a corpus holds unless it says otherwise.
+pub fn all_presets() -> Vec<Preset> {
+    Preset::ALL.to_vec()
+}
+
+/// `--presets`' value: preset names separated by commas, each at most once, in any order;
+/// returned in order.
+pub fn parse_presets(text: &str) -> Result<Vec<Preset>, String> {
+    let mut presets = Vec::new();
+    for name in text.split(',') {
+        let preset = Preset::ALL
+            .into_iter()
+            .find(|p| p.name() == name)
+            .ok_or("--presets takes 1080p60, 1440p60 or both, separated by a comma")?;
+        if presets.contains(&preset) {
+            return Err(format!("--presets names {preset} twice"));
+        }
+        presets.push(preset);
+    }
+    presets.sort_unstable();
+    Ok(presets)
 }
 
 /// The encoders a corpus can be built with (README §7.2). Only these, `aac` and stream copies
@@ -489,6 +570,17 @@ impl Recipe {
             }
         )
     }
+
+    /// The preset it belongs to: 1440p60 for the High preset's good clip, 1080p60 for every
+    /// other clip, since each is made from `good-1080p60`'s recipe.
+    pub fn preset(&self) -> Preset {
+        match self.make {
+            Make::Mux {
+                video: Video::High, ..
+            } => Preset::P1440,
+            _ => Preset::P1080,
+        }
+    }
 }
 
 /// The FNV-1a 64 hash of what `reader` holds, in hex.
@@ -509,11 +601,12 @@ pub fn fnv1a64(reader: &mut dyn std::io::Read) -> std::io::Result<String> {
     Ok(format!("{hash:016x}"))
 }
 
-/// The clips `manifest` must hold for its encoder, each with its recipe's entry: every recipe
-/// exactly once, nothing else, and each entry's rules as this build's recipe gives them, so a
-/// corpus with a clip left out, added or loosened, or built by another version, isn't judged as
-/// complete. Only `bframes` on the PC may be missing instead. A manifest entry's `encoder` and
-/// its size and hash are taken from it; everything else from the recipe.
+/// The clips `manifest` must hold for its encoder and presets, each with its recipe's entry:
+/// every recipe of those presets exactly once, nothing else, and each entry's rules as this
+/// build's recipe gives them, so a corpus with a clip left out, added or loosened, or built by
+/// another version, isn't judged as complete. Only `bframes` on the PC may be missing instead. A
+/// manifest entry's `encoder` and its size and hash are taken from it; everything else from the
+/// recipe.
 pub fn expected(manifest: &Manifest) -> Result<(Encoder, Vec<Entry>), String> {
     let encoder: Encoder = manifest
         .encoder
@@ -525,7 +618,15 @@ pub fn expected(manifest: &Manifest) -> Result<(Encoder, Vec<Entry>), String> {
             manifest.pattern
         ));
     }
-    let wanted = recipes(encoder);
+    let mut presets = manifest.presets.clone();
+    presets.sort_unstable();
+    presets.dedup();
+    if presets.is_empty() || presets.len() != manifest.presets.len() {
+        return Err(
+            "presets: each of 1080p60 and 1440p60 at most once, and one at least".to_owned(),
+        );
+    }
+    let wanted = recipes_for(encoder, &presets);
     for entry in &manifest.clips {
         if !wanted.iter().any(|r| r.file() == entry.file) {
             return Err(format!("{}: not a clip of this corpus", entry.file));
@@ -641,6 +742,13 @@ pub fn recipes(encoder: Encoder) -> Vec<Recipe> {
     if encoder == Encoder::Ipcm {
         out.retain(|r| r.name != "bframes");
     }
+    out
+}
+
+/// The clips of `encoder`'s corpus that belong to `presets`, in [`recipes`]' order.
+pub fn recipes_for(encoder: Encoder, presets: &[Preset]) -> Vec<Recipe> {
+    let mut out = recipes(encoder);
+    out.retain(|r| presets.contains(&r.preset()));
     out
 }
 
