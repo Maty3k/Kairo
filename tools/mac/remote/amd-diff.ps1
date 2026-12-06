@@ -6,7 +6,7 @@
 # values that changed, and returns its snapshot and the lines ("@@KV diff=<Base64 text>").
 # The functions are tools/pc/bench/regdiff.ps1's: the Mac sends its text in the prelude
 # (RegdiffB64), and it is dot-sourced from memory, so its command line stays off and nothing is
-# deployed or written to disk. It only reads: every key is opened read-only, and no key, value or
+# deployed or written to disk. It only reads: every key under a hive is opened read-only, and no key, value or
 # file is created, changed or deleted (scans.tests.ps1's R7 guards this file against slips: it
 # flags the forms of registry write it lists).
 # The owner's keys come from HKEY_USERS\<SID>, with the SID of \Kairo\Run's principal; hives show

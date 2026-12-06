@@ -19,9 +19,9 @@
 # two snapshots that can't be compared (taken with different keys, or one with -Driver and one
 # without).
 #
-# It never writes the registry. Every key is opened read-only, with
-# [Microsoft.Win32.RegistryKey]::OpenBaseKey(...).OpenSubKey(name, $false), and AMD's settings are
-# never written (research 13 section 4.2). scans.tests.ps1's R7 guards this file and amd-diff.ps1
+# It never writes the registry. Every key under a hive is opened read-only, with
+# OpenSubKey(name, $false); the hives' own handles come from [Microsoft.Win32.RegistryKey]::OpenBaseKey,
+# which .NET returns writable, and nothing writes through them. AMD's settings are never written (research 13 section 4.2). scans.tests.ps1's R7 guards this file and amd-diff.ps1
 # against slips: it flags the forms of registry write it lists.
 #
 # Scopes, each a whole subtree, in this order:
