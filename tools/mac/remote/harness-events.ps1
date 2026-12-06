@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# pc harness capture, after the job: did the display driver reset (System event 4101, provider
-# Display) or the PC reboot unexpectedly (event 41, Kernel-Power) since the job started? Either is
-# a P0 (M1:204): the Mac stops all PC work and reports it to the owner. Read-only: it prints each
-# event's id, provider and seconds from the start, never its message. Never refuses. It covers the
-# job from its start to its end (the result's ended_utc) and a minute after. Without a result:
+# pc harness capture and corpus, after the job: did the display driver reset (System event 4101,
+# provider Display) or the PC reboot unexpectedly (event 41, Kernel-Power) since the job started?
+# Either is a P0 (M1:204): the Mac stops all PC work and reports it to the owner. Read-only: it
+# prints each event's id, provider and seconds from the start, never its message. Never refuses.
+# It covers the job from its start to its end (the result's ended_utc) and a minute after.
+# Without a result:
 # - \Kairo\Run still runs this job (next.json names it): it can't be covered yet;
 # - kairo-devrun never started it (no start line in its log, no output files): nothing to check;
 # - it ended without one (the owner signed out, the PC went down): up to its time limit
@@ -16,7 +17,7 @@
 # log can't be read (check it by hand first).
 
 $id = [string]$Pc['Id']
-if ($id -cnotmatch '^harness-[0-9]{8}-[0-9]{6}\z') { Fail 'the id must match ^harness-<yyyyMMdd>-<HHmmss>$' 2 }
+if ($id -cnotmatch '^(harness|corpus)-[0-9]{8}-[0-9]{6}\z') { Fail 'the id must match ^(harness|corpus)-<yyyyMMdd>-<HHmmss>$' 2 }
 $sinceText = [string]$Pc['Since']
 if ($sinceText -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z') { Fail 'Since must be a UTC time like 2026-11-11T20:30:00.000Z' 2 }
 $since = [DateTime]::MinValue

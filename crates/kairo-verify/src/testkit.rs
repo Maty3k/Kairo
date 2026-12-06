@@ -186,6 +186,130 @@ pub fn sps(spec: &SpsSpec) -> Vec<u8> {
     nal(0x67, &w.finish())
 }
 
+/// The SPS NAL unit `s` describes, written element by element: how a test rebuilds an encoder's
+/// SPS from the fields a report gives (`h264::sps_syntax`, README §7.4), so a parser test vector
+/// needs no bytes from the PC (M1:74, M1:195).
+pub fn sps_from_syntax(s: &crate::h264::SpsSyntax) -> Vec<u8> {
+    let mut w = BitWriter::default();
+    w.u(8, u64::from(s.profile_idc))
+        .u(8, u64::from(s.constraint_flags))
+        .u(8, u64::from(s.level_idc))
+        .ue(s.seq_parameter_set_id);
+    if let Some(c) = &s.chroma {
+        w.ue(c.chroma_format_idc);
+        if let Some(separate) = c.separate_colour_plane_flag {
+            w.flag(separate);
+        }
+        w.ue(c.bit_depth_luma_minus8)
+            .ue(c.bit_depth_chroma_minus8)
+            .flag(c.qpprime_y_zero_transform_bypass_flag)
+            .flag(c.scaling_lists.is_some());
+        for list in c.scaling_lists.iter().flatten() {
+            w.flag(list.is_some());
+            for &delta in list.iter().flatten() {
+                w.se(delta);
+            }
+        }
+    }
+    w.ue(s.log2_max_frame_num_minus4).ue(s.pic_order_cnt_type);
+    if let Some(lsb) = s.log2_max_pic_order_cnt_lsb_minus4 {
+        w.ue(lsb);
+    }
+    if let Some(cycle) = &s.poc_cycle {
+        w.flag(cycle.delta_pic_order_always_zero_flag)
+            .se(cycle.offset_for_non_ref_pic)
+            .se(cycle.offset_for_top_to_bottom_field)
+            .ue(cycle.offset_for_ref_frame.len() as u32);
+        for &offset in &cycle.offset_for_ref_frame {
+            w.se(offset);
+        }
+    }
+    w.ue(s.max_num_ref_frames)
+        .flag(s.gaps_in_frame_num_value_allowed_flag)
+        .ue(s.pic_width_in_mbs_minus1)
+        .ue(s.pic_height_in_map_units_minus1)
+        .flag(s.frame_mbs_only_flag);
+    if let Some(adaptive) = s.mb_adaptive_frame_field_flag {
+        w.flag(adaptive);
+    }
+    w.flag(s.direct_8x8_inference_flag)
+        .flag(s.frame_crop.is_some());
+    for offset in s.frame_crop.iter().flatten() {
+        w.ue(*offset);
+    }
+    w.flag(s.vui.is_some());
+    if let Some(v) = &s.vui {
+        vui_from_syntax(&mut w, v);
+    }
+    let mut rbsp = w.finish();
+    rbsp.extend(std::iter::repeat_n(0, s.trailing_zero_bytes as usize));
+    nal((s.nal_ref_idc << 5) | 7, &rbsp)
+}
+
+fn vui_from_syntax(w: &mut BitWriter, v: &crate::h264::VuiSyntax) {
+    w.flag(v.aspect_ratio_idc.is_some());
+    if let Some(idc) = v.aspect_ratio_idc {
+        w.u(8, u64::from(idc));
+    }
+    if let Some([h, vertical]) = v.sar {
+        w.u(16, u64::from(h)).u(16, u64::from(vertical));
+    }
+    w.flag(v.overscan_appropriate_flag.is_some());
+    if let Some(appropriate) = v.overscan_appropriate_flag {
+        w.flag(appropriate);
+    }
+    w.flag(v.video_signal.is_some());
+    if let Some(signal) = &v.video_signal {
+        w.u(3, u64::from(signal.video_format))
+            .flag(signal.video_full_range_flag)
+            .flag(signal.colour_description.is_some());
+        for code in signal.colour_description.iter().flatten() {
+            w.u(8, u64::from(*code));
+        }
+    }
+    w.flag(v.chroma_sample_loc_type.is_some());
+    for loc in v.chroma_sample_loc_type.iter().flatten() {
+        w.ue(*loc);
+    }
+    w.flag(v.timing.is_some());
+    if let Some(t) = &v.timing {
+        w.u(32, u64::from(t.num_units_in_tick))
+            .u(32, u64::from(t.time_scale))
+            .flag(t.fixed_frame_rate_flag);
+    }
+    for hrd in [&v.nal_hrd, &v.vcl_hrd] {
+        w.flag(hrd.is_some());
+        if let Some(h) = hrd {
+            w.ue((h.cpbs.len() as u32).saturating_sub(1))
+                .u(4, u64::from(h.bit_rate_scale))
+                .u(4, u64::from(h.cpb_size_scale));
+            for cpb in &h.cpbs {
+                w.ue(cpb.bit_rate_value_minus1)
+                    .ue(cpb.cpb_size_value_minus1)
+                    .flag(cpb.cbr_flag);
+            }
+            w.u(5, u64::from(h.initial_cpb_removal_delay_length_minus1))
+                .u(5, u64::from(h.cpb_removal_delay_length_minus1))
+                .u(5, u64::from(h.dpb_output_delay_length_minus1))
+                .u(5, u64::from(h.time_offset_length));
+        }
+    }
+    if let Some(low_delay) = v.low_delay_hrd_flag {
+        w.flag(low_delay);
+    }
+    w.flag(v.pic_struct_present_flag)
+        .flag(v.bitstream_restriction.is_some());
+    if let Some(r) = &v.bitstream_restriction {
+        w.flag(r.motion_vectors_over_pic_boundaries_flag)
+            .ue(r.max_bytes_per_pic_denom)
+            .ue(r.max_bits_per_mb_denom)
+            .ue(r.log2_max_mv_length_horizontal)
+            .ue(r.log2_max_mv_length_vertical)
+            .ue(r.max_num_reorder_frames)
+            .ue(r.max_dec_frame_buffering);
+    }
+}
+
 pub fn pps(pps_id: u32, sps_id: u32, cabac: bool) -> Vec<u8> {
     let mut w = BitWriter::default();
     w.ue(pps_id)

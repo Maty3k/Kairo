@@ -164,7 +164,9 @@ jobs:
         run: cargo test -p kairo-verify --no-default-features --lib --locked
 
       # Research 16 §9's W tier: every defect but B-frames, built with the pinned ffmpeg.exe (its real
-      # muxer and AAC) and judged by the linked decoder. Generated here; never uploaded.
+      # muxer and AAC) and judged by the linked decoder, the pinned ffprobe.exe cross-checking the
+      # parser (its differences are warnings in the summary, never a failure). Generated here;
+      # never uploaded.
       - name: CI's lossless corpus, judged by the linked decoder
         shell: pwsh
         run: |
@@ -174,7 +176,7 @@ jobs:
           $corpus = Join-Path $env:RUNNER_TEMP 'corpus'
           & $kv corpus build --encoder ipcm --ffmpeg (Join-Path $env:FFMPEG_DIR 'bin\ffmpeg.exe') --out $corpus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $kv corpus check $corpus
+          & $kv corpus check $corpus --ffprobe (Join-Path $env:FFMPEG_DIR 'bin\ffprobe.exe')
           exit $LASTEXITCODE
 
   cargo-deny:

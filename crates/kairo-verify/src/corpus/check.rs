@@ -7,10 +7,14 @@
 //! the build recorded, so a clip left out, loosened, swapped or edited is refused (exit 3). The
 //! good clips go first. A PC corpus (AMF or Media Foundation) sets its line-error limit from
 //! them, max(4, 2 × their worst line error), and checks them again under it if it moved; the
-//! Mac and CI corpora keep 4 codes. A PC corpus whose `bframes` no encoder could make is
-//! incomplete until the Mac's clip is copied in, and then that clip is judged by the Mac's
-//! rules. Earlier reports are removed first; each clip's report goes next to it as
-//! `<clip>.report.json`, and the judgement into `corpus-report.json` once every clip is done.
+//! Mac and CI corpora keep 4 codes (`check_in_order`). A PC corpus whose `bframes` no encoder
+//! could make is incomplete until the Mac's clip is copied in, and then that clip is judged by
+//! the Mac's rules. Earlier reports are removed first; each clip's report goes next to it as
+//! `<clip>.report.json`, and the judgement into `corpus-report.json` once every clip is done,
+//! with what §7.4 keeps as gate-1 evidence: the line-error limit, the good clips' bars PSNR
+//! floor and line errors, and each good clip's SPS as fields ([`Evidence`]). With `--ffprobe`
+//! every clip is also read by ffprobe and compared with the parser's reading ([`super::ffprobe`]);
+//! a difference is a warning, never a failure.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -19,15 +23,17 @@ use std::path::Path;
 use std::time::Instant;
 
 use serde::Serialize;
+use serde_json::Value;
 
+use super::ffprobe::{self, CrossCheck};
 use super::{
-    Entry, Judged, LINES_FLOOR_CODES, MANIFEST, Manifest, Missing, REPORT, VERSION,
+    Entry, Judged, LINES_FLOOR_CODES, MANIFEST, Manifest, Missing, Preset, REPORT, VERSION,
     calibrated_limit, expected, fnv1a64, judge,
 };
-use crate::Report;
 use crate::decode::{DecodeError, Decoder};
 use crate::expect::Expect;
 use crate::profile::{Plan, Profile};
+use crate::{Clip, Report};
 
 /// Why a check stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,8 +72,43 @@ pub struct Lines {
     pub limit_codes: f64,
     /// How it was set.
     pub source: String,
-    /// The good clips' worst line error, where it set the limit.
+    /// The good clips' worst line error, which sets the PC's limit.
     pub worst_good_codes: Option<f64>,
+}
+
+/// One good clip's figures (README §7.4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GoodClip {
+    /// The clip's file name.
+    pub file: String,
+    /// Its worst frame's bars PSNR, the lowest of Y, Cb and Cr (`content.bars`), in dB.
+    pub bars_min_db: Option<f64>,
+    /// Its largest row or column residual (`content.bars_lines`), in codes.
+    pub line_codes: Option<f64>,
+    /// Its SPS, every element as a field (`video.params`), which a test's bit writer rebuilds
+    /// as a parser test vector: the bytes never leave the folder (M1:74, M1:195).
+    pub sps: Value,
+}
+
+/// What the good clips measured, the gate-1 evidence README §7.4 keeps beside the limit: the
+/// encoder's clean bars PSNR floor, and each good clip's figures and SPS.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Evidence {
+    /// The lowest bars PSNR of any good clip's frame, in dB.
+    pub psnr_floor_db: Option<f64>,
+    /// Each good clip.
+    pub good: Vec<GoodClip>,
+}
+
+/// The cross-check against ffprobe.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FfprobeReport {
+    /// The ffprobe that read the clips, from `ffprobe -version`.
+    pub version: String,
+    /// How many clips it read as the parser did.
+    pub agree: usize,
+    /// Each clip, in the recipes' order.
+    pub clips: Vec<CrossCheck>,
 }
 
 /// `corpus-report.json`.
@@ -81,6 +122,8 @@ pub struct CorpusReport {
     pub encoder: String,
     /// The FFmpeg that built the corpus.
     pub ffmpeg: String,
+    /// The presets it holds.
+    pub presets: Vec<Preset>,
     /// The decoder that checked it.
     pub decoder: &'static str,
     /// `content.bars_lines`' limit.
@@ -94,6 +137,10 @@ pub struct CorpusReport {
     pub clips: Vec<Judged>,
     /// The clips the encoder couldn't make that aren't there yet.
     pub missing: Vec<Missing>,
+    /// What the good clips measured.
+    pub evidence: Evidence,
+    /// The cross-check against ffprobe, with `--ffprobe`.
+    pub ffprobe: Option<FfprobeReport>,
 }
 
 /// A check's settings.
@@ -102,6 +149,119 @@ pub struct Check<'a> {
     pub dir: &'a Path,
     /// The decoder for a clip.
     pub decoder: &'a dyn Fn(&Path) -> Box<dyn Decoder>,
+    /// The ffprobe to compare the parser with, if any.
+    pub ffprobe: Option<&'a Path>,
+}
+
+/// What checks the clips one by one, in [`check_in_order`]'s order.
+pub(crate) trait Checker {
+    /// Checks `entry`'s clip with the line-error `limit` (`None`: the proposed 4 codes).
+    fn check(&mut self, entry: &Entry, limit: Option<f64>) -> Result<Report, CheckError>;
+    /// Tells the caller a step.
+    fn say(&mut self, line: &str);
+}
+
+/// Checks every clip of `entries` with `checker` in README §7.4's order: the good clips first;
+/// a corpus that `calibrates` (the PC's) then sets its line-error limit from them, max(4, 2 ×
+/// their worst), and checks them again under it if it moved, so they are reported under the
+/// limit the bad clips get; then the bad clips under that limit. The Mac and CI corpora keep 4
+/// codes. Returns each clip's report, the good clips' first, and the limit.
+pub(crate) fn check_in_order(
+    calibrates: bool,
+    entries: &[&Entry],
+    checker: &mut dyn Checker,
+) -> Result<(Vec<(String, Report)>, Lines), CheckError> {
+    let good: Vec<&Entry> = entries.iter().copied().filter(|e| e.is_good()).collect();
+    let mut reports: Vec<(String, Report)> = Vec::new();
+    for entry in &good {
+        reports.push((entry.file.clone(), checker.check(entry, None)?));
+    }
+    let worst = reports
+        .iter()
+        .filter_map(|(_, r)| line_error(r))
+        .reduce(f64::max);
+    let (limit, lines) = if calibrates {
+        let calibrated = calibrated_limit(worst.unwrap_or(0.0));
+        checker.say(&match worst {
+            Some(worst) => format!(
+                "  line errors: worst good clip {worst:.2} codes, so the limit is {calibrated:.2}"
+            ),
+            None => {
+                format!("  line errors: no good clip measured one, so the limit is {calibrated:.2}")
+            }
+        });
+        if calibrated != LINES_FLOOR_CODES {
+            reports.clear();
+            for entry in &good {
+                reports.push((entry.file.clone(), checker.check(entry, Some(calibrated))?));
+            }
+        }
+        (
+            Some(calibrated).filter(|&l| l != LINES_FLOOR_CODES),
+            Lines {
+                limit_codes: calibrated,
+                source: "max(4, 2 × the worst good clip), the PC's calibration (README §7.4)"
+                    .to_owned(),
+                worst_good_codes: worst,
+            },
+        )
+    } else {
+        (
+            None,
+            Lines {
+                limit_codes: LINES_FLOOR_CODES,
+                source: "fixed: the Mac and CI corpora keep 4 codes (README §7.4)".to_owned(),
+                worst_good_codes: worst,
+            },
+        )
+    };
+    for entry in entries.iter().filter(|e| !e.is_good()) {
+        reports.push((entry.file.clone(), checker.check(entry, limit)?));
+    }
+    Ok((reports, lines))
+}
+
+/// A check's value under `key`, from `report`.
+fn value<'a>(report: &'a Report, id: &str, key: &str) -> Option<&'a Value> {
+    report.checks.iter().find(|f| f.id == id)?.value.get(key)
+}
+
+/// The good clips' figures, from their reports.
+pub(crate) fn evidence(good: &[&Entry], reports: &[(String, Report)]) -> Evidence {
+    let good: Vec<GoodClip> = good
+        .iter()
+        .filter_map(|entry| {
+            let (_, report) = reports.iter().find(|(file, _)| *file == entry.file)?;
+            Some(GoodClip {
+                file: entry.file.clone(),
+                bars_min_db: value(report, "content.bars", "min_db").and_then(Value::as_f64),
+                line_codes: line_error(report),
+                sps: value(report, "video.params", "sps")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    Evidence {
+        psnr_floor_db: good.iter().filter_map(|g| g.bars_min_db).reduce(f64::min),
+        good,
+    }
+}
+
+/// The checker of a corpus folder: each clip's report written next to it.
+struct Steps<'a, 'b> {
+    check: &'a Check<'a>,
+    say: &'b mut dyn FnMut(&str),
+}
+
+impl Checker for Steps<'_, '_> {
+    fn check(&mut self, entry: &Entry, limit: Option<f64>) -> Result<Report, CheckError> {
+        self.check.check_clip(entry, limit, self.say)
+    }
+
+    fn say(&mut self, line: &str) {
+        (self.say)(line);
+    }
 }
 
 /// A report's largest row or column residual, if `content.bars_lines` measured one.
@@ -136,6 +296,11 @@ impl Check<'_> {
         {
             return Err(CheckError::evaluate(refusal));
         }
+        // An ffprobe asked for that can't start: the cross-check can't run as asked.
+        let ffprobe_version = self
+            .ffprobe
+            .map(|program| ffprobe::version(program).map_err(CheckError::evaluate))
+            .transpose()?;
         let manifest = self.manifest()?;
         let (encoder, entries) =
             expected(&manifest).map_err(|e| CheckError::evaluate(format!("{MANIFEST}: {e}")))?;
@@ -164,56 +329,18 @@ impl Check<'_> {
             }
         }
         self.decoder_starts(&present)?;
-        let good: Vec<&Entry> = present
-            .iter()
-            .filter(|(e, _)| e.is_good())
-            .map(|(e, _)| e)
-            .collect();
-        let mut reports: Vec<(String, Report)> = Vec::new();
-        for entry in &good {
-            reports.push((entry.file.clone(), self.check_clip(entry, None, say)?));
-        }
-        let (limit, lines) = if encoder.calibrates() {
-            let worst = reports
-                .iter()
-                .filter_map(|(_, r)| line_error(r))
-                .fold(0.0_f64, f64::max);
-            let calibrated = calibrated_limit(worst);
-            say(&format!(
-                "  line errors: worst good clip {worst:.2} codes, so the limit is {calibrated:.2}"
-            ));
-            if calibrated != LINES_FLOOR_CODES {
-                // The good clips are judged, and reported, under the limit the bad ones get.
-                reports.clear();
-                for entry in &good {
-                    reports.push((
-                        entry.file.clone(),
-                        self.check_clip(entry, Some(calibrated), say)?,
-                    ));
-                }
-            }
-            (
-                Some(calibrated).filter(|&l| l != LINES_FLOOR_CODES),
-                Lines {
-                    limit_codes: calibrated,
-                    source: "max(4, 2 × the worst good clip), the PC's calibration (README §7.4)"
-                        .to_owned(),
-                    worst_good_codes: Some(worst),
-                },
-            )
-        } else {
-            (
-                None,
-                Lines {
-                    limit_codes: LINES_FLOOR_CODES,
-                    source: "fixed: the Mac and CI corpora keep 4 codes (README §7.4)".to_owned(),
-                    worst_good_codes: None,
-                },
-            )
+        let order: Vec<&Entry> = present.iter().map(|(e, _)| e).collect();
+        let (reports, lines) = check_in_order(
+            encoder.calibrates(),
+            &order,
+            &mut Steps { check: self, say },
+        )?;
+        let good: Vec<&Entry> = order.iter().copied().filter(|e| e.is_good()).collect();
+        let evidence = evidence(&good, &reports);
+        let ffprobe = match (self.ffprobe, ffprobe_version) {
+            (Some(program), Some(version)) => Some(self.cross_check(program, version, &order, say)),
+            _ => None,
         };
-        for (entry, _) in present.iter().filter(|(e, _)| !e.is_good()) {
-            reports.push((entry.file.clone(), self.check_clip(entry, limit, say)?));
-        }
         let decoder = reports.first().map_or("none", |(_, r)| r.decoder.kind);
         let clips: Vec<Judged> = present
             .iter()
@@ -231,12 +358,15 @@ impl Check<'_> {
             tool: concat!("kairo-verify ", env!("CARGO_PKG_VERSION")),
             encoder: manifest.encoder.clone(),
             ffmpeg: manifest.ffmpeg.clone(),
+            presets: manifest.presets.clone(),
             decoder,
             lines,
             complete,
             pass: complete && clips.iter().all(|c| c.problems.is_empty()),
             clips,
             missing,
+            evidence,
+            ffprobe,
         };
         // Written under a temporary name and moved into place: there is a judgement only once
         // every clip is judged.
@@ -248,6 +378,48 @@ impl Check<'_> {
         fs::rename(self.dir.join(&partial), self.dir.join(REPORT))
             .map_err(|e| CheckError::write(REPORT, e))?;
         Ok(report)
+    }
+
+    /// Every clip of `entries` read by `program` and compared with the parser's reading, told
+    /// to `say` one by one. A clip it can't compare is a warning like a difference.
+    fn cross_check(
+        &self,
+        program: &Path,
+        version: String,
+        entries: &[&Entry],
+        say: &mut dyn FnMut(&str),
+    ) -> FfprobeReport {
+        let mut clips = Vec::new();
+        for entry in entries {
+            let path = self.dir.join(&entry.file);
+            let read = File::open(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|mut file| Clip::read(&mut file).map_err(|e| e.to_string()));
+            let checked = match read {
+                Err(e) => CrossCheck::failed(&entry.file, format!("the parser: {e}")),
+                Ok(clip) => match ffprobe::probe(program, &path) {
+                    Ok(json) => ffprobe::compare(&entry.file, &clip, &json),
+                    Err(why) => CrossCheck::failed(&entry.file, why),
+                },
+            };
+            say(&match (&checked.error, checked.differences.first()) {
+                (Some(why), _) => format!("  ffprobe: {} not compared: {why}", entry.file),
+                (None, None) => format!(
+                    "  ffprobe: {} agrees ({} streams, {} packets)",
+                    entry.file, checked.streams, checked.packets
+                ),
+                (None, Some(first)) => format!(
+                    "  ffprobe: {} differs in {} ways: {first}",
+                    entry.file, checked.differences_total
+                ),
+            });
+            clips.push(checked);
+        }
+        FfprobeReport {
+            version,
+            agree: clips.iter().filter(|c| c.agrees()).count(),
+            clips,
+        }
     }
 
     /// The manifest, checked.
@@ -351,9 +523,13 @@ impl Check<'_> {
 impl CorpusReport {
     /// The summary: one line per clip, the missing clips, the line-error limit and the result.
     pub fn to_text(&self) -> String {
+        let presets: Vec<&str> = self.presets.iter().map(|p| p.name()).collect();
         let mut out = format!(
-            "corpus {} (FFmpeg {}, decoder {})\n",
-            self.encoder, self.ffmpeg, self.decoder
+            "corpus {} (FFmpeg {}, decoder {}, presets {})\n",
+            self.encoder,
+            self.ffmpeg,
+            self.decoder,
+            presets.join(", ")
         );
         let width = self.clips.iter().map(|c| c.file.len()).max().unwrap_or(0);
         for clip in &self.clips {
@@ -378,9 +554,38 @@ impl CorpusReport {
             out += &format!("  missing {}: {}\n", missing.file, missing.why);
         }
         out += &format!(
-            "  line errors: limit {:.2} codes ({})\n",
+            "  line errors: limit {:.2} codes ({})",
             self.lines.limit_codes, self.lines.source
         );
+        if let Some(worst) = self.lines.worst_good_codes {
+            out += &format!("; worst good clip {worst:.2}");
+        }
+        out.push('\n');
+        if let Some(floor) = self.evidence.psnr_floor_db {
+            out += &format!("  bars: the good clips' floor {floor:.2} dB\n");
+        }
+        if let Some(f) = &self.ffprobe {
+            out += &format!(
+                "  ffprobe {}: {} of {} clips read as the parser reads them (differences are warnings)\n",
+                f.version,
+                f.agree,
+                f.clips.len()
+            );
+            for clip in f.clips.iter().filter(|c| !c.agrees()) {
+                let first = clip
+                    .error
+                    .clone()
+                    .or_else(|| clip.differences.first().cloned())
+                    .unwrap_or_default();
+                let more = clip.differences_total.saturating_sub(1);
+                let more = if more > 0 {
+                    format!(" (+{more} more)")
+                } else {
+                    String::new()
+                };
+                out += &format!("    {}: {first}{more}\n", clip.file);
+            }
+        }
         let bad = self.clips.iter().filter(|c| !c.problems.is_empty()).count();
         out += &if self.pass {
             format!("PASS: all {} clips behave\n", self.clips.len())

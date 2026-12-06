@@ -122,12 +122,12 @@ fn program_name(cmd: &[String]) -> &str {
 }
 
 /// Jobs whose old logs are pruned, by id prefix, with how many earlier ones to keep: builds,
-/// `pc cli` calls and harness runs (tools/mac/remote/build.ps1, cli.ps1 and `pc harness` name
-/// them `<prefix><UTC>`, so their ids sort by time). Only ids with a digit after the prefix
-/// count, so `harness-displays` is never pruned. The elevated side never deletes anything in the
-/// logs folder, which the owner's account can write (M1 contract, Builds), so this owner-side
-/// process does.
-const PRUNED: [(&str, usize); 3] = [("build-", 10), ("cli-", 3), ("harness-", 5)];
+/// `pc cli` calls, harness runs and corpus runs (tools/mac/remote/build.ps1, cli.ps1 and `pc
+/// harness` name them `<prefix><UTC>`, so their ids sort by time). Only ids with a digit after the
+/// prefix count, so `harness-displays` is never pruned. The elevated side never deletes anything
+/// in the logs folder, which the owner's account can write (M1 contract, Builds), so this
+/// owner-side process does.
+const PRUNED: [(&str, usize); 4] = [("build-", 10), ("cli-", 3), ("harness-", 5), ("corpus-", 2)];
 
 /// Whether `id` is one of the timed jobs named `prefix` and a UTC stamp.
 fn timed(id: &str, prefix: &str) -> bool {
@@ -393,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn prunes_all_but_the_newest_build_cli_and_harness_logs() {
+    fn prunes_all_but_the_newest_build_cli_harness_and_corpus_logs() {
         let layout = layout("prune");
         fs::write(layout.job_result_file("harness-displays"), "x").unwrap();
         for n in 0..14 {
@@ -401,6 +401,7 @@ mod tests {
                 layout.job_result_file(&format!("build-2026110{}-0000{n:02}", n % 2)),
                 layout.job_stdout_file(&format!("cli-20261101-0000{n:02}")),
                 layout.job_result_file(&format!("harness-20261101-0000{n:02}")),
+                layout.job_stderr_file(&format!("corpus-20261101-0000{n:02}")),
                 layout.job_stdout_file(&format!("hello{n}")),
             ] {
                 fs::write(path, "x").unwrap();
@@ -409,6 +410,7 @@ mod tests {
         prune_logs(&layout, "build-", 10);
         prune_logs(&layout, "cli-", 3);
         prune_logs(&layout, "harness-", 5);
+        prune_logs(&layout, "corpus-", 2);
         let mut left: Vec<String> = fs::read_dir(layout.logs_dir())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -432,6 +434,15 @@ mod tests {
             .count();
         assert_eq!(harness, 5);
         assert!(left.contains(&"harness-displays.result.json".to_owned()));
+        // Two corpus runs, the newest.
+        let corpora: Vec<&String> = left.iter().filter(|n| n.starts_with("corpus-")).collect();
+        assert_eq!(
+            corpora,
+            [
+                "corpus-20261101-000012.err.log",
+                "corpus-20261101-000013.err.log"
+            ]
+        );
         // Other jobs' logs are never touched.
         assert_eq!(left.iter().filter(|n| n.starts_with("hello")).count(), 14);
         // The newest builds by id are the ones kept.

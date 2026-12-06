@@ -59,6 +59,8 @@ pub mod profile;
 pub mod report;
 pub mod scan;
 pub mod sha256;
+#[cfg(test)]
+mod sps_tests;
 pub mod synth;
 #[cfg(test)]
 mod testkit;

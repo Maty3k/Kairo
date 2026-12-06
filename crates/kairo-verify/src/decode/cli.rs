@@ -222,7 +222,7 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// Whether a word of a message looks like an absolute path: `/…`, `X:\…`, `X:/…` or `\\…`,
 /// perhaps quoted or followed by punctuation.
-fn looks_like_path(word: &str) -> bool {
+pub(crate) fn looks_like_path(word: &str) -> bool {
     let word = word.trim_start_matches(['\'', '"', '(', '[']);
     let bytes = word.as_bytes();
     word.starts_with('/') && word.len() > 1
