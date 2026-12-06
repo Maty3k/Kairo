@@ -7,17 +7,19 @@
 # The functions are tools/pc/bench/regdiff.ps1's: the Mac sends its text in the prelude
 # (RegdiffB64), and it is dot-sourced from memory, so its command line stays off and nothing is
 # deployed or written to disk. It only reads: every key is opened read-only, and no key, value or
-# file is created, changed or deleted (scans.tests.ps1's R7 checks this file for registry writes).
+# file is created, changed or deleted (scans.tests.ps1's R7 guards this file against slips: it
+# flags the forms of registry write it lists).
 # The owner's keys come from HKEY_USERS\<SID>, with the SID of \Kairo\Run's principal; hives show
 # as HKCU and HKLM. A name or string shows only when regdiff.ps1's plain test passes it (that
-# file's header gives it: at most 64 characters of a plain set, so no path; no SID-shaped word; no
-# program's .exe or .dll other than Kairo's own kairo-<name>.exe; no GUID in a string; and none of
-# the hidden names, the owner's and this session's account names and SIDs among them), and
-# otherwise as its length and an 8-hex HMAC-SHA256 under the key the Mac sends (RegdiffKey, 32 hex
-# digits: pc amd-diff before makes it and keeps it in .dogfood/amd-diff/<stamp>/key, and after
-# sends the same one). No message quotes the key. Every regdiff call runs inside a try: its own
-# errors keep their fixed messages, and any other error (a bug, whose message could quote a path,
-# a SID or registry data) shows only its exception's type and line.
+# file's header gives it: at most 64 characters of a plain set, so no path; no SID-shaped word and
+# no program's .exe or .dll, even glued to _ or a digit, other than Kairo's own kairo-<name>.exe;
+# no GUID in a string; and none of the hidden names, the owner's and this session's account names,
+# SIDs and domain SIDs among them), and otherwise as its length and an 8-hex HMAC-SHA256 under the
+# key the Mac sends (RegdiffKey, 32 hex digits: pc amd-diff before makes it and keeps it in
+# .dogfood/amd-diff/<stamp>/key, and after sends the same one). No message quotes the key. Every
+# regdiff call runs inside a try: its own errors keep their fixed messages, and any other error (a
+# bug, whose message could quote a path, a SID or registry data) shows only its exception's type and
+# line.
 # A fullscreen window in front refuses even with --force: a game may be running. The owner is at
 # the keyboard by design, so each call passes --force with the owner's OK in that session.
 # Exit code: 0 printed; 1 a hive couldn't be read, or the Mac sent no key; 2 bad input (no before

@@ -21,7 +21,8 @@
 #
 # It never writes the registry. Every key is opened read-only, with
 # [Microsoft.Win32.RegistryKey]::OpenBaseKey(...).OpenSubKey(name, $false), and AMD's settings are
-# never written (research 13 section 4.2); scans.tests.ps1 checks this file and amd-diff.ps1 for writes.
+# never written (research 13 section 4.2). scans.tests.ps1's R7 guards this file and amd-diff.ps1
+# against slips: it flags the forms of registry write it lists.
 #
 # Scopes, each a whole subtree, in this order:
 #   HKCU\Software\AMD             the owner's, read from HKEY_USERS\<SID>: pc amd-diff gives the SID
@@ -39,11 +40,15 @@
 # What a line or a snapshot may show (section 5.5 and its correction): a name or a string as it is
 # only when it is plain, and otherwise its length and a keyed hash.
 # - A key or value name is plain when it is at most 64 of A-Z a-z 0-9, space and _ . , + = # : ; ( )
-#   [ ] - (so no \, / or @); holds no SID-shaped word, (?i)\bS-1-[0-9]+(-[0-9]+)+; holds no
-#   program's name, (?i)\.(exe|dll)\b, other than Kairo's own kairo-<name>.exe (research 17's risk
-#   15 needs to see those); holds none of the hidden names, in any case (this account, its domain,
-#   the PC's name and host name, the owner's account, both profile folders' names, and the owner's
-#   and this session's SIDs); and isn't one of the member names PowerShell reserves (PSObject,
+#   [ ] - (so no \, / or @); holds no SID-shaped word, (?i)(?<![A-Za-z])S-1-[0-9]+(-[0-9]+)+, which
+#   _ or a digit before it doesn't hide (User_S-1-5-21-... and 1S-1-5-18 fail, MS-1-5-21-1-2-3
+#   passes); holds no program's name, (?i)\.(exe|dll)(?![A-Za-z]), which _ or a digit after it
+#   doesn't hide either (game.exe_1 and game.exe1 fail, Main.executable passes), other than Kairo's
+#   own kairo-<name>.exe (research 17's risk 15 needs to see those); holds none of the hidden names,
+#   in any case (this account, its domain, the PC's name and host name, the owner's account, both
+#   profile folders' names, and the owner's and this session's SIDs and domain SIDs: an S-1-5-21
+#   SID without its last part, which every local account's SID begins with, so each of those is
+#   hidden wherever it stands); and isn't one of the member names PowerShell reserves (PSObject,
 #   PSBase, PSAdapted, PSExtended, PSTypeNames, in any case), which ConvertFrom-Json can't read back
 #   as a value's name. A GUID in a name shows as it is. A plain name shows as itself; any other as
 #   <name len=N hmac=8hex>: N characters, and the first 8 hex digits of the HMAC-SHA256 of its UTF-8
@@ -138,12 +143,14 @@ function Get-RegdiffDisplayClass {
 function Test-RegdiffPlain([string] $Text, [string[]] $Hidden) {
     # Section 5.5's plain-text test, with its 2026-11-24 correction, for names and data alike: the
     # pattern, which leaves out \, / and @; no SID-shaped word; no program's name (.exe or .dll)
-    # other than Kairo's own kairo-<name>.exe; and no hidden name, in any case.
+    # other than Kairo's own kairo-<name>.exe; and no hidden name, in any case. Only a letter glues
+    # a SID or an .exe into a longer word (MS-1-5-21, Main.executable): \b would let _ and digits
+    # glue one too (User_S-1-5-21-..., game.exe_1), since it counts them as word characters.
     if ($Text -cnotmatch '^[A-Za-z0-9 _.,+=#:;()\[\]-]{0,64}\z') { return $false }
-    if ([regex]::IsMatch($Text, '(?i)\bS-1-[0-9]+(-[0-9]+)+')) { return $false }
+    if ([regex]::IsMatch($Text, '(?i)(?<![A-Za-z])S-1-[0-9]+(-[0-9]+)+')) { return $false }
     # Kairo's own programs, such as kairo-loadgen.exe, are taken out first; any other .exe or .dll fails.
     $others = [regex]::Replace($Text, '(?i)(?<![A-Za-z0-9_.-])kairo-[A-Za-z0-9_-]+\.exe\b', '')
-    if ([regex]::IsMatch($others, '(?i)\.(exe|dll)\b')) { return $false }
+    if ([regex]::IsMatch($others, '(?i)\.(exe|dll)(?![A-Za-z])')) { return $false }
     foreach ($name in $Hidden) {
         if (-not [string]::IsNullOrEmpty($name) -and $Text.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
     }
@@ -525,13 +532,26 @@ function Read-RegdiffNamedText($Machine, [string] $SubKey, [string] $Name) {
     }
 }
 
+function Get-RegdiffDomainSid([string] $Sid) {
+    # An account's domain SID: an S-1-5-21 SID without its last part, the account's RID. The SIDs of
+    # every account on the PC (or in its domain) begin with it. '' for any other SID, which has no
+    # domain part: S-1-5-18 without its last part is S-1-5, which would hide plain names such as
+    # Settings-1-5.
+    $match = [regex]::Match($Sid, '^(S-1-5-21(-[0-9]+)+)-[0-9]+\z')
+    if ($match.Success) { return $match.Groups[1].Value }
+    return ''
+}
+
 function Get-RegdiffHiddenNames($Machine, [string] $OwnerSid, [string] $SessionSid) {
     # The names no line or snapshot may show: this session's account, its domain and the PC's name;
     # the PC's DNS host name; the owner's account (from its SID); both accounts' profile folder
-    # names; and both accounts' SIDs. They are compared, never shown.
+    # names; and both accounts' SIDs and domain SIDs, so that every local account's SID is hidden
+    # wherever it stands. They are compared, never shown.
     $names = [Collections.Generic.List[string]]::new()
     Add-RegdiffHiddenName $names $OwnerSid
+    Add-RegdiffHiddenName $names (Get-RegdiffDomainSid $OwnerSid)
     Add-RegdiffHiddenName $names $SessionSid
+    Add-RegdiffHiddenName $names (Get-RegdiffDomainSid $SessionSid)
     Add-RegdiffHiddenName $names ([Environment]::UserName)
     Add-RegdiffHiddenName $names ([Environment]::MachineName)
     Add-RegdiffHiddenName $names (Get-RegdiffLeaf ([Environment]::GetFolderPath('UserProfile')))

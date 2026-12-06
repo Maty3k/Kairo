@@ -180,27 +180,41 @@ Test-Case 'plain: the pattern, at most 64 characters, no \ / @, never a hidden n
     Assert-True (Test-RegdiffPlain 'kairotester' $null) 'without hidden names the account name is plain text'
 }
 
-Test-Case 'plain: no SID-shaped word; the owner''s and the session''s SIDs are hidden names too' {
+Test-Case 'plain: no SID-shaped word; the owner''s and the session''s SIDs and domain SIDs are hidden names too' {
     foreach ($text in @('S-1-5-21-1111111111-2222222222-3333333333-1013', 's-1-5-18', 'User S-1-5-21-1-2-3-1001',
-            'S-1-5-21-1-2-3-1001_Classes', '(S-1-16-12288)', 'x.S-1-5-32-544')) {
+            'S-1-5-21-1-2-3-1001_Classes', '(S-1-16-12288)', 'x.S-1-5-32-544', 'x_S-1-5-21-1-2-3-1002', '1S-1-5-18')) {
         Assert-True (-not (Test-RegdiffPlain $text $null)) ('a SID: ' + $text)
     }
-    # (?i)\bS-1-[0-9]+(-[0-9]+)+: S-1-5 alone has no subauthority, and a word that only ends in one
-    # doesn't start at a word boundary.
+    # (?i)(?<![A-Za-z])S-1-[0-9]+(-[0-9]+)+: S-1-5 alone has no subauthority, and a letter just before
+    # S-1- makes it part of a longer word; _ and a digit don't.
     foreach ($text in @('S-1-5', 'S-1', 'MS-1-5-21-1-2-3')) { Assert-True (Test-RegdiffPlain $text $null) ('not a SID-shaped word: ' + $text) }
     # The hidden names catch the owner's and the session's own SIDs wherever they stand.
     Assert-True (-not (Test-RegdiffPlain 'UserS-1-5-21-1-2-3-1001' @('S-1-5-21-1-2-3-1001'))) 'a hidden SID inside a word'
     $machine = [pscustomobject]@{}
     $machine | Add-Member -MemberType ScriptMethod -Name 'OpenSubKey' -Value { param($Name, $Writable) return $null }
-    $names = Get-RegdiffHiddenNames $machine 'S-1-5-21-1-2-3-1001' 'S-1-5-21-1-2-3-500'
+    $names = Get-RegdiffHiddenNames $machine 'S-1-5-21-1-2-3-1001' 'S-1-5-21-4-5-6-500'
     Assert-True ($names -ccontains 'S-1-5-21-1-2-3-1001') 'the owner''s SID is a hidden name'
-    Assert-True ($names -ccontains 'S-1-5-21-1-2-3-500') 'the session''s SID is a hidden name'
+    Assert-True ($names -ccontains 'S-1-5-21-4-5-6-500') 'the session''s SID is a hidden name'
     Assert-True ($names -ccontains [Environment]::UserName) 'this account is a hidden name'
+    # Their domain SIDs, which every local account's SID begins with, hide those SIDs wherever they
+    # stand, after a letter too.
+    Assert-True ($names -ccontains 'S-1-5-21-1-2-3') 'the owner''s domain SID is a hidden name'
+    Assert-True ($names -ccontains 'S-1-5-21-4-5-6') 'the session''s domain SID is a hidden name'
+    foreach ($text in @('UserS-1-5-21-1-2-3-1002', 'AdminS-1-5-21-4-5-6-1003')) {
+        Assert-True (-not (Test-RegdiffPlain $text $names)) ('another local account''s SID: ' + $text)
+    }
+    # Only an S-1-5-21 SID has a domain SID; S-1-5, from S-1-5-18, would hide plain names.
+    Assert-Equal 'S-1-5-21-1111111111-2222222222-3333333333' (Get-RegdiffDomainSid 'S-1-5-21-1111111111-2222222222-3333333333-1013') 'a domain SID'
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-21-1001', 'S-1-5-21')) { Assert-Equal '' (Get-RegdiffDomainSid $sid) ('no domain SID: ' + $sid) }
+    $system = Get-RegdiffHiddenNames $machine 'S-1-5-21-1-2-3-1001' 'S-1-5-18'
+    Assert-True (Test-RegdiffPlain 'Settings-1-5' $system) 'a session as S-1-5-18 hides no S-1-5 prefix'
 }
 
 Test-Case 'plain: no program''s name, .exe or .dll, but Kairo''s own kairo-<name>.exe' {
+    # (?i)\.(exe|dll)(?![A-Za-z]): a letter just after it makes a longer word; _ and a digit don't.
     $fails = @('game.exe', 'Game-Win64-Shipping.exe', 'GAME.EXE', 'other.dll', 'run game.exe now', 'kairo-loadgen.dll',
-        'notkairo-loadgen.exe', 'x.kairo-loadgen.exe', 'kairo-loadgen.exe,game.exe', 'kairo-.exe', 'kairo-loadgen.exe.dll')
+        'notkairo-loadgen.exe', 'x.kairo-loadgen.exe', 'kairo-loadgen.exe,game.exe', 'kairo-.exe', 'kairo-loadgen.exe.dll',
+        'game.exe_1', 'game.exe1', 'other.dll_x', 'kairo-loadgen.exe_1')
     foreach ($text in $fails) { Assert-True (-not (Test-RegdiffPlain $text $null)) ('a program: ' + $text) }
     foreach ($text in @('kairo-loadgen.exe', 'KAIRO-TONE.EXE', 'kairo-loadgen.exe,kairo-tone.exe', '(kairo-loadgen.exe)', 'exe', 'dll', 'Main.executable', 'x.dllx')) {
         Assert-True (Test-RegdiffPlain $text $null) ('not another program: ' + $text)
@@ -382,16 +396,21 @@ Test-Case 'walk: SIDs, programs'' names and GUIDs in data are hashed; Kairo''s o
     $values['InstallId'] = @('String', $script:Guid)
     $values['MachineId'] = @('String', $script:Guid.Replace('-', ''))
     $values['Class'] = @('String', 'Display')
+    $values['game.exe_1'] = @('DWord', 4)
+    $values['Admin'] = @('String', 'Admin_S-1-5-21-1-2-3-500')
     $keys = [ordered]@{}
     $keys[$sid] = New-RegdiffTestKey ([ordered]@{ Enabled = @('DWord', 1) })
     $keys['UserS-1-5-21-1-2-3-1001'] = New-RegdiffTestKey ([ordered]@{ Enabled = @('DWord', 1) })
+    $keys['User_S-1-5-21-1-2-3-1002'] = New-RegdiffTestKey ([ordered]@{ Enabled = @('DWord', 1) })
     $keys['4d36e968-e325-11ce-bfc1-08002be10318'] = New-RegdiffTestKey ([ordered]@{ Enabled = @('DWord', 1) })
     $hidden = @('kairotester', 'S-1-5-21-1-2-3-1001')
     $s = New-RegdiffSnapshot -Scopes @((New-RegdiffScope 'HKLM\SOFTWARE\AMD' (New-RegdiffTestKey $values $keys) 'read')) -Hidden $hidden -Key $script:TestKey
     $entries = @($s['keys'])
-    Assert-Equal 4 $entries.Count 'entries'
+    Assert-Equal 5 $entries.Count 'entries'
     $v = $entries[0]['values']
-    Assert-Equal 11 $v.get_Count() 'values'
+    Assert-Equal 13 $v.get_Count() 'values'
+    Assert-Equal 'REG_DWORD 4' $v[(Get-RegdiffTestToken 'name' 'game.exe_1')] 'a value named by a program, glued to _ and a digit'
+    Assert-Equal ('REG_SZ ' + (Get-RegdiffTestToken 'str' 'Admin_S-1-5-21-1-2-3-500')) $v['Admin'] 'a SID glued to _ as data'
     Assert-Equal ('REG_SZ ' + (Get-RegdiffTestToken 'str' 'game.exe')) $v['LastGame'] 'a program as data'
     Assert-Equal ('REG_MULTI_SZ ' + (Get-RegdiffTestToken 'str' ('game.exe' + [char]0 + 'Game-Win64-Shipping.exe'))) $v['Games'] 'programs in a list'
     Assert-Equal 'REG_SZ "kairo-loadgen.exe"' $v['Bench'] 'Kairo''s own program as data'
@@ -406,6 +425,7 @@ Test-Case 'walk: SIDs, programs'' names and GUIDs in data are hashed; Kairo''s o
     $labels = @($entries | ForEach-Object { [string]$_['key'] })
     Assert-True ($labels -ccontains ('HKLM\SOFTWARE\AMD\' + (Get-RegdiffTestToken 'name' $sid))) 'a key named by a SID'
     Assert-True ($labels -ccontains ('HKLM\SOFTWARE\AMD\' + (Get-RegdiffTestToken 'name' 'UserS-1-5-21-1-2-3-1001'))) 'a key holding the owner''s SID'
+    Assert-True ($labels -ccontains ('HKLM\SOFTWARE\AMD\' + (Get-RegdiffTestToken 'name' 'User_S-1-5-21-1-2-3-1002'))) 'a key holding a SID glued to _'
     Assert-True ($labels -ccontains 'HKLM\SOFTWARE\AMD\4d36e968-e325-11ce-bfc1-08002be10318') 'a key named by a GUID'
     $json = ConvertTo-RegdiffJson $s
     foreach ($secret in @('S-1-5', 'game.exe', 'Game-Win64', 'other.dll', '0f8fad5b')) {

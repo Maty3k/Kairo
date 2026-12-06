@@ -81,24 +81,41 @@
 #    Mac and on Linux too.
 #
 # R7 Registry writes, in the registry readers (research 17 section 5.5: AMD's settings are never
-#    written). No cmdlet that writes items or properties (Set-ItemProperty, New-Item,
-#    New-ItemProperty, Remove-Item, their kin and their aliases, such as si, clp, rni and cpi), nor
-#    Invoke-CimMethod or Invoke-WmiMethod (icim, iwmi), and no StdRegProv, WMI's registry class,
-#    anywhere outside a comment. No reg, regedit, regedt32 or regini, with or without .exe: not as a
-#    command, by name or path, and not as a word of any string, quoted, expandable or bare, whose
-#    leaf (after the last \, / or :) is one, words ending at white space, quotes and & | ; < > ( )
-#    , = and the backtick. So "$env:SystemRoot\System32\reg.exe", Join-Path ... 'System32\reg.exe'
-#    and cmd /c "echo x&reg add ..." are all flagged. No member named
-#    SetValue, CreateSubKey, DeleteValue, DeleteSubKey, DeleteSubKeyTree, SetAccessControl, RegWrite
-#    or RegDelete (WScript.Shell's), on anything; OpenSubKey only with $false as its second and last
-#    argument, since $true, a variable or a permission check can open a key for writing; and no
-#    member name computed at run time. Nor anything that runs code or a program it can't name: a
-#    command whose name is computed at run time (& $exe, & (Join-Path ...)), Invoke-Expression
-#    (iex), [scriptblock]::Create, InvokeScript or NewScriptBlock, which run code built from a
-#    string, and Invoke-Native (lib.ps1's launcher). One exception: amd-diff.ps1 loads regdiff.ps1's
-#    text from the prelude with exactly
+#    written). R7 is a guard against slips in these two files, not a proof that they can't write:
+#    it flags the forms below and nothing else. It reads only these two files, not lib.ps1 or the
+#    prelude, which run in the same session, and it can't tell what a program does once it runs.
+#    - As a command: a cmdlet that writes items or properties (Set-ItemProperty, New-Item,
+#      New-ItemProperty, Remove-Item, their kin and their aliases, such as si, clp, rni and cpi),
+#      and Invoke-CimMethod or Invoke-WmiMethod (icim, iwmi).
+#    - A member named SetValue, CreateSubKey, DeleteValue, DeleteSubKey, DeleteSubKeyTree,
+#      SetAccessControl, RegWrite or RegDelete (WScript.Shell's), on anything; and one of those
+#      names called by name, written as a constant: ForEach-Object's member (%, foreach: its first
+#      positional argument or -MemberName's value, a wildcard that matches one included),
+#      .ForEach's first argument, and an index on anything ($key.PSObject.Methods['SetValue']).
+#    - OpenSubKey, unless $false is its second and last argument: $true, a variable or a permission
+#      check can open a key for writing.
+#    - A member expression whose name is computed at run time ($key.$method()).
+#    - reg, regedit, regedt32 or regini, with or without .exe: as a command, by name or path, and
+#      as a word of any string, quoted, expandable or bare, whose leaf (after the last \, / or :)
+#      is one, words ending at white space, quotes and & | ; < > ( ) , = and the backtick. So
+#      "$env:SystemRoot\System32\reg.exe", Join-Path ... 'System32\reg.exe' and "echo x&reg add"
+#      are all flagged.
+#    - StdRegProv, WMI's registry class, in any token but a comment; and WMI's class type,
+#      [wmiclass] (System.Management.ManagementClass), in any form: a type literal, a conversion,
+#      -as, a typed variable or parameter, or New-Object's type name.
+#    - These ways to run code or a program: a command whose name is computed at run time (& $exe,
+#      & (Join-Path ...)); Invoke-Expression (iex), [scriptblock]::Create, InvokeScript,
+#      NewScriptBlock and AddScript, which run code built from a string; pwsh, powershell and cmd
+#      as a command, by name or path, with or without .exe; Start-Process (start, saps) with
+#      splatted arguments, or whose program (-FilePath or its aliases -PSPath and -Path, else the
+#      first positional argument) isn't a constant or is one of those shells;
+#      System.Diagnostics.Process and ProcessStartInfo in any form, as for [wmiclass]; and
+#      lib.ps1's Invoke-Native, Invoke-Git and Start-KairoJob, which run a program, git or a job
+#      with what their caller gives.
+#    One exception: amd-diff.ps1 loads regdiff.ps1's text from the prelude with exactly
 #    . ([scriptblock]::Create($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['RegdiffB64']))))
-#    and R7 scans that text as regdiff.ps1 itself.
+#    and R7 scans that text as regdiff.ps1 itself. Only the [scriptblock]::Create inside that load
+#    is excused.
 #
 # Rules: ASCII only; Windows PowerShell 5.1 syntax (CI parses tools/** there); no Add-Type. The
 # snippets below are strings, which these rules never read as code, except R3's strings check,
@@ -239,9 +256,19 @@ function Test-ScanValuedParameter([string] $Given, [string[]] $Valued, [string[]
     return $false
 }
 
-function Get-ScanCall($Command, [string] $NameParameter, [string[]] $Valued, [string[]] $Switches) {
-    # What Where-Object or ForEach-Object names, and what ForEach-Object passes, as PowerShell binds
-    # them. .Name: $NameParameter's value when it is written (its name or a prefix), else the first
+function Test-ScanNamedParameter([string] $Given, [string[]] $Names) {
+    # Whether a parameter as written names one of these (a parameter and its aliases): a name or the
+    # start of one, since PowerShell takes a prefix of an alias too (Start-Process -Pat is -Path).
+    foreach ($name in $Names) {
+        if ($name.StartsWith($Given, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Get-ScanCall($Command, [string[]] $NameParameter, [string[]] $Valued, [string[]] $Switches) {
+    # What a command names, as PowerShell binds it: Where-Object's property, ForEach-Object's member,
+    # Start-Process's program; and what ForEach-Object passes. .Name: $NameParameter's value when it
+    # is written (the parameter or one of its aliases, given whole or as a prefix), else the first
     # positional argument, or $null. .Arguments: -ArgumentList's items when it is written, else the
     # positional arguments after the name. A splat binds by name, so it is neither.
     $name = $null
@@ -262,7 +289,7 @@ function Get-ScanCall($Command, [string] $NameParameter, [string[]] $Valued, [st
             $i++
             $value = $elements[$i]
         }
-        if ($NameParameter.StartsWith($given, [StringComparison]::OrdinalIgnoreCase)) {
+        if (Test-ScanNamedParameter $given $NameParameter) {
             $name = $value
             $named = $true
         } elseif ('ArgumentList'.StartsWith($given, [StringComparison]::OrdinalIgnoreCase) -or $given -eq 'Args') {
@@ -825,10 +852,22 @@ $script:RegistryWriteCommands = @('Set-ItemProperty', 'sp', 'New-Item', 'ni', 'm
     'cli', 'Rename-Item', 'rni', 'ren', 'Copy-Item', 'cpi', 'cp', 'copy', 'Move-Item', 'mi', 'mv', 'move', 'Set-Acl',
     'Invoke-CimMethod', 'icim', 'Invoke-WmiMethod', 'iwmi')
 $script:RegistryTools = @('reg', 'reg.exe', 'regedit', 'regedit.exe', 'regedt32', 'regedt32.exe', 'regini', 'regini.exe')
-# Commands that run code built from a string, or a program named at run time (lib.ps1's launcher).
-$script:CodeCommands = @('Invoke-Expression', 'iex', 'Invoke-Native')
+# Commands that run code built from a string.
+$script:CodeCommands = @('Invoke-Expression', 'iex')
+# lib.ps1's functions that run a program, git or a job with what their caller gives.
+$script:LauncherCommands = @('Invoke-Native', 'Invoke-Git', 'Start-KairoJob')
+# Shells, which run code given as text (-Command, /c, or what they read on stdin).
+$script:ShellPrograms = @('pwsh', 'pwsh.exe', 'powershell', 'powershell.exe', 'cmd', 'cmd.exe')
+# Start-Process's program: -FilePath or one of its aliases, else the first positional argument.
+# Its parameters that take a value, the common ones included, and its switches.
+$script:StartProgramNames = @('FilePath', 'PSPath', 'Path')
+$script:StartValued = @('FilePath', 'PSPath', 'Path', 'ArgumentList', 'Args', 'Credential', 'RunAs', 'WorkingDirectory',
+    'RedirectStandardError', 'RSE', 'RedirectStandardInput', 'RSI', 'RedirectStandardOutput', 'RSO', 'Verb', 'WindowStyle',
+    'Environment') + $script:CommonValued
+$script:StartSwitches = @('LoadUserProfile', 'Lup', 'NoNewWindow', 'nnw', 'PassThru', 'Wait', 'UseNewEnvironment', 'Verbose',
+    'vb', 'Debug', 'db', 'WhatIf', 'wi', 'Confirm', 'cf')
 $script:RegistryWriteMembers = @('SetValue', 'CreateSubKey', 'DeleteValue', 'DeleteSubKey', 'DeleteSubKeyTree', 'SetAccessControl', 'RegWrite', 'RegDelete')
-$script:CodeMembers = @('InvokeScript', 'NewScriptBlock')
+$script:CodeMembers = @('InvokeScript', 'NewScriptBlock', 'AddScript')
 # amd-diff.ps1's one load of code at run time: regdiff.ps1's text, which the Mac sends in the prelude.
 $script:RegdiffLoad = '. ([scriptblock]::Create($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc[''RegdiffB64'']))))'
 
@@ -836,6 +875,47 @@ function Get-ScanLeaf([string] $Name) {
     # A program named by its path counts by its file name (C:\Windows\System32\reg.exe and C:reg.exe
     # are reg.exe), and a cmdlet by its name without a module (Microsoft.PowerShell.Management\New-Item).
     return $Name.Substring($Name.LastIndexOfAny([char[]]@('\', '/', ':')) + 1)
+}
+
+function Get-ScanRegistryMemberProblem([string] $Name, [bool] $Wildcard) {
+    # $null unless a member called by name is a registry write member. ForEach-Object calls the one
+    # member a wildcard matches, so with $Wildcard one that matches any of them counts; .ForEach and
+    # an index take the name as it is.
+    if ($Wildcard) {
+        $hits = Get-ScanWildcardHits $Name $script:RegistryWriteMembers
+        if ($null -ne $hits) {
+            if ($hits.Count -eq 0) { return $null }
+            return ($Name + ', which matches ' + ($hits -join ', '))
+        }
+    }
+    if ($script:RegistryWriteMembers -contains $Name) { return $Name }
+    return $null
+}
+
+function Get-ScanRunTypeProblem([string] $TypeName) {
+    # $null unless a type name is System.Diagnostics.Process or ProcessStartInfo, which start
+    # programs, or WMI's class type ([wmiclass], System.Management.ManagementClass), whose methods
+    # can write the registry: with its namespace, part of it or none (using namespace), or as an array.
+    if ($TypeName -match '^((System\.)?Diagnostics\.)?(Process|ProcessStartInfo)(\[\])?\z') { return 'a type that starts a program' }
+    if ($TypeName -match '^(wmiclass|((System\.)?Management\.)?ManagementClass)(\[\])?\z') { return 'WMI''s class type, whose methods can write the registry' }
+    return $null
+}
+
+function Get-ScanStartProgramProblem($Command) {
+    # $null when Start-Process (start, saps) runs a program written as a constant that isn't a shell;
+    # else what is wrong. Its program is -FilePath's value (or -PSPath's or -Path's, under any
+    # prefix), else the first positional argument; splatted arguments could name any program.
+    foreach ($element in $Command.CommandElements) {
+        if ($element -is [Management.Automation.Language.VariableExpressionAst] -and $element.Splatted) { return 'with splatted arguments, which could name any program' }
+    }
+    $program = (Get-ScanCall $Command $script:StartProgramNames $script:StartValued $script:StartSwitches).Name
+    if ($program -isnot [Management.Automation.Language.StringConstantExpressionAst]) {
+        $text = 'none'
+        if ($null -ne $program) { $text = $program.Extent.Text }
+        return ('with a program that isn''t a constant: ' + $text)
+    }
+    if ($script:ShellPrograms -contains (Get-ScanLeaf $program.Value)) { return ($program.Value + ', a shell that runs code given as text') }
+    return $null
 }
 
 function Test-ScanRegdiffLoad($Command) {
@@ -871,7 +951,29 @@ function Find-ScanRegistryWrites($Source) {
         }
         $leaf = Get-ScanLeaf $command
         if ($script:RegistryWriteCommands -contains $leaf -or $script:RegistryTools -contains $leaf) { $found.Add((New-ScanFinding $Source $node $command)) }
-        if ($script:CodeCommands -contains $leaf) { $found.Add((New-ScanFinding $Source $node ($command + ', which runs code or a program it can''t name'))) }
+        if ($script:CodeCommands -contains $leaf) { $found.Add((New-ScanFinding $Source $node ($command + ', which runs code built from a string'))) }
+        if ($script:LauncherCommands -contains $leaf) { $found.Add((New-ScanFinding $Source $node ($command + ', a lib.ps1 function that runs what its caller gives'))) }
+        if ($script:ShellPrograms -contains $leaf) { $found.Add((New-ScanFinding $Source $node ($command + ', a shell that runs code given as text'))) }
+        if ($script:StartCommands -contains $leaf) {
+            $problem = Get-ScanStartProgramProblem $node
+            if ($null -ne $problem) { $found.Add((New-ScanFinding $Source $node ($command + ' ' + $problem))) }
+        }
+        if ($script:ForEachCommands -contains $leaf) {
+            # The member it calls by name on each item: ForEach-Object SetValue 'x' 1 is $_.SetValue('x', 1).
+            $call = Get-ScanCall $node 'MemberName' $script:ForEachValued @()
+            if ($call.Name -is [Management.Automation.Language.StringConstantExpressionAst]) {
+                $problem = Get-ScanRegistryMemberProblem $call.Name.Value $true
+                if ($null -ne $problem) { $found.Add((New-ScanFinding $Source $node ($command + ' ' + $problem + ', a write member called by name'))) }
+            }
+        }
+        if ($leaf -eq 'New-Object') {
+            for ($i = 1; $i -lt $node.CommandElements.Count; $i++) {
+                foreach ($typeName in (Get-ScanStrings $node.CommandElements[$i])) {
+                    $problem = Get-ScanRunTypeProblem $typeName
+                    if ($null -ne $problem) { $found.Add((New-ScanFinding $Source $node ('New-Object ' + $typeName + ', ' + $problem))) }
+                }
+            }
+        }
     }
     foreach ($node in (Find-ScanNodes $Source.Ast ([Management.Automation.Language.MemberExpressionAst]))) {
         $name = Get-ScanMemberName $node
@@ -892,7 +994,31 @@ function Find-ScanRegistryWrites($Source) {
             $readOnly = ($arguments.Count -eq 2 -and $arguments[1] -is [Management.Automation.Language.VariableExpressionAst] -and
                 $arguments[1].VariablePath.UserPath -eq 'false')
             if (-not $readOnly) { $found.Add((New-ScanFinding $Source $node ('OpenSubKey without $false as its second and last argument: ' + $node.Extent.Text))) }
+        } elseif ($name -eq 'ForEach' -and $node -is [Management.Automation.Language.InvokeMemberExpressionAst]) {
+            # .ForEach('SetValue', 'x', 1) calls SetValue on each item, as .ForEach({ $_.SetValue('x', 1) }) does.
+            $arguments = @()
+            if ($null -ne $node.Arguments) { $arguments = @($node.Arguments) }
+            if ($arguments.Count -gt 0 -and $arguments[0] -is [Management.Automation.Language.StringConstantExpressionAst]) {
+                $problem = Get-ScanRegistryMemberProblem $arguments[0].Value $false
+                if ($null -ne $problem) { $found.Add((New-ScanFinding $Source $node ('.ForEach ' + $problem + ', a write member called by name'))) }
+            }
         }
+    }
+    # An index that names a write member, as $key.PSObject.Methods['SetValue'] does to call it by
+    # name; on anything, since an index doesn't show what it indexes.
+    foreach ($node in (Find-ScanNodes $Source.Ast ([Management.Automation.Language.IndexExpressionAst]))) {
+        foreach ($indexName in (Get-ScanStrings $node.Index)) {
+            if ($script:RegistryWriteMembers -contains $indexName) {
+                $found.Add((New-ScanFinding $Source $node ('[''' + $indexName + '''], a write member called by name: ' + $node.Extent.Text)))
+            }
+        }
+    }
+    # Process, ProcessStartInfo and [wmiclass] in any form: a type literal, a conversion, -as, a typed
+    # variable or parameter (New-Object's type name is checked with the commands).
+    foreach ($node in $Source.Ast.FindAll({ param($n) $n -is [Management.Automation.Language.TypeExpressionAst] -or $n -is [Management.Automation.Language.TypeConstraintAst] }, $true)) {
+        $type = $node.TypeName.FullName
+        $problem = Get-ScanRunTypeProblem $type
+        if ($null -ne $problem) { $found.Add((New-ScanFinding $Source $node ('[' + $type + '], ' + $problem))) }
     }
     # Strings of every kind, bare words included: a registry tool by name or path.
     foreach ($node in $Source.Ast.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -or $n -is [Management.Automation.Language.ExpandableStringExpressionAst] }, $true)) {
@@ -1475,7 +1601,7 @@ Test-Case 'R6 passes the 5.1 forms' {
 
 $script:R7 = { param($Text) Find-ScanRegistryWrites (ConvertTo-ScanSource $Text) }
 
-Test-Case 'R7 the registry readers write nothing to the registry' {
+Test-Case 'R7 finds none of its forms in the registry readers, and sees their read-only opens and their one load' {
     foreach ($source in $script:RegistryFiles) { Assert-ScanClean (Find-ScanRegistryWrites $source) $source.Name }
     # Their read-only opens are seen and passed, so the rule isn't vacuous; so is amd-diff.ps1's one
     # load of regdiff.ps1's text.
@@ -1493,7 +1619,7 @@ Test-Case 'R7 the registry readers write nothing to the registry' {
     Assert-Equal 1 $loads 'loads of regdiff.ps1''s text seen'
 }
 
-Test-Case 'R7 flags registry writes by cmdlet, reg.exe and .NET, and keys opened for writing' {
+Test-Case 'R7 flags writes by cmdlet, registry tool and .NET member, OpenSubKey without $false, and member names computed at run time' {
     Assert-ScanFlags $script:R7 @(
         'Set-ItemProperty -LiteralPath ''HKCU:\Software\AMD\DVR'' -Name DvrEnabled -Value 0',
         'New-Item -Path ''HKCU:\Software\Kairo''',
@@ -1547,13 +1673,43 @@ Test-Case 'R7 flags the cmdlet aliases si, clp, rni and cpi, and the members Del
     ) '(?i)^snippet\.ps1:1: \.(DeleteSubKey|RegWrite|RegDelete)$'
 }
 
+Test-Case 'R7 flags the write members called by name: ForEach-Object''s member, .ForEach''s first argument and an index' {
+    Assert-ScanFlags $script:R7 @(
+        '$machine | ForEach-Object CreateSubKey ''SOFTWARE\AMD\x''',
+        '$machine | % SetValue ''x'' 1',
+        '$key | foreach -MemberName DeleteValue ''x''',
+        '$key | ForEach-Object -M:DeleteSubKeyTree ''x''',
+        '$key | ForEach-Object -ErrorAction Stop SetAccessControl $acl',
+        '$key | Microsoft.PowerShell.Core\ForEach-Object DeleteSubKey ''x''',
+        '$shell | ForEach-Object RegWrite ''HKCU\Software\AMD\x'' 1',
+        '$shell | ForEach-Object -MemberName regdelete -ArgumentList ''HKCU\Software\AMD\x'''
+    ) ('(?i)^snippet\.ps1:1: (\S+\\)?(ForEach-Object|%|foreach) ' +
+        '(CreateSubKey|SetValue|DeleteValue|DeleteSubKeyTree|SetAccessControl|DeleteSubKey|RegWrite|RegDelete), a write member called by name$')
+    # ForEach-Object calls the one member a wildcard matches.
+    Assert-ScanFlags $script:R7 @(
+        '$key | ForEach-Object SetV*',
+        '$key | % Delete?ubKey ''x''',
+        '$key | ForEach-Object Create[S]ubKey ''x'''
+    ) '^snippet\.ps1:1: (ForEach-Object|%) \S+, which matches (SetValue|DeleteSubKey|CreateSubKey), a write member called by name$'
+    Assert-ScanFlags $script:R7 @(
+        '@($machine).ForEach(''DeleteSubKeyTree'', ''SOFTWARE\AMD'')',
+        '$keys.forEach(''setvalue'', ''x'', 1)',
+        '$shells.ForEach(''RegWrite'', ''HKCU\Software\AMD\x'', 1)'
+    ) '(?i)^snippet\.ps1:1: \.ForEach (DeleteSubKeyTree|SetValue|RegWrite), a write member called by name$'
+    Assert-ScanFlags $script:R7 @(
+        '$key.PSObject.Methods[''SetValue''].Invoke(''x'', 1)',
+        '$key.psobject.members[''createsubkey''].Invoke(''x'')',
+        '$methods = $key.PSObject.Methods; $methods[''DeleteValue''].Invoke(''x'')'
+    ) '(?i)^snippet\.ps1:1: \[''(SetValue|CreateSubKey|DeleteValue)''\], a write member called by name: '
+}
+
 Test-Case 'R7 flags a registry tool named in any string: quoted, expandable, bare, joined to a path or in a command line' {
     Assert-ScanFlags $script:R7 @(
         '$RegExe = Join-Path $env:SystemRoot ''System32\reg.exe''',
-        'Start-Process "$env:SystemRoot\System32\reg.exe" -ArgumentList ''add HKCU\Software\AMD /v x /d 1''',
-        'Start-Process -FilePath $cmd -ArgumentList ''/c reg add HKCU\Software\AMD''',
-        'cmd /c "echo x&reg add HKCU\Software\AMD /v $name /d 1 /f"',
-        'cmd /c reg add HKCU\Software\AMD',
+        '$RegExe = "$env:SystemRoot\System32\reg.exe"',
+        '$arguments = ''/c reg add HKCU\Software\AMD''',
+        '$line = "echo x&reg add HKCU\Software\AMD /v $name /d 1 /f"',
+        'Get-Thing reg add HKCU\Software\AMD',
         '$tool = ''REGEDIT.EXE''',
         '$tool = "regini"',
         '$tool = ''C:reg.exe''',
@@ -1562,7 +1718,24 @@ Test-Case 'R7 flags a registry tool named in any string: quoted, expandable, bar
     ) '^snippet\.ps1:1: a registry tool in a string: \S+$'
 }
 
-Test-Case 'R7 flags commands whose names are computed at run time, and code or programs it can''t name' {
+Test-Case 'R7 splits a string''s words at white space, both quotes, & | ; < > ( ) , = and the backtick' {
+    Assert-ScanFlags $script:R7 @(
+        ('$tool = ''x' + [char]9 + 'reg'''),
+        '$tool = ''"reg"''',
+        '$tool = "x''reg"',
+        '$tool = ''x&reg''',
+        '$tool = ''x|reg''',
+        '$tool = ''x;reg''',
+        '$tool = ''x<reg''',
+        '$tool = ''x>reg''',
+        '$tool = ''(reg)''',
+        '$tool = ''x,reg''',
+        '$tool = ''x=reg''',
+        '$tool = ''x`reg'''
+    ) '^snippet\.ps1:1: a registry tool in a string: reg$'
+}
+
+Test-Case 'R7 flags commands whose names are computed at run time, and Invoke-Expression, [scriptblock]::Create, InvokeScript, NewScriptBlock and AddScript' {
     Assert-ScanFlags $script:R7 @(
         '& "$env:SystemRoot\System32\reg.exe" add HKCU\Software\AMD /v x /d 1 /f',
         '$RegExe = Join-Path $env:SystemRoot $name; & $RegExe add HKCU\Software\AMD',
@@ -1576,10 +1749,8 @@ Test-Case 'R7 flags commands whose names are computed at run time, and code or p
     Assert-ScanFlags $script:R7 @(
         'Invoke-Expression ''Set-ItemProperty -Path HKCU:\Software\AMD -Name x -Value 1''',
         'iex $text',
-        'Microsoft.PowerShell.Utility\Invoke-Expression $text',
-        'Invoke-Native -Exe $RegExe -Arguments @(''add'')',
-        'Invoke-Native (Join-Path $env:SystemRoot $name) @(''add'')'
-    ) '^snippet\.ps1:1: (\S+\\)?(Invoke-Expression|iex|Invoke-Native), which runs code or a program it can''t name$'
+        'Microsoft.PowerShell.Utility\Invoke-Expression $text'
+    ) '^snippet\.ps1:1: (\S+\\)?(Invoke-Expression|iex), which runs code built from a string$'
     Assert-ScanFlags $script:R7 @(
         '$ExecutionContext.InvokeCommand.InvokeScript(''Set-ItemProperty x'')',
         '$ExecutionContext.InvokeCommand.NewScriptBlock($text)',
@@ -1587,9 +1758,91 @@ Test-Case 'R7 flags commands whose names are computed at run time, and code or p
         '[System.Management.Automation.ScriptBlock]::Create($text)',
         '[ScriptBlock]::create($text)'
     ) '^snippet\.ps1:1: .+, which runs code built from a string'
+    Assert-ScanFlags $script:R7 @(
+        '[powershell]::Create().AddScript($text).Invoke()',
+        '$ps.addscript(''Set-ItemProperty -Path HKCU:\Software\AMD -Name x -Value 1'', $true)'
+    ) '(?i)^snippet\.ps1:1: \.AddScript, which runs code built from a string$'
 }
 
-Test-Case 'R7 flags WMI''s registry methods: Invoke-CimMethod, Invoke-WmiMethod, and StdRegProv anywhere' {
+Test-Case 'R7 excuses only the [scriptblock]::Create inside amd-diff.ps1''s exact load, not one beside it' {
+    Assert-ScanFlags $script:R7 @(
+        ($script:RegdiffLoad + "`n" + '[scriptblock]::Create($text)'),
+        ($script:RegdiffLoad + "`n" + '$sb = [scriptblock]::Create($Pc[''Extra'']); $sb.Invoke()')
+    ) '^snippet\.ps1:2: \[scriptblock\]::Create, which runs code built from a string: '
+    Assert-ScanFlags $script:R7 @(('[scriptblock]::Create($text)' + "`n" + $script:RegdiffLoad)) '^snippet\.ps1:1: \[scriptblock\]::Create, which runs code built from a string: '
+}
+
+Test-Case 'R7 flags pwsh, powershell and cmd as commands, by name or path, with or without .exe' {
+    Assert-ScanFlags $script:R7 @(
+        'pwsh -NoProfile -Command ''Set-ItemProperty -Path HKCU:\Software\AMD -Name x -Value 1''',
+        '$text | pwsh -Command -',
+        'powershell -c $text',
+        'PowerShell.exe -EncodedCommand $b64',
+        '& ''C:\Program Files\PowerShell\7\pwsh.exe'' -c $text',
+        'cmd /c "echo x&reg add HKCU\Software\AMD /v $name /d 1 /f"',
+        'cmd /c reg add HKCU\Software\AMD',
+        'CMD.EXE /c $line'
+    ) '(?i)^snippet\.ps1:1: (.*[\\/])?(pwsh|powershell|cmd)(\.exe)?, a shell that runs code given as text$'
+}
+
+Test-Case 'R7 flags Start-Process with splatted arguments, or whose program isn''t a constant or is a shell' {
+    # Its program is -FilePath's value (or -PSPath's or -Path's, under any prefix), else the first
+    # positional argument, after the values of the parameters that take one.
+    Assert-ScanFlags $script:R7 @(
+        'Start-Process -FilePath $RegExe -ArgumentList ''add'', ''HKCU\Software\AMD'', ''/v'', ''x'', ''/d'', ''1'', ''/f'' -Wait',
+        'Start-Process "$env:SystemRoot\System32\reg.exe" -ArgumentList ''add HKCU\Software\AMD /v x /d 1''',
+        'Start-Process -FilePath $cmd -ArgumentList ''/c reg add HKCU\Software\AMD''',
+        'start $exe',
+        'saps (Join-Path $env:SystemRoot $name) ''add HKCU\Software\AMD''',
+        'Start-Process -Wait -FilePath:$exe',
+        'Start-Process -WindowStyle Hidden $exe',
+        'Start-Process -ArgumentList ''x'' $exe',
+        'Start-Process -Path $exe',
+        'Start-Process -PSPath $exe notepad.exe',
+        'Start-Process -Pat $exe notepad.exe',
+        'Microsoft.PowerShell.Management\Start-Process $exe',
+        'Start-Process'
+    ) '^snippet\.ps1:1: (\S+\\)?(Start-Process|start|saps) with a program that isn''t a constant: '
+    Assert-ScanFlags $script:R7 @('Start-Process @splat', 'Start-Process notepad.exe @rest') '^snippet\.ps1:1: Start-Process with splatted arguments, which could name any program$'
+    Assert-ScanFlags $script:R7 @(
+        'Start-Process cmd -ArgumentList ''/c'', $text',
+        'Start-Process -FilePath ''C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'' -ArgumentList ''-c'', $text',
+        'start pwsh.exe $text',
+        'saps -Wait CMD.EXE $text'
+    ) '(?i)^snippet\.ps1:1: (Start-Process|start|saps) (.*[\\/])?(pwsh|powershell|cmd)(\.exe)?, a shell that runs code given as text$'
+}
+
+Test-Case 'R7 flags System.Diagnostics.Process and ProcessStartInfo in any form' {
+    Assert-ScanFlags $script:R7 @(
+        '[Diagnostics.Process]::Start($RegExe, ''add HKCU\Software\AMD /v x /d 1 /f'')',
+        '[System.Diagnostics.Process]::Start($psi)',
+        '$p = [Diagnostics.Process]::new(); $p.StartInfo.FileName = $exe; $null = $p.Start()',
+        '$psi = [System.Diagnostics.ProcessStartInfo]::new($exe, $arguments)',
+        '$psi = [Diagnostics.ProcessStartInfo]@{ FileName = $exe; Arguments = $a }',
+        '$psi = $settings -as [Diagnostics.ProcessStartInfo]',
+        'function F([Diagnostics.Process] $p) { $p.Start() }',
+        '[diagnostics.process[]] $all = @()'
+    ) '(?i)^snippet\.ps1:1: \[(System\.)?Diagnostics\.Process(StartInfo)?(\[\])?\], a type that starts a program$'
+    Assert-ScanFlags $script:R7 @('using namespace System.Diagnostics' + "`n" + '[Process]::Start($exe)') '^snippet\.ps1:2: \[Process\], a type that starts a program$'
+    Assert-ScanFlags $script:R7 @(
+        '$psi = New-Object System.Diagnostics.ProcessStartInfo',
+        '$p = New-Object -TypeName Diagnostics.Process',
+        '$psi = Microsoft.PowerShell.Utility\New-Object -TypeName ''System.Diagnostics.ProcessStartInfo'' -ArgumentList $exe'
+    ) '^snippet\.ps1:1: New-Object (System\.)?Diagnostics\.Process(StartInfo)?, a type that starts a program$'
+}
+
+Test-Case 'R7 flags lib.ps1''s Invoke-Native, Invoke-Git and Start-KairoJob' {
+    Assert-ScanFlags $script:R7 @(
+        'Invoke-Native -Exe $RegExe -Arguments @(''add'')',
+        'Invoke-Native (Join-Path $env:SystemRoot $name) @(''add'')',
+        '$r = Invoke-Git @(''status'')',
+        'Invoke-Git $gitArgs',
+        '$run = Start-KairoJob (@{ id = ''x''; cmd = @($exe, ''add'', ''HKCU\Software\AMD''); max_seconds = 10 } | ConvertTo-Json -Compress)',
+        'Start-KairoJob $jobText'
+    ) '^snippet\.ps1:1: (Invoke-Native|Invoke-Git|Start-KairoJob), a lib\.ps1 function that runs what its caller gives$'
+}
+
+Test-Case 'R7 flags WMI: Invoke-CimMethod, Invoke-WmiMethod, StdRegProv in any token but a comment, and [wmiclass] in any form' {
     Assert-ScanFlags $script:R7 @(
         'Invoke-CimMethod -ClassName StdRegProv -MethodName SetDWORDValue -Arguments @{ sSubKeyName = ''Software\AMD''; sValueName = ''x''; uValue = 1 }',
         'icim -ClassName StdRegProv -MethodName SetDWORDValue',
@@ -1597,14 +1850,22 @@ Test-Case 'R7 flags WMI''s registry methods: Invoke-CimMethod, Invoke-WmiMethod,
         'iwmi -Class StdRegProv -Name SetDWORDValue'
     ) '^snippet\.ps1:1: (Invoke-CimMethod|icim|Invoke-WmiMethod|iwmi)$'
     Assert-ScanFlags $script:R7 @(
-        '([wmiclass]''root\default:StdRegProv'').SetDWORDValue(2147483649, ''Software\AMD'', ''x'', 1)',
         '$class = Get-CimClass -ClassName StdRegProv -Namespace root/default',
+        '$path = ''root\default:StdRegProv''',
         '$name = "stdregprov"',
         '$StdRegProv = 1'
     ) '(?i)^snippet\.ps1:1: StdRegProv, WMI''s registry class: '
+    Assert-ScanFlags $script:R7 @(
+        '([wmiclass]$path).SetDWORDValue(2147483649, ''Software\AMD'', ''x'', 1)',
+        '([wmiclass]''root\default:StdRegProv'').SetDWORDValue(2147483649, ''Software\AMD'', ''x'', 1)',
+        '$class = $path -as [WMICLASS]',
+        '[System.Management.ManagementClass] $class = $path',
+        '$class = [Management.ManagementClass]::new($path)'
+    ) '(?i)^snippet\.ps1:1: \[(wmiclass|(System\.)?Management\.ManagementClass)\], WMI''s class type, whose methods can write the registry$'
+    Assert-ScanFlags $script:R7 @('$class = New-Object System.Management.ManagementClass $path') '^snippet\.ps1:1: New-Object System\.Management\.ManagementClass, WMI''s class type, whose methods can write the registry$'
 }
 
-Test-Case 'R7 passes read-only opens, reads, other members, and the words in strings and comments' {
+Test-Case 'R7 passes read-only opens, reads, other members, Start-Process with a constant program, and the words in strings and comments' {
     Assert-ScanPasses $script:R7 @(
         '$key.OpenSubKey(''Software\AMD'', $false)',
         '[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64).OpenSubKey(''SOFTWARE\AMD'', $FALSE)',
@@ -1613,7 +1874,20 @@ Test-Case 'R7 passes read-only opens, reads, other members, and the words in str
         'Get-ItemProperty -LiteralPath ''HKLM:\SOFTWARE\AMD\DVR'' -Name InstantReplayEnabled',
         'Get-ChildItem -LiteralPath ''HKCU:\Software\AMD''',
         '$map.Remove(''x''); $list.Add(1); $set.Contains(''x'')',
-        'Start-Process -FilePath $exe -ArgumentList ''--register'', ''regular''',
+        'Start-Process -FilePath ''notepad.exe'' -ArgumentList ''--register'', ''regular''',
+        'start notepad.exe -Wait',
+        'saps -WindowStyle Hidden ''C:\Windows\notepad.exe'' ''/A''',
+        'Start-Process -Path notepad.exe $x',
+        'Start-Process -Wait -FilePath:notepad.exe $x',
+        '$files | ForEach-Object Length',
+        '$keys | ForEach-Object GetValue ''x''',
+        '$keys | ForEach-Object Get*',
+        '$lines | ForEach-Object Trim ''SetValue''',
+        '$keys.ForEach(''GetValueNames'')',
+        '$keys.ForEach(''Set*'')',
+        '$key.PSObject.Methods[''GetValue'']',
+        '$o.PSObject.Properties[''Name'']',
+        '[Diagnostics.Stopwatch]::StartNew()',
         '''Set-ItemProperty and $key.SetValue in a string''',
         '# $key.SetValue(''x'', 1) in a comment',
         '# reg add HKCU\Software\AMD, StdRegProv and regedit.exe in a comment',
