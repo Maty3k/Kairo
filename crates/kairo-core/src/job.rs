@@ -297,7 +297,8 @@ pub struct JobResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covers: Option<Covers>,
     /// Only if the job's program ended and left other processes running for longer than the grace
-    /// they get: how many `kairo-devrun` then ended.
+    /// they get: how many `kairo-devrun` then ended. The console that Windows gives a console
+    /// program is one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftovers_ended: Option<u32>,
 }

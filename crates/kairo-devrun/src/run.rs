@@ -837,30 +837,30 @@ mod tests {
     #[test]
     fn a_job_does_not_wait_for_what_its_program_leaves_behind() {
         let layout = layout("left");
-        let mut seen = Vec::new();
+        let mut left = Vec::new();
         let began = Instant::now();
         let result = execute(&layout, &job("left", &LEAVES_ONE, 120), &mut |job| {
             if let Some(job) = job {
-                seen = job.process_ids().unwrap();
+                let ours = job.process_ids().unwrap();
+                left = platform::running_programs().unwrap();
+                left.retain(|program| ours.contains(&program.pid));
             }
             clear(job)
         });
         let took = began.elapsed();
+        eprintln!("the result came after {took:?}; left were {left:?}");
         assert_eq!(result.reason, EndReason::Exited);
         assert_eq!(result.exit_code, Some(7));
         assert!(!result.aborted);
-        assert_eq!(result.leftovers_ended, Some(1));
         assert!(took >= GRACE, "{took:?}");
         assert!(took < GRACE + Duration::from_secs(5), "{took:?}");
-        // The last look saw it, and now it is gone.
-        let [left] = seen[..] else {
-            panic!("{seen:?}");
-        };
+        // The last look saw the program it started, and maybe the console that Windows gave them.
+        let ping = |program: &Program| program.name.eq_ignore_ascii_case("ping.exe");
+        assert_eq!(left.iter().filter(|program| ping(program)).count(), 1);
+        assert_eq!(result.leftovers_ended, u32::try_from(left.len()).ok());
+        // Now all of them are gone.
         let running = platform::running_programs().unwrap();
-        let still = |program: &Program| {
-            program.pid == left && program.name.eq_ignore_ascii_case("ping.exe")
-        };
-        assert!(!running.iter().any(still));
+        assert!(!left.iter().any(|program| running.contains(program)));
     }
 
     #[test]
