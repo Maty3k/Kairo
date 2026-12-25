@@ -522,9 +522,15 @@ fn the_m3_gate_fails_saves_that_look_or_sound_wrong() {
         tracks[track].noise_db = noise_db;
         tracks
     };
+    // A save made while no mic marker played: only the microphone's own noise, if any.
+    let unmarked = |noise_db| {
+        let mut tracks = without(2, noise_db);
+        tracks[0].sounds.retain(|s| s.0 != Sound::Beep(3_000.0));
+        tracks
+    };
     let never = FRAMES as usize;
-    // A quiet room is still a microphone.
-    for sound in [good.clone(), without(2, Some(-80.0))] {
+    // The faintest microphone peaks 2 dB above the limit, and "no mic" below 2 dB under it.
+    for sound in [good.clone(), unmarked(Some(-101.0))] {
         let report = judge(content(), sound, never, 0);
         assert_eq!(report.verdict, Verdict::Pass, "{}", report.to_text());
     }
@@ -549,7 +555,7 @@ fn the_m3_gate_fails_saves_that_look_or_sound_wrong() {
         ),
         (
             "no mic",
-            judge(content(), without(2, None), never, 0),
+            judge(content(), unmarked(Some(-105.0)), never, 0),
             "audio.routing",
         ),
         (
@@ -566,6 +572,9 @@ fn the_m3_gate_fails_saves_that_look_or_sound_wrong() {
         );
         assert!(failing(&report).contains(&id), "{}", report.to_text());
     }
+    // Anywhere else a mic muted for the whole clip is its owner's choice.
+    let report = run_audio(&spec, &engine_plan(), unmarked(None));
+    assert!(failing(&report).is_empty(), "{}", report.to_text());
 }
 
 #[test]

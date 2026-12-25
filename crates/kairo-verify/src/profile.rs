@@ -177,7 +177,7 @@ pub const BARCODE_MARGIN_WARN: f64 = 0.5;
 pub const DROPS_DUPS_MAX_EXCESS: f64 = 0.005;
 /// `smoke`: the most output frames that may show the picture before them again, as a share,
 /// besides those a testbed slower than the clip explains: a second of its ten (README §6.5,
-/// proposed). FFmpeg's capture stalls for 50 ms now and then (README §8.7), never for that long.
+/// proposed). FFmpeg's capture has no steady rate (README §8.7), so less than that only warns.
 pub const SMOKE_MAX_REPEATS: f64 = 0.10;
 /// `engine`'s longest hold and largest step, in ticks (M3 task 4, core/cadence.rs).
 pub const ENGINE_MAX_HOLD: (usize, i128) = (2, 2);

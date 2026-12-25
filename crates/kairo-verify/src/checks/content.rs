@@ -2,11 +2,12 @@
 //! The content checks on decoded pictures and audio (docs/research/16-verify-testbed/README.md
 //! §6.3, §6.5): `decode.clean`, `content.barcode`, `cadence.drops_dups`, `cadence.judder`,
 //! `content.flash`, `content.bars`, `content.colour_matrix`, `content.bars_lines`,
-//! `content.levels`, `hdr.curve_levels`, `source.stability`, `content.window`
-//! ([`super::window`]), and the audio checks of [`super::audio`]. With the testbed's log (`--testbed-log`, README §4.9) the rates, the run tag
-//! and the HDR levels come from it, steps the testbed's own misses explain count as the source's
-//! and not the clip's ([`super::source::Excuses`]), `source.stability` judges the testbed, and
-//! A/V is exact where the log has display times.
+//! `content.levels`, `hdr.curve_levels`, `source.stability`, `content.window` (in
+//! [`super::window`]), and the audio checks of [`super::audio`]. With the testbed's log
+//! (`--testbed-log`, README §4.9) the rates, the run tag and the HDR levels come from it, steps
+//! the testbed's own misses explain count as the source's and not the clip's
+//! ([`super::source::Excuses`]), `source.stability` judges the testbed, and A/V is exact where
+//! the log has display times.
 //!
 //! Every picture's and sample's time comes from Kairo's sample tables, never from the decoder.
 
@@ -664,7 +665,7 @@ pub(crate) fn findings(
 }
 
 /// What is wrong with a gate clip's Mic track when no microphone was heard: a save needn't hold a
-/// mic marker, but a live microphone's own noise is far above digital silence.
+/// mic marker, but a live microphone's own noise is far above one step of 16-bit sound (−90 dBFS).
 fn dead_mic(ctx: &Ctx<'_>, decoded: &Decoded) -> Option<String> {
     let mic = ctx
         .audio()

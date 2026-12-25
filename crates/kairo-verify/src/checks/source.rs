@@ -611,6 +611,21 @@ mod tests {
         assert!(x.excuse(1, 1_120, 1_124));
         assert!(!x.excuse(1, 1_120, 1_124), "used up");
         assert_eq!(x.used_until(), Some(1_121));
+        // Nor does it explain more across three unreadable frames: a step of four ticks may be
+        // two frames off, but a picture lost or held behind them is the capture's.
+        let mut x = Excuses::new(&one, 60, None);
+        let mut across = |from, to| {
+            x.explains(&Event {
+                before: 1,
+                frame: 5,
+                from,
+                to,
+                over: 0,
+            })
+        };
+        assert!(across(1_118, 1_132));
+        assert!(!across(1_118, 1_133), "one lost");
+        assert!(!across(1_119, 1_122), "held");
         // A stall of 30 frames held the frame half a second: its repeats at 60 fps and the jump
         // after them are the testbed's, up to ⌈31/3⌉ + 1 = 12 steps.
         let stall = missing(|n| (1_121..=1_150).contains(&n));

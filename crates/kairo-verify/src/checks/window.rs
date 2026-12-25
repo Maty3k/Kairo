@@ -174,14 +174,14 @@ mod tests {
 
     #[test]
     fn a_testbed_faster_than_its_screen_is_timed_by_what_showed() {
-        // 360 fps on 180 Hz: every other frame has no display time.
+        // 360 fps on 180 Hz: the frame after each one that showed has no display time.
         let source = source(360);
         let press = |ms: i64| Press {
             at_hns: START + ms * 10_000,
             seconds: 30,
             shortened: false,
         };
-        let numbers: Vec<Option<i64>> = (0..1_800).map(|k| Some(1_801 + 6 * k)).collect();
+        let numbers: Vec<Option<i64>> = (0..1_800).map(|k| Some(1_800 + 6 * k)).collect();
         for (pressed, fails) in [(35_000, false), (35_100, true), (34_900, true)] {
             let outcome = window(Some(press(pressed)), Some(&source), &numbers, Some(60));
             assert_eq!(!outcome.fails.is_empty(), fails, "{:?}", outcome.fails);

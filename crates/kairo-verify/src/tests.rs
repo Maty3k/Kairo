@@ -1004,6 +1004,10 @@ mod cli {
         OsStr::new(s)
     }
 
+    /// A testbed log that got no further than its header.
+    const HEADER: &str = "# kairo-testbed 1\nh pattern=1 run=5 mode=borderless pace=vsync fps=180 F=180 \
+        size=1920x1080 refresh_mhz=180000 hdr=0 sdr_white_nits=- max_nits=- start_hns=0\n";
+
     #[test]
     fn mutate_writes_a_new_file_and_never_replaces_one() {
         let dir = Dir::new();
@@ -1101,6 +1105,20 @@ mod cli {
         .concat());
         assert_eq!(code, 0, "{out}");
         assert!(out.starts_with("{\"kairo_verify\":1,"), "{out}");
+        // A press makes the pictures' moment required, which nothing here can judge: exit 3. A
+        // length other than the expect file's: exit 2.
+        let log = dir.file("testbed.log", HEADER.as_bytes());
+        let log = [os("--testbed-log"), log.as_os_str()];
+        for (press, exit) in [
+            ([].as_slice(), 0),
+            (&["--pressed-at", "5", "--length", "2"], 3),
+            (&["--pressed-at", "5", "--length", "3"], 2),
+        ] {
+            let press: Vec<&OsStr> = press.iter().map(|word| os(word)).collect();
+            let check = [os("check"), good.as_os_str()];
+            let (code, out, err) = run(&[&check[..], &engine, &log, &press].concat());
+            assert_eq!(code, exit, "{out}{err}");
+        }
         // The test profile needs content checks, which can't run without a decoder: exit 3.
         let (code, out, _) = run(&[
             os("check"),
@@ -1205,13 +1223,7 @@ mod cli {
         let dir = Dir::new();
         let not_a_log = dir.0.join("t.log");
         std::fs::write(&not_a_log, "f 0 1 2 3\n").unwrap();
-        let testbed = dir.0.join("testbed.log");
-        std::fs::write(
-            &testbed,
-            "# kairo-testbed 1\nh pattern=1 run=5 mode=borderless pace=vsync fps=180 F=180 \
-             size=1920x1080 refresh_mhz=180000 hdr=0 sdr_white_nits=- max_nits=- start_hns=0\n",
-        )
-        .unwrap();
+        let testbed = dir.file("testbed.log", HEADER.as_bytes());
         for (flag, file, with_testbed) in [
             ("--testbed-log", dir.0.join("missing.log"), false),
             ("--testbed-log", not_a_log.clone(), false),
@@ -2239,10 +2251,17 @@ mod pinned {
             "content.barcode",
             "cadence.drops_dups",
             "content.bars",
+            "content.window",
             "av.offset",
             "audio.routing",
         ];
+        let press = profile::Press {
+            at_hns: 0,
+            seconds: 30,
+            shortened: false,
+        };
         let gate = Plan::new(Profile::Engine, true, None).unwrap();
+        let gate = gate.with_press(press).unwrap();
         let want = |id, listed, mode| match mode {
             _ if listed => (id, Mode::Required),
             Mode::Off => (id, Mode::Off),
