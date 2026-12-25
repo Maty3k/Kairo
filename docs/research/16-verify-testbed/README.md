@@ -504,7 +504,7 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
   - `cabac` is `false` only for the CI corpus's lossless I_PCM clips, which are CAVLC (§7.2), and only the `test` profile accepts it; absent means CABAC.
   - Tone values are `present`, `absent` or `any` (report-only).
 - **Without `--expect`:**
-  - `engine` uses PLAN:446's defaults (30 s, Mix + Game + Mic) and runs content checks only if the barcode is found in the first 60 frames. Otherwise they report `skip: no testbed pattern`, which is M4's real game clips.
+  - `engine` uses PLAN:446's defaults (30 s, Mix + Game + Mic) and runs content checks only if the barcode is found in the first 60 frames. Otherwise they report `skip: no testbed pattern`, which is M4's real game clips. A clip recorded otherwise is judged by an expect file with its own `seconds` and `tracks`: one without a mic (off on Bluetooth headsets, PLAN:259) lists Mix and Game. The gate takes no other tracks than the plan's three.
   - `test` requires `--expect`.
 - **`--ffprobe`** is a PC-only parser cross-check. It compares per-packet pts, dts and key flags and the stream fields with ffprobe's JSON; differences are warnings. `ffprobe.exe` never ships (M1:70).
 

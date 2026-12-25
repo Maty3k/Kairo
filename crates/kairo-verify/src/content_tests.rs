@@ -1931,6 +1931,29 @@ fn testbed_log(
 }
 
 #[test]
+fn an_engine_clip_has_the_tracks_its_expect_file_lists() {
+    let text = r#"{"kairo_expect":1,"fps":60,"seconds":2,"tracks":[
+        {"title":"Mix","channels":2,"default":true},
+        {"title":"Game","channels":2,"default":false}]}"#;
+    let no_mic = Plan::new(Profile::Engine, false, Some(Expect::parse(text).unwrap())).unwrap();
+    let with_mic = engine_plan();
+    let layout = ["tracks.layout"].as_slice();
+    for (plan, tracks, fails) in [
+        (&with_mic, 3, [].as_slice()),
+        (&no_mic, 2, &[]),
+        // A mic that got lost, and one nobody asked for.
+        (&with_mic, 2, layout),
+        (&no_mic, 3, layout),
+    ] {
+        let mut spec = Spec::good();
+        spec.audio.truncate(tracks);
+        let report = run_audio(&spec, plan, audio(&spec, true, 0.0));
+        assert_eq!(failing(&report), fails, "{}", report.to_text());
+        assert_eq!(status(&report, "audio.routing"), Status::Pass);
+    }
+}
+
+#[test]
 fn a_save_of_the_wrong_moment_fails() {
     // The clip shows testbed frames 1,000 to 1,357, the last 1.98 s after the first.
     let spec = Spec::good();
