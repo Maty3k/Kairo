@@ -617,7 +617,7 @@ function Invoke-Doctor {
             }
             # pnpm.cmd would run the pnpm corepack keeps in your profile: read the versions in its cache
             # instead (COREPACK_HOME, by default %LOCALAPPDATA%\node\corepack).
-            # This session's environment is the machine's (tools/mac/remote/stub.ps1): read your own setting.
+            # This session's environment is the machine's (tools/mac/remote/reset.ps1): read your own setting.
             $corepackHome = Get-UserHome 'COREPACK_HOME' (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'node\corepack')
             $versions = @()
             foreach ($cache in @((Join-Path $corepackHome 'v1\pnpm'), (Join-Path $corepackHome 'pnpm'))) {
@@ -872,14 +872,14 @@ function Invoke-Doctor {
             if ($ruleOk) { $ruleOk = ([Environment]::ExpandEnvironmentVariables($fw.kairo_rule.program) -eq $SshdExe) }
             if (-not $ruleOk) { Add-Problem ('Firewall rule {0} differs from sshd.exe / TCP 22 / Private / LocalSubnet' -f $FirewallRuleName) }
             if ($fw.kairo_rule.enabled -ne 'True') {
-                Add-Problem ('Firewall rule {0} is switched off (no wired or Wi-Fi adapter on a Private network with a home-network address when the bootstrap ran); fix the network, then run the bootstrap again' -f $FirewallRuleName)
+                Add-Problem ('Firewall rule {0} is switched off (no wired or Wi-Fi adapter on a Private network with a home-network address when the bootstrap ran); fix the network, then run bootstrap.ps1 -SshOnly again' -f $FirewallRuleName)
             } else {
                 $aliases = @($fw.kairo_rule.interface_alias)
                 if ($aliases.Count -eq 0 -or $aliases -contains 'Any') { Add-Problem ('Firewall rule {0} is not limited to the home-network adapters' -f $FirewallRuleName) }
                 $outside = @($aliases | Where-Object { $fw.qualifying_interfaces -notcontains $_ })
-                if ($outside.Count -gt 0) { Add-Problem ('Firewall rule {0} opens SSH on adapters that no longer qualify ({1}); run the bootstrap again' -f $FirewallRuleName, ($outside -join ', ')) }
+                if ($outside.Count -gt 0) { Add-Problem ('Firewall rule {0} opens SSH on adapters that no longer qualify ({1}); run bootstrap.ps1 -SshOnly again' -f $FirewallRuleName, ($outside -join ', ')) }
                 $missing = @($fw.qualifying_interfaces | Where-Object { $aliases -notcontains $_ })
-                if ($missing.Count -gt 0) { Add-Concern ('SSH is not open on {0}; run the bootstrap again if the Mac uses that adapter' -f ($missing -join ', ')) }
+                if ($missing.Count -gt 0) { Add-Concern ('SSH is not open on {0}; run bootstrap.ps1 -SshOnly again if the Mac uses that adapter' -f ($missing -join ', ')) }
             }
         } else {
             Add-Problem ('Firewall rule {0} is missing' -f $FirewallRuleName)
@@ -983,8 +983,7 @@ function Invoke-Doctor {
                 tracked_files_clean       = ($dirty.ExitCode -eq 0 -and -not $dirty.Text)
             }
             if ($branch -ne 'refs/heads/snapshot') { Add-Problem ('C:\kairo\src is on "{0}", not snapshot' -f $branch) }
-            if ($deny -ne 'updateInstead') { Add-Problem ('receive.denyCurrentBranch is "{0}", not updateInstead' -f $deny) }
-            if ($dirty.ExitCode -eq 0 -and $dirty.Text) { Add-Concern 'C:\kairo\src has modified tracked files, so the next push will be refused' }
+            if ($dirty.ExitCode -eq 0 -and $dirty.Text) { Add-Concern 'C:\kairo\src has modified tracked files; the next pc sync discards the changes' }
         } else {
             Add-Problem 'C:\kairo\src is not a Git repository'
         }

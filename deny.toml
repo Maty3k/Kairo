@@ -1,4 +1,4 @@
-# cargo-deny 0.20.2 (run by EmbarkStudios/cargo-deny-action v2.1.1 in .github/workflows/ci.yml).
+# cargo-deny 0.20.2, run by .github/workflows/ci.yml.
 # Licence policy: docs/PLAN.md §2.11 (decision 32): permissive licences only; GPL, AGPL and
 # non-free code are denied. LGPL is allowed later only for the FFmpeg DLLs, never for crates.
 
@@ -55,6 +55,54 @@ deny = [
     { crate = "tauri-plugin-updater", reason = "updates live in the engine's control process (docs/PLAN.md §2.1)" },
     { crate = "ez-ffmpeg", reason = "pulls a second FFmpeg sys crate (cookbook §1)" },
     { crate = "sysinfo", reason = "lists processes and may open them beyond PROCESS_QUERY_LIMITED_INFORMATION (house rule 3, ADR-0002)" },
+
+    # Only kairo-net uses the network (docs/PLAN.md §2.10). `wrappers` are the crates that may depend
+    # on a banned one: kairo-net, and what the plan's pins bring (sentry's transport; tokio's `net`
+    # feature, which the engine's named pipe needs). tools/ci/house_rules.py looks for sockets in
+    # our own code, because tokio and the standard library hold those too.
+    { crate = "reqwest", wrappers = ["kairo-net", "sentry"], reason = "HTTP client; network code belongs in kairo-net" },
+    { crate = "ureq", wrappers = ["kairo-net", "sentry"], reason = "HTTP client; network code belongs in kairo-net" },
+    { crate = "hyper", wrappers = ["reqwest", "hyper-util", "hyper-tls", "hyper-rustls"], reason = "HTTP; only as a part of reqwest" },
+    { crate = "hyper-util", wrappers = ["reqwest", "hyper-tls", "hyper-rustls"], reason = "HTTP; only as a part of reqwest" },
+    { crate = "socket2", wrappers = ["tokio", "hyper-util"], reason = "raw sockets; only as a part of tokio and reqwest" },
+    { crate = "mio", wrappers = ["tokio"], reason = "raw sockets; only as a part of tokio" },
+    { crate = "sentry", wrappers = ["kairo-net"], reason = "sends crash reports; network code belongs in kairo-net" },
+    { crate = "curl", reason = "HTTP client; kairo-net uses reqwest" },
+    { crate = "isahc", reason = "HTTP client; kairo-net uses reqwest" },
+    { crate = "attohttpc", reason = "HTTP client; kairo-net uses reqwest" },
+    { crate = "minreq", reason = "HTTP client; kairo-net uses reqwest" },
+    { crate = "tungstenite", reason = "WebSocket; nothing in the plan needs one" },
+    { crate = "tiny_http", reason = "web server; the UI talks to the engine over a named pipe" },
+
+    # CLAUDE.md's Never list: the best known crates of each kind. What each one calls was looked up
+    # in its source. A crate that isn't here can still break a rule: read it before adding it.
+    { crate = "enigo", reason = "makes input with SendInput (Never 4)" },
+    { crate = "rdev", reason = "makes input with SendInput, hooks the keyboard (Never 1 and 4)" },
+    { crate = "inputbot", reason = "makes input with SendInput, hooks the keyboard (Never 1 and 4)" },
+    { crate = "winput", reason = "makes input with SendInput (Never 4)" },
+    { crate = "autopilot", reason = "makes input with SendInput, captures with BitBlt (Never 2 and 4)" },
+    { crate = "rustautogui", reason = "makes input with SendInput, captures with BitBlt (Never 2 and 4)" },
+    { crate = "vigem-client", reason = "virtual controllers (Never 4)" },
+    { crate = "vjoy", reason = "virtual controllers (Never 4)" },
+    { crate = "interception", reason = "makes input through a keyboard and mouse driver (Never 4)" },
+    { crate = "win-hotkeys", reason = "low-level keyboard hook (Never 1)" },
+    { crate = "willhook", reason = "low-level keyboard and mouse hooks (Never 1)" },
+    { crate = "livesplit-hotkey", reason = "low-level keyboard hook (Never 1)" },
+    { crate = "minhook", reason = "patches functions while they run, for hooks (Never 1)" },
+    { crate = "retour", reason = "patches functions while they run, for hooks (Never 1)" },
+    { crate = "detour", reason = "patches functions while they run, for hooks (Never 1)" },
+    { crate = "ilhook", reason = "patches functions while they run, for hooks (Never 1)" },
+    { crate = "hudhook", reason = "injects a DLL and hooks the game's drawing (Never 1)" },
+    { crate = "dll-syringe", reason = "injects DLLs into other processes (Never 1)" },
+    { crate = "process-memory", reason = "reads and writes other processes' memory (Never 3)" },
+    { crate = "read-process-memory", reason = "reads other processes' memory (Never 3)" },
+    { crate = "xcap", reason = "captures with BitBlt and PrintWindow (Never 2)" },
+    { crate = "screenshots", reason = "captures with StretchBlt (Never 2)" },
+    { crate = "win-screenshot", reason = "captures with BitBlt and PrintWindow (Never 2)" },
+    { crate = "hidapi", reason = "can write to PlayStation pads (Never 4)" },
+    { crate = "windows-service", reason = "installs and runs services (Never 4)" },
+    { crate = "windows-services", reason = "runs services (Never 4)" },
+    { crate = "runas", reason = "starts elevated programs (Never 4)" },
 ]
 
 [sources]

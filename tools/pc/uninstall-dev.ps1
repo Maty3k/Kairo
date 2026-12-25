@@ -10,10 +10,10 @@
 # Keeps:    every installed tool (Git, Visual Studio Build Tools, LLVM, Rust, Node.js, pnpm, PowerShell 7, the
 #           OpenSSH Server feature) and the other settings; the end of the run lists them with how to undo each.
 #
-# Run in an elevated Windows PowerShell ("Terminal (Admin)"), either from GitHub (only the command Claude sends you in
-# your own chat, with a commit that is in main's history; docs/milestones/M0.md):
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/uninstall-dev.ps1)))
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/uninstall-dev.ps1))) -RemoveData
+# Run it in a Command Prompt that runs as administrator (Win+R, "cmd /d", Ctrl+Shift+Enter; bootstrap.ps1 says why),
+# either from GitHub (only the command Claude sends you in your own chat, with a commit that is in main's history;
+# docs/milestones/M0.md), with -RemoveData before the last quotation mark if you want that:
+#   set COR_ENABLE_PROFILING=& C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "& ([scriptblock]::Create([Net.WebClient]::new().DownloadString('https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/uninstall-dev.ps1')))"
 # or from the synced copy on the PC:
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\kairo\src\tools\pc\uninstall-dev.ps1 [-RemoveData]
 #
@@ -30,6 +30,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# As in bootstrap.ps1: from here on modules load only from Windows' own folder, and the system folders come from
+# Windows, not from your variables. With a wrong ProgramData the Mac's key would not be found, and would stay.
+$env:PSModulePath = [System.IO.Path]::Combine($PSHOME, 'Modules')
+$env:SystemRoot   = [Environment]::GetFolderPath('Windows')
+$env:SystemDrive  = [System.IO.Path]::GetPathRoot($env:SystemRoot).TrimEnd('\')
+$env:ProgramData  = [Environment]::GetFolderPath('CommonApplicationData')
+
 # Names shared with bootstrap.ps1 (M0 contract, docs/milestones/M0.md).
 $KairoRoot         = 'C:\kairo'
 $CurrentBin        = 'C:\kairo\bin\current'
@@ -39,6 +46,8 @@ $KeyTag            = 'kairo-mac'
 $FirewallRuleName  = 'Kairo-SSH-In-TCP'
 $SidAdministrators = 'S-1-5-32-544'
 $SidSystem         = 'S-1-5-18'
+$SidPerfLogUsers   = 'S-1-5-32-559'
+$HowToOpen         = 'Press Win+R, type  cmd /d  and press Ctrl+Shift+Enter; click Yes, then paste the command again.'
 $AdminKeysPath     = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
 $SshdConfigPath    = Join-Path $env:ProgramData 'ssh\sshd_config'
 $CargoGuardDir     = Join-Path $env:SystemDrive '.cargo'
@@ -201,14 +210,17 @@ function Show-Kept {
     Write-Note '- OpenSSH Server. Without the Kairo key and firewall rule nobody can log in from the network.'
     Write-Note '  To remove it: Settings > System > Optional features > OpenSSH Server > Remove.'
     Write-Note ('- Key-only logins in sshd_config. Your original is {0}.before-kairo' -f $SshdConfigPath)
-    Write-Note '  (copy it over sshd_config, then run: Restart-Service sshd).'
+    Write-Note '  (copy it over sshd_config, then run: net stop sshd & net start sshd).'
     Write-Note '- cmd.exe as the SSH shell: DefaultShell, DefaultShellCommandOption and DefaultShellArguments'
     Write-Note '  under HKLM\SOFTWARE\OpenSSH.'
     Write-Note '- The POWERSHELL_TELEMETRY_OPTOUT system variable (it keeps PowerShell 7''s telemetry off).'
     Write-Note '- Visual Studio''s optional usage data stays off. To switch it back on:'
-    Write-Note '  Remove-ItemProperty -Path HKLM:\SOFTWARE\Policies\Microsoft\VisualStudio\SQM -Name OptIn'
-    Write-Note '- Your membership of "Performance Log Users". To leave it:'
-    Write-Note '  Remove-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME'
+    Write-Note '  reg delete HKLM\SOFTWARE\Policies\Microsoft\VisualStudio\SQM /v OptIn /f'
+    # Windows names the group in its own language.
+    $group = 'Performance Log Users'
+    try { $group = (New-Object System.Security.Principal.SecurityIdentifier($SidPerfLogUsers)).Translate([System.Security.Principal.NTAccount]).Value.Split('\')[-1] } catch { }
+    Write-Note ('- Your membership of "{0}". To leave it:' -f $group)
+    Write-Note ('  net localgroup "{0}" "{1}" /delete' -f $group, $env:USERNAME)
     Write-Note '- The LIBCLANG_PATH system variable (it points to LLVM).'
     Write-Note '- Windows'' own SSH firewall rule, and any other rule the setup switched off because it opened port 22,'
     Write-Note '  stay switched off: turning Windows'' rule back on would open SSH on every network.'
@@ -220,7 +232,7 @@ function Invoke-Uninstall {
     Write-Host 'Undo Kairo''s PC setup (tools/pc/uninstall-dev.ps1) - https://github.com/Maty3k/Kairo' -ForegroundColor Cyan
     if ($env:OS -ne 'Windows_NT') { Write-Problem 'This script only runs on Windows.'; return }
     if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Problem 'PowerShell runs in a restricted mode here, so this cannot run.'; return }
-    if (-not (Test-IsElevated)) { Write-Problem 'This window is not running as administrator. Right-click Start, choose "Terminal (Admin)", and try again.'; return }
+    if (-not (Test-IsElevated)) { Write-Problem ('This window is not running as administrator. ' + $HowToOpen); return }
 
     $tasks = @(Get-ScheduledTask -TaskPath $TaskPath -ErrorAction SilentlyContinue)
     $rule = Get-NetFirewallRule -Name $FirewallRuleName -ErrorAction SilentlyContinue
@@ -240,7 +252,7 @@ function Invoke-Uninstall {
         try {
             $answer = Read-Host 'Type Y and press Enter to continue (anything else stops without changes)'
         } catch {
-            Write-Problem 'This window cannot ask questions. Run it in Terminal (Admin), or add -Yes.'
+            Write-Problem ('This window cannot ask questions. ' + $HowToOpen)
             return
         }
         if (([string] $answer).Trim().ToUpperInvariant() -ne 'Y') { Write-Line 'Stopped. Nothing was changed.'; return }

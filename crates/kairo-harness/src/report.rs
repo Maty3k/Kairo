@@ -212,6 +212,8 @@ pub struct Report {
     pub tone: Option<ChildFacts>,
     /// The warm-up.
     pub warmup: Option<WarmupFacts>,
+    /// With `ddagrab`, the most windows that lay over the testbed's at a time.
+    pub windows_over: Option<usize>,
     /// kairo-verify.
     pub verify: Option<VerifyFacts>,
     /// The read-back table.
@@ -244,6 +246,7 @@ impl Report {
             testbed: None,
             tone: None,
             warmup: None,
+            windows_over: None,
             verify: None,
             readback: Vec::new(),
             readback_counts: Counts::default(),
@@ -315,6 +318,12 @@ impl Report {
                 "names another adapter"
             };
             let _ = writeln!(text, "adapter: FFmpeg's log {said}");
+        }
+        if let Some(over) = self.windows_over {
+            let _ = writeln!(
+                text,
+                "windows over the test window: {over} at most at a time"
+            );
         }
         let c = self.readback_counts;
         let _ = writeln!(
@@ -418,6 +427,7 @@ mod tests {
         assert!(text.contains("  capture      1.2 s  ok\n"), "{text}");
         assert!(text.contains("adapter: FFmpeg's log names the monitor's adapter"));
         assert!(text.contains("verify: pass (99.95% of barcodes read)"));
+        assert!(!text.contains("windows over"), "only ddagrab looks: {text}");
         for detail in ["DISPLAY#", "abcd", "1234", "0x0000", "abcde", "lgpl-shared"] {
             assert!(!text.contains(detail), "{detail}: {text}");
         }
@@ -426,6 +436,9 @@ mod tests {
             .windows(9)
             .any(|w| w[4] == b':' && w[..4].iter().chain(&w[5..]).all(u8::is_ascii_hexdigit));
         assert!(!hex_pair, "{text}");
+        let mut r = full();
+        r.windows_over = Some(0);
+        assert!(r.summary().contains("windows over the test window: 0 at"));
     }
 
     #[test]

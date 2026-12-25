@@ -7,6 +7,7 @@
 
 name: CI
 
+# No schedule here: GitHub would switch this whole file off after 60 quiet days (see advisories.yml).
 on:
   pull_request:
   push:
@@ -55,25 +56,12 @@ jobs:
           cargo clippy -p kairo-verify --no-default-features --all-targets --locked -- -D warnings
           cargo test -p kairo-verify --no-default-features --lib --locked
 
-      - name: House rules (forbidden APIs, sockets outside kairo-net)
+      # The Never list, sockets only in kairo-net, and no clip, log or key in git (.gitignore). The
+      # script's header says how it checks and what it can't see. Its own tests run first.
+      - name: House rules and private files (tools/ci/house_rules.py)
         run: |
-          set -euo pipefail
-          # docs/PLAN.md §2.10 and Appendix A: nothing inside other processes, no synthetic
-          # input, no hooks, no game handles beyond PROCESS_QUERY_LIMITED_INFORMATION, no module
-          # lists, no debugging other processes, no background raw input. Still allowed:
-          # GetAsyncKeyState, Toolhelp process and thread snapshots, MiniDumpWriteDump of a child.
-          forbidden='CreateRemoteThread|WriteProcessMemory|ReadProcessMemory|VirtualAllocEx|NtWriteVirtualMemory|NtReadVirtualMemory|PROCESS_VM_(OPERATION|READ|WRITE)|SendInput|keybd_event|mouse_event|SetWindowsHookEx|WINEVENT_INCONTEXT|PROCESS_ALL_ACCESS|PROCESS_CREATE_THREAD|PROCESS_DUP_HANDLE|TH32CS_SNAPMODULE|Module32(First|Next)|EnumProcessModules|SetThreadContext|NtQueueApcThread|DebugActiveProcess|DEBUG_PROCESS|RIDEV_INPUTSINK'
-          if grep -rnE --include='*.rs' "$forbidden" crates; then
-            echo "::error::Forbidden API (house rules, docs/PLAN.md Appendix A)"
-            exit 1
-          fi
-          # docs/PLAN.md §2.10: only crates/kairo-net opens sockets.
-          sockets='std::net|TcpStream|TcpListener|UdpSocket|WSAStartup|Networking_WinSock|\b(reqwest|hyper|ureq)(::|[[:space:]]*=)'
-          if grep -rnE --include='*.rs' --include='Cargo.toml' --exclude-dir=kairo-net "$sockets" crates; then
-            echo "::error::Network code outside crates/kairo-net (docs/PLAN.md §2.10)"
-            exit 1
-          fi
-          echo "House rules: ok"
+          python3 tools/ci/test_house_rules.py
+          python3 tools/ci/house_rules.py
 
       # Windows PowerShell 5.1 reads a script without a byte-order mark in the ANSI code page.
       - name: PowerShell scripts are ASCII
@@ -92,6 +80,13 @@ jobs:
         run: |
           pwsh -NoProfile -NonInteractive -File tools/pc/bench/tests/run-all.ps1
           exit $LASTEXITCODE
+
+      # sshd would start scp's or sftp's server from the user's home folder, outside CLEAN_START.
+      - name: pc connects only through its clean start (no scp or sftp)
+        run: |
+          if grep -v '^[[:space:]]*#' tools/mac/pc | grep -nwE 'scp|sftp'; then
+            echo '::error::tools/mac/pc uses scp or sftp'; exit 1
+          fi
 
       - name: shellcheck (tools/mac)
         run: shellcheck tools/mac/pc tools/mac/keychain-askpass tools/mac/*.sh
@@ -222,9 +217,10 @@ jobs:
           echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 "$name/cargo-deny"
 
-      # The same arguments cargo-deny-action passes by default, with deny.toml.
+      # The same arguments cargo-deny-action passes by default, with deny.toml. It names crates that
+      # may use a banned one before they are here (wrappers): no warning about those.
       - name: cargo-deny
-        run: '"$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --all-features check ${{ matrix.checks }}'
+        run: '"$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --all-features check -A unused-wrapper ${{ matrix.checks }}'
 
   powershell:
     name: PowerShell scripts (parse 5.1 and 7, bootstrap -ReportOnly, doctor)
@@ -259,13 +255,14 @@ jobs:
           }
           if ($bad -gt 0) { exit 1 }
 
-      # PowerShell 7 lists the user's Documents\PowerShell\Modules first and loads a module from it on
-      # a command's first use, so the elevated scripts may run no command before they set PSModulePath.
+      # PowerShell lists the user's module folder in Documents first and loads a module from it on a
+      # command's first use, so the elevated scripts may run no command before they set PSModulePath.
+      # tools/mac/pc puts reset.ps1 in front of stub.ps1 and git-service.ps1.
       - name: The elevated scripts run no command before PSModulePath is admin-only
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in 'tools/mac/remote/stub.ps1', 'tools/mac/remote/git-service.ps1') {
+          foreach ($f in 'tools/mac/remote/reset.ps1', 'tools/pc/bootstrap.ps1', 'tools/pc/uninstall-dev.ps1') {
             $t = $null; $e = $null
             $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$t, [ref]$e)
             $set = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:PSModulePath' }, $true)
