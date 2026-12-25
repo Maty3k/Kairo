@@ -7,6 +7,7 @@
 
 name: CI
 
+# No schedule here: GitHub would switch this whole file off after 60 quiet days (see advisories.yml).
 on:
   pull_request:
   push:
