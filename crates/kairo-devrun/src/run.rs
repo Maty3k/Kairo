@@ -6,9 +6,10 @@
 //! ([`kairo_core::stops`]) or, if the job asks, at the owner's first keyboard or mouse input. A job
 //! doesn't start at all while there is such a game or window.
 //!
-//! Otherwise the job ends with its program. What the program leaves running, such as a compiler's
-//! server, gets [`GRACE`] to finish and is then ended. The result file is written atomically, so
-//! whoever polls for `<id>.result.json` never reads half a file.
+//! Otherwise the job ends with its program, and nothing that happens later changes how it ended.
+//! What the program leaves running gets [`GRACE`] to finish and is then ended, or at once if one of
+//! the stops above comes first. The result file is written atomically, so whoever polls for
+//! `<id>.result.json` never reads half a file.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -42,7 +43,8 @@ const POLL: Duration = Duration::from_millis(100);
 /// How often a job looks for games and fullscreen windows.
 const LOOK: Duration = Duration::from_millis(stops::LOOK_EVERY_MS);
 /// How long what a job's program leaves running may go on, for a helper that still writes a file.
-/// The job's stops count until then.
+/// Others would stay for much longer: Microsoft's compiler starts VCTIP.EXE, which sends its usage
+/// data, and that one stays for about 15 minutes.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a result waits for ended processes to be gone. One that is stuck in a driver never is.
 const GONE: Duration = Duration::from_secs(2);
@@ -376,15 +378,11 @@ fn supervise(
                 }
             }
         }
-        if let Some((code, since)) = ended {
-            let left = processes.active_processes().unwrap_or(0);
-            if left > 0 && since.elapsed() >= GRACE {
-                end_leftovers(&processes);
-                extras.leftovers_ended = Some(left);
-            }
-            if left == 0 || extras.leftovers_ended.is_some() {
-                return Ok((EndReason::Exited, Some(code)));
-            }
+        let left = processes.active_processes().unwrap_or(0);
+        if let Some((code, _)) = ended
+            && left == 0
+        {
+            return Ok((EndReason::Exited, Some(code)));
         }
         let mut stop = None;
         let mut why = None;
@@ -403,6 +401,16 @@ fn supervise(
                 why = Some(found);
             }
         }
+        // The program has ended, so a stop only cuts the grace short.
+        if let Some((code, since)) = ended
+            && (stop.is_some() || since.elapsed() >= GRACE)
+        {
+            let _ = processes.terminate(ABORT_EXIT_CODE);
+            drop(stage);
+            wait_until_gone(&processes);
+            extras.leftovers_ended = Some(left);
+            return Ok((EndReason::Exited, Some(code)));
+        }
         if let Some(reason) = stop {
             let _ = processes.terminate(ABORT_EXIT_CODE);
             // Before the wait: a program that is stuck in a driver can take long to end.
@@ -410,20 +418,15 @@ fn supervise(
             if let Some(why) = why {
                 add_note(layout, &job.id, &format!("stopped the job: {why}"));
             }
-            let code = match ended {
-                Some((code, _)) => Some(code),
-                None => child.wait().ok().map(exit_code),
-            };
-            return Ok((reason, code));
+            return Ok((reason, child.wait().ok().map(exit_code)));
         }
         thread::sleep(POLL);
     }
 }
 
-/// Ends what the job's program left running, and waits a moment until it is gone, so that it holds
-/// no file that whoever reads the result needs next.
-fn end_leftovers(processes: &Job) {
-    let _ = processes.terminate(ABORT_EXIT_CODE);
+/// Waits a moment until ended processes are gone, so that they hold no file that whoever reads the
+/// result needs next.
+fn wait_until_gone(processes: &Job) {
     let until = Instant::now() + GONE;
     while processes.active_processes().unwrap_or(0) > 0 && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
@@ -879,26 +882,34 @@ mod tests {
     }
 
     #[test]
-    fn the_stops_count_while_something_is_left() {
+    fn a_stop_after_the_program_ended_only_cuts_the_grace_short() {
         let layout = layout("left-stops");
-        let result = execute(&layout, &job("limit", &LEAVES_ONE, 2), &mut clear);
-        assert_eq!(result.reason, EndReason::Timeout);
-        assert_eq!(result.exit_code, Some(7));
-        let mut looks = 0;
         let began = Instant::now();
-        let result = execute(&layout, &job("game", &LEAVES_ONE, 120), &mut |job| {
-            looks += 1;
-            if looks < 5 {
-                clear(job)
-            } else {
-                game("cs2.exe")
+        let limit = execute(&layout, &job("limit", &LEAVES_ONE, 2), &mut clear);
+        assert!(began.elapsed() < Duration::from_secs(4), "{limit:?}");
+        // A game that comes up once the program, cmd, has ended.
+        let mut came_up = None;
+        let game = execute(&layout, &job("game", &LEAVES_ONE, 120), &mut |job| {
+            let ours = job.map_or_else(Vec::new, |job| job.process_ids().unwrap());
+            let mut running = platform::running_programs().unwrap();
+            running.retain(|program| ours.contains(&program.pid));
+            let runs = |name: &str| running.iter().any(|p| p.name.eq_ignore_ascii_case(name));
+            if runs("cmd.exe") || !runs("ping.exe") {
+                return clear(job);
             }
+            came_up.get_or_insert_with(Instant::now);
+            game("cs2.exe")
         });
-        assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
-        assert_eq!(result.reason, EndReason::Game);
-        assert_eq!(result.exit_code, Some(7));
-        assert!(result.aborted);
-        assert_eq!(result.leftovers_ended, None);
+        let took = came_up.unwrap().elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        for result in [limit, game] {
+            assert_eq!(result.reason, EndReason::Exited);
+            assert_eq!(result.exit_code, Some(7));
+            assert!(!result.aborted);
+            assert!(result.leftovers_ended.is_some());
+        }
+        // The job wasn't stopped, so nothing says that it was.
+        assert_eq!(errors(&layout, "game"), "");
     }
 
     #[test]

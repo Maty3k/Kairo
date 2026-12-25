@@ -296,9 +296,9 @@ pub struct JobResult {
     /// Only for a job that named displays to cover and got as far as covering them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covers: Option<Covers>,
-    /// Only if the job's program ended and left other processes running for longer than the grace
-    /// they get: how many `kairo-devrun` then ended. The console that Windows gives a console
-    /// program is one of them.
+    /// Only if the job's program ended and left other processes running, which `kairo-devrun` ended
+    /// after a grace or when one of its stops came first: how many. The console that Windows gives
+    /// a console program is one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftovers_ended: Option<u32>,
 }
