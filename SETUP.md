@@ -153,6 +153,7 @@ Windows' own SSH firewall rule, and any other rule the setup switched off becaus
 - **"This window is not running as administrator":** close it, press **Win+R**, type `cmd /d`, press **Ctrl+Shift+Enter**, click Yes, and paste the command again.
 - **"winget (Microsoft's package manager) is missing":** open the Microsoft Store, search for **App Installer**, update it, and run the command again.
 - **"The ampersand (&) character is not allowed":** the window is PowerShell, not a Command Prompt, so nothing ran. Close it, open one as above (**Win+R**, `cmd /d`, **Ctrl+Shift+Enter**) and paste again.
+- **Red text that starts with `Exception calling "DownloadString"`:** your PC couldn't fetch the setup from GitHub just then, so nothing ran and nothing was changed. Check that the PC is online, wait a minute and paste the command again.
 - **Windows Security blocks the command or shows a warning:** don't allow it yourself. Send Claude a photo of the message.
 - **"someone else is signed in at the screen":** the window was opened with another administrator's account. Sign in to Windows with your own account (it must be an administrator) and run the command there. If it *was* your own account, *Administrator protection* may be on (Windows Security → Account protection): send Claude a photo of the window.
 - **"Less than 15 GB is free on C:":** free some space (Settings → System → Storage) and run the command again; nothing was changed.
