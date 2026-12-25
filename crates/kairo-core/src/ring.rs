@@ -38,8 +38,8 @@ pub const MAX_CLIP_SECONDS: u32 = 300;
 /// The longest a ring may keep: 10 minutes, so [`MAX_CLIP_SECONDS`] and its post-roll fit.
 pub const MAX_KEEP_SECONDS: i64 = 600;
 /// A stream that has delivered nothing for this long is not waited for. It is longer than the
-/// encoder watchdog's 2 s (docs/PLAN.md §2.2, Governor), so a stalled encoder has been replaced
-/// by then.
+/// encoder watchdog's 2 s (docs/PLAN.md §2.2, Governor), so a stalled encoder has usually been
+/// replaced by then.
 pub const STALL_SECONDS: i64 = 3;
 /// A longer hole than this in the picture starts a new segment.
 pub const HOLE_SECONDS: i64 = 2;
