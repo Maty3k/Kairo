@@ -114,9 +114,10 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
    - The nominal fps isn't encoded (requirements wanted 9 bits): it comes from the log header, or log-free from the barcode line's slope.
 8. **Flash and tone timing.** The flash is lit while `N mod F < round(0.1·F)`, where F is the nominal fps. The 1 kHz game beep is aimed at the flash frame's predicted display time. The 2 kHz voice beep plays on the absolute QPC grid at whole seconds + 0.5 s.
    - Both are anchored because frame 0 is the first vblank at or after a whole QPC second.
-   - With F = 180 on a real 179.96 Hz panel the grids drift 0.22 ms/s, so the beeps first overlap after about 30 min. The detectors tolerate an overlap (signals.md §3.1), and voice windows come from detections or the voice log, never from the flash schedule (§6.3).
+   - With F = 180 on a real 179.96 Hz panel the grids drift 0.22 ms/s, so the beeps first overlap after about 30 min. The detectors tolerate an overlap (signals.md §3.1), and a real clip's voice windows come from detections or the voice log, never from the flash schedule (§6.3).
    - Log-free A/V then knows each flash's exact frame number (N_f = F·m); a QPC-grid flash wouldn't.
    - Beeps last 100 ms (80 ms of steady tone for SNR).
+   - **One beep in ten is left out:** the game's in every second whose number ends in 3 (flash m = 3, 13, …, though the flash still shows), the voice's in every QPC second whose number ends in 2 (`testsig::Tone::plays`). Beeps all sound alike, so with one in every second, sound that was whole seconds late or early passed. The pattern repeats after 10 s, so a shift of exactly 10 s still does.
    - **Conflict:** the architecture note used 50 ms bursts and a corner flash that a 9:16 crop removes.
 9. **The QPC log is UTF-8 text in `trace.rs`'s style**: a version line, then one record per line, each written in one piece (core/trace.rs:1–23, M1:83). Times are absolute QPC in 100 ns (core/timeline.rs:88), so the testbed and `kairo-tone` share a clock without IPC.
    - **Conflict:** requirements and architecture proposed JSON Lines. Text is about 2.5× smaller at 360 fps and reuses the trace parser pattern.
@@ -165,14 +166,17 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
       - **Conflict:** requirements wanted a hard gate of ≤3 codes. Signals saw starved encodes reach 9–22 codes, so it gates only where the bitrate is known.
     - Exports: PSNR ≥30 dB [proposed], plus the relative test. The ramp's chroma (128 ± 2) only warns there: at export bitrates its first chroma rows next to the coloured bars stray 2.5–5 codes from grey [Mac, PR 4b's review].
     - HDR-sourced `engine` clips: the bars rules are warnings until SP3's ADR fixes how the curve treats colour (signals.md:354).
-15. **Tone SNR.** ≥35 dB [proposed], frequency ±1 Hz [proposed], on every beep of single-source tracks. Report-only on Mix when a mic feeds it.
+    - **The rest of the picture** (`content.picture`): the black around the elements, up to all four edges, within 24 codes, and the load texture within 25 codes of its own frame's, both [proposed]. A strip of wrong rows at an edge or a band of the wrong colour passed before.
+      - The limits are far looser than the bars', since the texture is where an encoder saves its bits. VideoToolbox left the black 2.0–4.2 codes off and the texture 2.8–11.1 at Kairo's bitrates, and 8.0 and 13.7 when starved (1080p60 `churn` at 4.6 Mbps). Two unwritten rows along an edge read 32 or more, a texture without its colour 39 and another frame's 61 [Mac].
+      - AMF isn't measured yet, so the check fails a clip only in `test`, `engine` and `original`, by that wide margin, and warns in `capture`, `smoke`, the share exports and HDR-sourced clips.
+15. **Tone SNR.** ≥35 dB [proposed], frequency ±1 Hz [proposed], on every beep of single-source tracks; and between a track's beeps, no 10 ms louder than that leaves under them, −68 dBFS RMS. Report-only on Mix and Mic when a mic feeds them: a room is louder.
     - Clean AAC measured 41.0–52.2 dB; crackle measured 33.6 dB [Mac].
     - **Conflict:** architecture proposed 30 dB. Research 10's −50 dB alarm judges raw PCM at −20 dBFS (R10:821, M1:190) and stays with `audio-soak`.
 16. **Routing is a per-configuration expectation matrix**, read from `--expect` or a profile. Each tone's narrowband level is measured per track in 80 ms windows:
-    - present: ≥−60 dBFS [proposed] in ≥90% of windows;
-    - absent: ≤−70 dBFS [proposed] in every window;
-    - leak: anything in between.
-    - Mic is report-only in real clips: a room mic hears the speakers (R10:762).
+    - present: every beep due, on the left and on the right, within 3 dB [proposed] of the level it was played at, so −33 to −27 dBFS. A voice beep may read down to −36 in the mix: Kairo plays voice chat 3 dB down there by default (`kairo_core::mix`), a synthetic clip doesn't. AAC moves a level by 0.3 dB at most [Mac], a channel lost or counted twice by 6;
+    - absent: ≤−70 dBFS [proposed] in every window, the silent seconds included.
+    - Mic is report-only in real clips: a room mic hears the speakers (R10:762). But a 3 kHz marker at its own level in a save's Mix or Mic was played for the test, so it must be on both.
+    - The first rule was ≥−60 dBFS in ≥90% of windows, on (L+R)/2: it passed voices that stopped halfway, a dead right channel and sound 28 dB too quiet.
     - **Conflict:** the plan's "voice tone only on T4" (M1:12) collides with voices in the mix (PLAN:193), plan B's T5 and Win10 (PLAN:188); the matrix holds all of them. Architecture's SNR-based presence thresholds were not measured; these were (present −30 dBFS, absent ≤−93 dBFS) [Mac].
 17. **Container checks are container.md's C0–C14**, renamed to dotted IDs (§6.2).
     - `colr` ≠ VUI **fails**: players read one or the other.
@@ -206,7 +210,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
     - In the attended window it starts on the owner's "go", with the displays still on (§8.1).
     - **Conflict:** requirements' `window_exe` regex enumerates windows. Architecture's command lacked `setparams`.
     - **Conflict:** architecture required the runner's safety stops (M1:97) before gate 2. They're needed only for runs *while the owner is away*. A ~70 s job with the owner home and hands-off is the "short job" M1:97 allows, and nobody is at the keyboard.
-23. **Exit codes for `kairo-verify check`:** 0 pass (warnings allowed), 1 fail, 2 usage, 3 cannot evaluate, 4 internal. Reports carry file names only (CL:16).
+23. **Exit codes for `kairo-verify check`:** 0 pass (warnings allowed), 1 fail, 2 usage, 3 cannot evaluate or needs a person's look (§6.6), 4 internal. Reports carry file names only (CL:16).
 
 ---
 
@@ -246,7 +250,7 @@ kairo_core::testsig (pattern v1: Scene(N) = solid rects + 1-D bands + texture ba
   - Supported: largesize, `size == 0`, `co64`, version-1 boxes, `ctts` v0 and v1. Fragmented files are detected and fail (C0, exit 1).
 - **Decoder trait.** Frames are delivered in presentation order, borrowed in place. Audio comes as f32 per track at its native channel count, with the AAC priming included; shared code downmixes (L+R)/2 for analysis.
   - `linked` (Windows): opens a file only after Kairo's parser has accepted it, through `format::input_with_dictionary` with `ignore_editlist=1`, `protocol_whitelist=file` and `format_whitelist=mov,mp4,m4a,3gp,3g2,mj2`. Linked avformat would otherwise open URLs, and only `kairo-net` may open sockets (CL:15). The decoder gets `err_detect=+crccheck+bitstream+buffer`, `flags2=+skip_manual` and frame threading. `skip_manual` keeps every decoded sample: FFmpeg 9.0.2 otherwise trims the short last AAC packet to the track's length [Windows CI, PR 6]. Paths must be valid UTF-8, since ffmpeg-next's path conversion unwraps (format/mod.rs `from_path`); otherwise exit 3.
-  - `cli` (`dev-tools` only): run with the clip's folder as working directory, `ffmpeg -v warning -nostdin -protocol_whitelist file,pipe -err_detect +crccheck+bitstream+buffer -flags2 +skip_manual -ignore_editlist 1 -c:v h264 -i file:<file name> -map 0:v:0 -fps_mode passthrough -enc_time_base:v demux -pix_fmt yuv420p -f yuv4mpegpipe -`, and `-c:a aac … -map 0:a:N -f f32le -` per track at native channels. No filters. Any line FFmpeg prints counts as a decode error, warnings included: FFmpeg 8.0.1 reports a frame it had to conceal (the flags `has_decode_errors()` reads) only as the warning `corrupt decoded frame`, so at `-v error` most decoder-detected corruption passed [Mac, PR 4a's review]. `file:` keeps a name like `take:2.mp4` from being read as a protocol. An FFmpeg that fails before decoding anything didn't start: exit 3, not a failed clip. Stderr reaches a report only as its last line, with the path replaced by the file name.
+  - `cli` (`dev-tools` only): run with the clip's folder as working directory, `ffmpeg -v warning -nostdin -protocol_whitelist file,pipe -err_detect +crccheck+bitstream+buffer -flags2 +skip_manual -ignore_editlist 1 -noautorotate -c:v h264 -i file:<file name> -map 0:v:0 -fps_mode passthrough -enc_time_base:v demux -pix_fmt yuv420p -f yuv4mpegpipe -`, and `-c:a aac … -map 0:a:N -f f32le -` per track at native channels. No filters, not even the one FFmpeg adds by itself to turn a rotated track. Any line FFmpeg prints counts as a decode error, warnings included: FFmpeg 8.0.1 reports a frame it had to conceal (the flags `has_decode_errors()` reads) only as the warning `corrupt decoded frame`, so at `-v error` most decoder-detected corruption passed [Mac, PR 4a's review]. `file:` keeps a name like `take:2.mp4` from being read as a protocol. An FFmpeg that fails before decoding anything didn't start: exit 3, not a failed clip. Stderr reaches a report only as its last line, with the path replaced by the file name.
   - `synthetic` (tests): frames straight from `testsig`, with optional scaling, noise and quantisation.
 - **Timing comes only from Kairo's parser.**
   - Video sample i is presented at its `stts`(+`ctts`) time, plus a single-entry `elst` when present.
@@ -324,7 +328,7 @@ kairo_core::testsig (pattern v1: Scene(N) = solid rects + 1-D bands + texture ba
 | Ramp | 352–416 | full width | grey triangle 0→255→0 over 1,024 u; scroll **−2 u per frame** |
 | Flash | 448–640 | centred, 192 × 192 | white while `N mod F < round(0.1·F)`, else black. F = nominal fps |
 | Patches | 672–800 | row of 12 × 128 u, pitch 160 u | drifts **+1 u per frame** and wraps over max(W_u, 1,920 u). SDR: sRGB grey codes 0, 8, 16, 32, 64, 96, 128, 160, 191, 224, 240, 255. HDR: 0, 10, 40, 80, 120, 160, 203, W, 400, 600, 1,000 and 4,000 nits |
-| Load band | 832–928 | full width | `--load scroll` (default): seeded random 8 u RGB blocks (seed `0x4B41_4952_4F00_0001`), scroll **+5 u per frame**. `churn`: new random blocks every frame (stress runs only). `none` |
+| Load band | 832–928 | full width | `--load scroll` (default): seeded random 8 u RGB blocks (seed `0x4B41_4952_4F00_0001`), scroll **+5 u per frame**. `churn`: new random blocks every frame (stress runs only). `none`: not for clips that are judged, since `content.picture` expects the texture |
 | Barcode B | 952–1048 | centred | same code as A |
 
 - **Why soft, moving bars.** The 32 u edges make any reasonable scaler reproduce the pattern: modelled error ≤0.07 code for 1440p→1080p, and the analytic reference matches a lossless pipeline at 59–62 dB [Mac]. Static bars would be coded once and then skipped, so P-frame corruption would go unseen.
@@ -359,8 +363,8 @@ kairo_core::testsig (pattern v1: Scene(N) = solid rects + 1-D bands + texture ba
 - **Signal.** 1 kHz sine, phase 0 at onset, **−30 dBFS peak** (amplitude 0.0316, CL:26, M1:93), 100 ms with 2 ms raised-cosine ramps, both channels. Silence between beeps.
 - **Device.** WASAPI shared, event-driven, 48 kHz f32 stereo, on the console-role default device. It never switches devices (M1:41).
 - **It plays in the testbed's own process,** so an include-tree on the testbed's PID captures it as "Game" in M3 (CB:1192).
-- **Aiming.** Beep m targets the predicted display time of flash frame N_f = F·m: the last known vblank plus whole refresh periods. The sample index is computed from `AudioClock::get_position() → (pos, qpc)` (wasapi 0.26.0 api.rs:1999) at least 200 ms ahead.
-- **Logging.** The target time, the played time (mapped from the device position) and the flash frame's display time all go to the log. Every beep handed to the stream gets its `b` line, `-` if it never played. None is aimed to end past the run's end, and a stop (the frame loop's end, not the statistics' settling after it) leaves out every beep whose target it came before, even one the stream started in its last moments, so a `-` is a beep that was due and didn't play. A beep under way at a stop is logged as played and may be cut short. A beep is never aimed from a pass whose frame was presented after its target vblank (`Present` called after it: the pacer numbers the next frames from its take); a frame the GPU or compositor takes late, which the statistics report only later, can still move a flash a vblank or two from its beep's target at k ≥ 2. A timer run aims by the median present delay and latency of its 16 newest frames that made their slot, so one late return moves no beep.
+- **Aiming.** Beep m, in every second but those left out (§2 item 8), targets the predicted display time of flash frame N_f = F·m: the last known vblank plus whole refresh periods. The sample index is computed from `AudioClock::get_position() → (pos, qpc)` (wasapi 0.26.0 api.rs:1999) at least 200 ms ahead.
+- **Logging.** The target time, the played time (mapped from the device position) and the flash frame's display time all go to the log. Every beep handed to the stream gets its `b` line, `-` if it never played; one left out by the schedule has none. None is aimed to end past the run's end, and a stop (the frame loop's end, not the statistics' settling after it) leaves out every beep whose target it came before, even one the stream started in its last moments, so a `-` is a beep that was due and didn't play. A beep under way at a stop is logged as played and may be cut short. A beep is never aimed from a pass whose frame was presented after its target vblank (`Present` called after it: the pacer numbers the next frames from its take); a frame the GPU or compositor takes late, which the statistics report only later, can still move a flash a vblank or two from its beep's target at k ≥ 2. A timer run aims by the median present delay and latency of its 16 newest frames that made their slot, so one late return moves no beep.
 - **Audio failure** (no device) logs `e audio_failed` and the video carries on.
 - **[Unverified]** How IAudioClock's play time relates to the timestamps process loopback puts on the same samples. M3 task 9 measures that constant (CB:1193).
 
@@ -439,7 +443,7 @@ testbed.exe --monitor <monitorDevicePath> [--mode borderless|windowed|exclusive]
 kairo-tone.exe beeps [--hz 2000] [--offset-ms 500] [--seconds S] [--dbfs -30] [--run-tag N] [--log FILE] [--stop-on-stdin-eof]
 ```
 
-- **Signal.** A 2 kHz beep, same envelope as the game beep, starting at the absolute QPC whole second + 500 ms.
+- **Signal.** A 2 kHz beep, same envelope as the game beep, starting at the absolute QPC whole second + 500 ms, in every second but those left out (§2 item 8), which get no `v` line.
   - `--dbfs` above −30 is refused (CL:26).
   - On the half-second grid, even 2nd-harmonic distortion of the 1 kHz beep (measured −87 to −107 dB [Mac]) lands at game-beep times, never voice times.
 - **Device.** WASAPI shared render only, console default device, the same `audio` module as the testbed.
@@ -465,7 +469,7 @@ kairo-verify check <clip.mp4> --profile test|capture|smoke|engine|share|discord|
 kairo-verify synth --preset 1080p60|1440p60|WxH@fps [--source-hz 180] [--seconds N] [--defect D]
       [--hdr natural|match --lw NITS --sdr-white NITS] [--codec nv12|ipcm [--gop N]] [--wav-dir DIR] --expect FILE
       (frames on stdout; without --wav-dir the expect file lists no tracks, for video-only clips)
-kairo-verify mutate undo-faststart|add-elst|set-colr P T M R|remove-colr|set-default TRACK|perturb-stts S D  IN OUT
+kairo-verify mutate undo-faststart|add-elst|set-colr P T M R|remove-colr|set-default TRACK|perturb-stts S D|rotate  IN OUT
 kairo-verify corpus build --encoder h264_amf|h264_mf|h264_videotoolbox|ipcm --ffmpeg PATH
       [--hw-index N [--hw-device VVVV:DDDD]] [--finishing h264_metadata] --out DIR    (h264_amf needs --hw-index)
 kairo-verify corpus check DIR [--ffmpeg PATH]    (on Windows without --ffmpeg, the linked decoder; --ffprobe with PR 9)
@@ -522,7 +526,7 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
 | `video.no_reorder` (C7) | no `ctts`, or only zeros; no B slices; `max_num_reorder_frames` is 0 *when present* (VideoToolbox writes no `bitstream_restriction`, and H.264 E.2.1 would infer MaxDpbFrames); POC rising per IDR period | PLAN:166, core/ring.rs:89, container.md:253 |
 | `video.idr_start` (C8) | sample 1 is a sync sample, all-IDR, I slices, `first_mb` 0, parameter sets resolve | PLAN:179, R09:969 |
 | `video.gop` (C9) | sync samples = {1, 1+G, …}, G = fps × 1 s; IDR samples = sync samples; no recovery-point SEI on a non-IDR. With `bf=0` this *is* the closed-GOP test (container.md §6 C9). Reported, not judged: the IDR samples that carry their own SPS and PPS, which §8.5 reads back for `header_spacing` | PLAN:166, CB:537 |
-| `tracks.layout` (C10) | one `vide` track first; then the expected `soun` tracks in role order with `hdlr` name = `udta/name` = title (Mix, Game, Mic, Voice chat, Everything else [proposed name]); only Mix enabled; one shared non-zero `alternate_group`; channels Mix 2, Game 2, **Mic 1**, Voice chat 2, Everything else 2; no other track types | PLAN:185–191, CB:50 (P9), CB:573, CB:598 |
+| `tracks.layout` (C10) | one `vide` track first; then the expected `soun` tracks in role order with `hdlr` name = `udta/name` = title (Mix, Game, Mic, Voice chat, Everything else [proposed name]); only Mix enabled; one shared non-zero `alternate_group`; channels Mix 2, Game 2, **Mic 1**, Voice chat 2, Everything else 2; no other track types; the video track's `tkhd` matrix is the identity, since players turn or mirror the pictures by any other | PLAN:185–191, CB:50 (P9), CB:573, CB:598 |
 | `audio.format` (C11) | `mp4a`, 48 kHz, OTI 0x40, AOT 2 (an SBR-absent extension is allowed), channels = `channelcount`, 1,024-sample frames (the last may be short) | PLAN:191, R09:702–714 |
 | `duration` (C12) | `mdhd` = Σ `stts`; `tkhd` and `mvhd` consistent; length per profile (`capture`, `smoke`: `expect.seconds` × fps ± 2 frames); each audio track ends within [−1 tick, +1,024 samples + 1 tick] of the video's end | PLAN:446, core/cut.rs:227–246 |
 | `video.single_session` (C13) | one sample entry per track; every `stsc` index is 1 | PLAN:162 |
@@ -544,19 +548,21 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
 | `content.bars_lines` | per frame on Y: the largest \|mean residual\| of any row and of any column inside the bands, leaving 16 px at each side out of the columns: the bars scroll right and the ramp left, so new content enters there each frame, which VideoToolbox's good 1080p clip shows as 4.6 codes at x = 0 against 2.3 inside (25/40 Mbps; 3.98 inside at 8 Mbps) [Mac, PR 4b's review] | §6.5 |
 | `content.levels` | SDR patches: central-50% mean Y vs 16 + 219·code/255 | ±2 codes |
 | `hdr.curve_levels` | HDR patches vs PQ + BT.2390 (Natural), clip (Match SDR apps), or SP3's Reinhard, with L_w and W from the log or `expect.hdr` | ±2 codes; patches at 235 one-sided (PLAN:430) |
+| `content.picture` | per frame, the black outside the elements in 8-pixel tiles up to all four edges, 4 u (at least 2 px) clear of them: each tile's worst plane's mean error. The load texture at the middles of its blocks, where neither chroma siting nor a scaler mixes in a neighbour, against the frame's own under `scroll` or `churn`, whichever fits: the worst block row's worst plane's mean error. The texture is judged from 720 lines up, on readable frames | black ≤24 codes, texture ≤25 (§2 item 14) |
+| `content.look` | only in a clip without the pattern, a real game's: the longest run of black pictures, of pictures that show the same, and of digital silence (every sample under −90 dBFS) on Mix and Game. A picture is cut into 64 × 36 tiles; it is black when none is over 20 codes, and shows the same as the run's first when none is more than 4 codes from it: a still picture's own coding moved a tile by 3.5 at most, a cursor by 24 and a clock's seconds by 12 [Mac] | none of black for 5 s, the same for 10 s or silence for 10 s, all [proposed], and in a clip under twice as long none for half of it; else a person must look (§6.6). A loading screen fades through black, but one that stays black for 5 s is rare; a menu stands still, but within 10 s its cursor, clock or background mostly moves. A program can't tell either from a broken capture, so this never fails a clip |
 | `source.stability` | over the testbed frames the clip shows (its first to last readable N, carried on over any misses that excused its steps, as when a stall is still under way at its end): the log's `m` lines, frames never drawn (gaps in N) and, with vsync, a frame whose display is `-` just before one marked late. Other `-` frames are unknown, not missed (a timer-paced testbed passes frames over by design). A span the log doesn't cover, or barcodes advancing (the median over the clip of the rate across a second) at a rate 0.5% off the log's, means another run's log | testbed misses ≤0.1% of frames [proposed], else "rerun" (the clip isn't blamed); another run's log fails |
 
 **Audio** (detectors from signals.md §3.3, measured [Mac]):
 - **Onset.** Demodulate with a centred 1 ms boxcar, which nulls the other tones (all multiples of 1 kHz). Take the 50% envelope crossing minus the template's own, then refine with the carrier phase over [onset + 10, onset + 90] ms. A beep counts only at ≥−60 dBFS narrowband and f₀ ± 1 Hz. Error through AAC 96–160 kbps: <1 µs.
-- **Expected windows.** The game beep at each flash. Voice windows come from Voice chat or Mix onset detections, else from the voice log, else from a 1.000 s clip-time grid phased by one search (signals.md:274). The voice beep follows QPC and the flash follows the panel, 0.22 ms/s apart at 179.96 Hz, so a flash-anchored window would miss the beep after about 7 minutes of testbed time. The mic marker (+250 ms) and the cue placeholder (+750 ms) appear in synthetic clips only.
+- **Expected windows.** One for every second of the clip, on every track, whether its beep plays or the schedule leaves it out (§2 item 8). The game's are at each flash, or where the testbed's log says each beep played. The voice's come from the voice log; in a synthetic clip from the flashes; otherwise they are a second apart from the beeps found, with the silent seconds where they fit those best. That last way can't tell sound whole seconds off, and in a clip under 10 s one lost beep can pass for a silent second. The voice beep follows QPC and the flash follows the panel, 0.22 ms/s apart at 179.96 Hz, so in a real clip a flash-anchored window would miss the beep after about 7 minutes of testbed time. The mic marker (+250 ms, every second) and the cue placeholder (+700 ms) appear in synthetic clips only.
 
 | Id | Rule |
 |---|---|
-| `av.offset` | Per track carrying the game beep: offset_m = a_m − (α_m + β·N_f(m)), where α_m is the 5th percentile of (pts_i − β·N_i) over frames within ±0.5 s of flash m, and N_f = F·m (or from the log). Median, maximum and every event are reported. With logs that have display times: exact A/V = median(a_m − played_m) − p05(pts_i − display(N_i)). Voice-only tracks: from the voice log, each beep searched for ±500 ms around where it puts it and missing if not there (never through the Mix, which shares a delay of the voice path); without one, offset(Mix) + median(Voice − Mix onsets). Each track reports `via`: the testbed's log, the barcode line, or the voice log. Tracks without the expected beep are `skip` (routing owns presence) |
+| `av.offset` | Per track carrying the game beep: offset_m = a_m − (α_m + β·N_f(m)), where α_m is the 5th percentile of (pts_i − β·N_i) over frames within ±0.5 s of flash m, and N_f = F·m (or from the log). Median, maximum and every event are reported. With logs that have display times: exact A/V = median(a_m − played_m) − p05(pts_i − display(N_i)). Voice-only tracks: from the voice log, each beep searched for ±500 ms around where it puts it and missing if not there (never through the Mix, which shares a delay of the voice path); without one, offset(Mix) + median(Voice − Mix onsets). Each track reports `via`: the testbed's log, the barcode line, or the voice log. Tracks without the expected beep are `skip` (routing owns presence). A beep in a second the schedule leaves silent fails, on any track that carries its tone: the sound is whole seconds off |
 | `av.offset_tight` | `engine`: median ≤10 ms, maximum ≤21.3 ms (CB:1193). Warning; required with `--av-tight` |
 | `av.inter_track` | the same beep on two tracks agrees within ±0.5 ms [proposed] (one 1,024 grid, PLAN:191) |
-| `audio.tone_snr` | per beep: least-squares sinusoid fit over [onset + 10, onset + 90] ms with the frequency refined; SNR = tone power / residual; the frequency from an FFT peak with parabolic interpolation. Mix uses a joint fit where windows overlap |
-| `audio.routing` | the narrowband level (single-bin Hann DFT, 80 ms) of each tone in each track's windows against the expected matrix (present / absent / any); thresholds as in §2 item 16 |
+| `audio.tone_snr` | per beep: least-squares sinusoid fit over [onset + 10, onset + 90] ms with the frequency refined; SNR = tone power / residual; the frequency from an FFT peak with parabolic interpolation. Mix uses a joint fit where windows overlap. Between the first beep and the last: the loudest 10 ms RMS on either channel, 50 ms clear of every beep (an AAC transform spreads one over 42.7 ms) and of the cue, which has its own check |
+| `audio.routing` | the narrowband level (single-bin Hann DFT, 80 ms) of each tone in each track's windows, of (L+R)/2, the left and the right, against the expected matrix (present / absent / any); thresholds as in §2 item 16 |
 | `audio.cue` | an FFT matched filter against the cue's PCM (`--cue`, or the embedded placeholder until M4 embeds the real asset with `include_bytes!`). NCC ≥0.5 [proposed] and ≥−70 dBFS: present; 0.2–0.5: warning; windows under −90 dBFS RMS count as silence. Expected absent everywhere (PLAN:213). The cue must keep its energy ≥200 Hz from 1, 2 and 3 kHz (requirement for M4) |
 | `build.lgpl` | The FFmpeg linked into the process (Windows, whichever decoder runs, since the binary imports it): avutil, avcodec and avformat `license()` all start with "LGPL" (else exit 3 before analysis); the report gives their numeric versions and a SHA-256 of their three `configuration()` strings, since ffmpeg-next exposes no safe `av_version_info()` and `kairo-verify` forbids unsafe. With nothing linked (the Mac and Linux) it passes, noting "spawned, not linked: the cli decoder (<licence>)" or "nothing linked: …" |
 
@@ -565,7 +571,7 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
 | Configuration | Mix | Game | Mic | Voice chat | Everything else |
 |---|---|---|---|---|---|
 | `test` golden clips | game, voice, mic ✓; cue ✗ | game ✓; others ✗ | mic ✓; others ✗ | voice ✓; others ✗ | — |
-| `engine`, voice consented, plan A | game ✓, voice ✓, cue ✗ | game ✓, voice ✗, cue ✗ | any | voice ✓, game ✗ | game ✗, voice ✗ |
+| `engine`, voice consented, plan A | game ✓, voice ✓, cue ✗ | game ✓, voice ✗, cue ✗ | any; mic ✓ if it or the Mix carries the marker | voice ✓, game ✗ | game ✗, voice ✗ |
 | `engine`, no voice consent | game ✓, voice ✗ | as above | any | track absent | game ✗, voice ✗ |
 | plan B / Win10 before consent (PLAN:188, PLAN:523) | game ✓, voice ✗, cue ✗ | — | any | — | voice ✗, cue ✗ |
 | exports (one track) | game ✓; voice ✗ unless `--voice-included` (PLAN:249, PLAN:496); cue ✗ | | | | |
@@ -593,9 +599,11 @@ R = required (a violation fails the clip); W = warning only; – = not run.
 | bars_lines | R ≤4 codes [proposed]; PC corpus: its calibrated limit (§7.4) | W >4 | W >4 | – |
 | levels | R ±2 | R ±2 | R ±2 | W |
 | hdr.curve_levels | R when `expect.hdr` | – (SDR in M1) | R when HDR-sourced | W |
+| content.picture | R ≤24 / ≤25 codes [proposed] | W | R (W for HDR-sourced clips) | W (`original`: as `engine`) |
+| content.look | – | – | without the pattern: R [proposed], as an `error` | as `engine` |
 | av.offset | R ≤40 ms every event | – (no audio) | R ≤40 ms; tight pair W (R with `--av-tight`) | R ≤40 ms |
 | av.inter_track | R ±0.5 ms [proposed] | – | R | – |
-| tone_snr | R ≥35 dB, ±1 Hz [proposed] | – | R on Game and Voice chat; W on Mix with a mic | R ≥35 dB |
+| tone_snr | R ≥35 dB, ±1 Hz, ≤−68 dBFS between beeps [proposed] | – | R on Game and Voice chat; W on Mix and Mic with a mic | R as `test` |
 | routing, cue | R | – | R (Mic `any`) | R |
 | source.stability | – | R ≤0.1% [proposed] | R | – |
 | build.lgpl | R (linked code only) | R | R | R |
@@ -631,11 +639,12 @@ Every limit lives in `profile.rs` with its source string; [proposed] limits carr
 
 - **Statuses:** `pass`, `fail`, `warn`, `skip` (with a reason) and `error` (a required check couldn't run).
 - **Verdict:** `fail` if any required check fails; else `error` if any is `error`; else `pass`.
+- **A clip that needs a look** (`content.look`, §6.3) is an `error` too, exit 3, and never a `pass`: nothing in it proves it right. Its detail starts with `needs a person's look:` and names each stretch and its time; the text summary shows it as `LOOK`. That is no new verdict or exit code, so every script that trusts only `pass` and 0 already refuses such a clip.
 - **Events:** the first 100 are listed, plus a count.
 - **The text summary** fits one screen: one line each for container, video, content and audio.
 - **The FFmpeg build string** (`n9.0.2-17-g2a571b6068`) comes from `KAIRO-PIN.json` into `harness.json`, not from `kairo-verify`. The example's licence string assumes the pinned LGPL build is LGPL v3, as deny:34 records.
 - **Never in a report:** directories, device paths, PC, monitor or adapter names, `ilst` tag values (keys only), pixels or samples (CL:16, M1:96).
-- **Exit codes** (`check`): 0 pass · 1 fail (a fragmented file included: a fragmented Kairo save is a defect) · 2 usage · 3 cannot evaluate (not an MP4, no `avc1` track, unreadable, a required decoder missing, a non-LGPL FFmpeg, a non-UTF-8 path) · 4 internal.
+- **Exit codes** (`check`): 0 pass · 1 fail (a fragmented file included: a fragmented Kairo save is a defect) · 2 usage · 3 cannot evaluate (not an MP4, no `avc1` track, unreadable, a required decoder missing, a non-LGPL FFmpeg, a non-UTF-8 path, or a clip only a person can judge) · 4 internal.
   - `corpus check`: 0 only if every clip behaves as its manifest says; 1 if one doesn't; 3 when the corpus can't be judged (a manifest or clip refused, a decoder that can't start, a non-LGPL FFmpeg linked).
 
 ### 6.7 Performance budget
@@ -648,7 +657,7 @@ Every limit lives in `profile.rs` with its source string; [proposed] limits carr
 | Total | **≤15 s** |
 
 - **How analysis stays cheap.** One pass per frame sums each band's columns (Σy, Σy²) and rows (Σy). The reference is 1-D, so each reference's PSNR follows from those sums in O(width), and the row and column line errors come from the same sums. The four colour-matrix references then cost almost nothing; scoring pixel by pixel would be about 6 M operations per 1440p frame.
-- Memory stays flat (streaming), so M13's 60-minute files work (PLAN:544). The loop filter is never skipped.
+- Memory stays flat for the pictures (streaming), so M13's 60-minute files work (PLAN:544). The sound of at most the first 10 minutes is held while it is judged: 230 MB for a stereo track, (L+R)/2 and (L−R)/2, about 1 GB for five tracks. The loop filter is never skipped.
 - On the Mac the CLI pipe moves about 5.6 GB of yuv420p for a 30 s 1080p clip: 30–60 s [Estimate].
 - In-process structure-only mode (`--decoder none`) takes milliseconds. Recommendation for M3: the engine's post-save verify calls `kairo_verify::check` structure-only instead of `avformat_find_stream_info` (CB:675). It also sees moov-first, `elst`, `colr` and the GOP. M3 decides.
 
@@ -665,9 +674,9 @@ Every limit lives in `profile.rs` with its source string; [proposed] limits carr
   | Track | Content | AAC |
   |---|---|---|
   | Mix (default) | game + voice + mic marker | 160 kbps stereo |
-  | Game | 1 kHz at k s | 160 kbps stereo |
+  | Game | 1 kHz at k s, but for k = 3, 13, … (§2 item 8) | 160 kbps stereo |
   | Mic | 3 kHz marker at k s + 0.25 s, mono | 128 kbps mono |
-  | Voice chat | 2 kHz at k s + 0.5 s | 160 kbps stereo |
+  | Voice chat | 2 kHz at k s + 0.5 s, but for k = 2, 12, … | 160 kbps stereo |
 
   All tones are −30 dBFS peak and never overlap, so the Mix also peaks at −30 dBFS.
 - **Good clips:**
@@ -743,10 +752,15 @@ All are made from `good-1080p60`'s recipe with one change. "Synth" means the sam
 | `gop2s` | encode with `-g 120` (I_PCM: `--gop 120`) | `video.gop` | — |
 | `bars-sparse` | synth, +24 every 64 px | `content.bars_lines` | `content.bars` (40.9 dB on VideoToolbox, 0.9 dB above the limit [Mac]) |
 | `unreadable` | synth: barcodes garbled in 5 frames | `content.barcode` | — |
-| `cue` | placeholder cue in Mix: 600 Hz for 100 ms, then 1,500 Hz for 120 ms, at +700 ms in each second (moved from +750 in PR 5's review: there it began just as the next flash's ±250 ms beep search opened), −30 dBFS | `audio.cue` | — |
-| `leak` | voice tone at −40 dBFS in Game | `audio.routing` | — |
+| `cue` | placeholder cue in Mix: 600 Hz for 100 ms, then 1,500 Hz for 120 ms, at +700 ms in each second (moved from +750 in PR 5's review: there it began just as the next flash's ±250 ms beep search opened), −30 dBFS | `audio.cue` | `audio.tone_snr`: it sounds between the beeps |
+| `leak` | voice tone at −40 dBFS in Game | `audio.routing` | `audio.tone_snr`, likewise |
 | `noisy` | white noise at −55 dBFS RMS in Game: tone SNR ≈22 dB, while the absent windows peak at −77 dBFS, so routing still passes [crit: noisy_routing.py, re-run] | `audio.tone_snr` | — |
 | `curve-swap` | synth `--hdr match`, expected `natural` | `hdr.curve_levels` | — |
+| `av1000` | every WAV starts with 1 s of silence, as `av50`'s with 50 ms: each beep lines up with the next flash, and only the seconds left silent show it | `av.offset`, `audio.routing` | — |
+| `voice-stops` | no voice beep in the second half, on Voice chat and Mix | `audio.routing` | — |
+| `dead-right` | the stereo WAVs' right channel silent | `audio.routing` | — |
+| `bottom-edge` | synth: the last 8 rows (8 u) of every frame zero, which shows as green | `content.picture` | — |
+| `rotated` | `mutate rotate`: the video track's matrix turns the pictures 90° | `tracks.layout` | — |
 
 Structure checks without a real-file extra are covered by the in-code builder (§9).
 
@@ -1029,6 +1043,7 @@ Branches follow `m1/<slug>`; Conventional Commits with DCO; squash after CI (CL:
 | 23 | `ES_DISPLAY_REQUIRED` wakes a dark display; WGC delivers while the displays sleep [Unverified] | PR 8's attended run, owner present | Attended runs start on "go" with the displays on; away runs wait for M1:196 |
 | 24 | AMF's debug trace prints the applied properties [Unverified] | The first attended AMF session | Those options are listed "set, not read back" until M3 task 6 |
 | 25 | `-loglevel debug` changes the capture's cadence [Unverified] | The verbose/debug rehearsal pair (PR 9) | Gate 2 at `verbose`; the corpus encode's trace stands in |
+| 26 | AMF's error on the background and the load texture [Unverified; VideoToolbox ≤4.2 and ≤11.1 codes at Kairo's bitrates] | The PC corpus's `content.picture` values | A limit from AMF's own numbers; 2 unwritten rows read 32 |
 
 ---
 

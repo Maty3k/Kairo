@@ -3,8 +3,9 @@
 //! so tests can run it whole.
 //!
 //! Exit codes for `check`: 0 pass (warnings allowed), 1 fail, 2 usage, 3 cannot evaluate (not
-//! an MP4, no H.264 track, unreadable, a non-UTF-8 file name, or a required check this build
-//! can't run), 4 internal (the report couldn't be written). For `mutate`: 0 written, 1 the change
+//! an MP4, no H.264 track, unreadable, a non-UTF-8 file name, a required check this build can't
+//! run, or a clip only a person can judge), 4 internal (the report couldn't be written). For
+//! `mutate`: 0 written, 1 the change
 //! doesn't apply to this clip, 2 usage (an output that names no file included), 3 the input can't
 //! be read or rebuilt, 4 the output can't be written (it never replaces an existing file, and an
 //! interrupted run leaves at most `OUT.partial`). For `synth`: 0 written, 2 usage (settings that
