@@ -61,6 +61,17 @@ EXAMPLES = {
         SetWinEventHook(EVENT, EVENT, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     '''),
+    'D3DKMT': ('''
+        D3DKMTGetSharedPrimaryHandle(&mut screen);
+        D3DKMTOutputDuplGetFrameInfo(&mut frame);
+        D3DKMTSetProcessSchedulingPriorityClass(game, D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE);
+        D3DKMTEscape(&message);
+        use windows::Wdk::Graphics::Direct3D::{D3DKMTCloseAdapter, D3DKMTOpenResource2};
+    ''', '''
+        use windows::Wdk::Graphics::Direct3D::{D3DKMT_OPENADAPTERFROMLUID, D3DKMTOpenAdapterFromLuid};
+        let mut info = D3DKMT_QUERYADAPTERINFO { hAdapter: adapter, Type: KMTQAITYPE_WDDM_2_7_CAPS, ..info };
+        if unsafe { D3DKMTQueryAdapterInfo(&mut info) }.is_ok() { unsafe { D3DKMTCloseAdapter(&close) }; }
+    '''),
     'foreign functions': ('''
         unsafe extern "system" { fn MessageBeep(kind: u32) -> i32; }
         #[link(name = "user32", kind = "raw-dylib")]

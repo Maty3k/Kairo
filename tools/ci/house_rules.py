@@ -12,7 +12,8 @@ How it works, strongest first:
 1. house_rules.ini lists what is allowed: the crates from crates.io that ours may use, and the
    features of the `windows` crate that each of ours may turn on. cargo says what they do use.
    A Windows call whose feature is off doesn't compile.
-2. RULES pins what four calls may ask for: OpenProcess only PROCESS_QUERY_LIMITED_INFORMATION.
+2. RULES pins what four calls may ask for (OpenProcess only PROCESS_QUERY_LIMITED_INFORMATION), and
+   which three of the graphics kernel's own calls, D3DKMT..., may be used at all.
 3. RULES names the ways round those lists (declaring a foreign function, loading a DLL, starting
    a program, ...) and the only files that may use them.
 4. RULES names the forbidden calls. It names them whether their feature is on or off, because in a
@@ -85,6 +86,11 @@ RULES = {
     'SetWinEventHook': rule(
         'Never 1: only with WINEVENT_OUTOFCONTEXT',
         patterns=[r'\bSetWinEventHook\b(?!\s*\([^;]*\bWINEVENT_OUTOFCONTEXT\b)']),
+
+    'D3DKMT': rule(
+        'Never 2 and 3: only the three calls that ask what a graphics card can do; others share the'
+        " screen's surface, change another process's priority or go straight to the driver",
+        patterns=[r'\bD3DKMT(?!(?:OpenAdapterFromLuid|QueryAdapterInfo|CloseAdapter)\b)[A-Z]\w*']),
 
     # Ways round house_rules.ini.
     'foreign functions': rule(
