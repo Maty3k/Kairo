@@ -55,25 +55,12 @@ jobs:
           cargo clippy -p kairo-verify --no-default-features --all-targets --locked -- -D warnings
           cargo test -p kairo-verify --no-default-features --lib --locked
 
-      - name: House rules (forbidden APIs, sockets outside kairo-net)
+      # The Never list, sockets only in kairo-net, and no clip, log or key in git (.gitignore). The
+      # script's header says how it checks and what it can't see. Its own tests run first.
+      - name: House rules and private files (tools/ci/house_rules.py)
         run: |
-          set -euo pipefail
-          # docs/PLAN.md §2.10 and Appendix A: nothing inside other processes, no synthetic
-          # input, no hooks, no game handles beyond PROCESS_QUERY_LIMITED_INFORMATION, no module
-          # lists, no debugging other processes, no background raw input. Still allowed:
-          # GetAsyncKeyState, Toolhelp process and thread snapshots, MiniDumpWriteDump of a child.
-          forbidden='CreateRemoteThread|WriteProcessMemory|ReadProcessMemory|VirtualAllocEx|NtWriteVirtualMemory|NtReadVirtualMemory|PROCESS_VM_(OPERATION|READ|WRITE)|SendInput|keybd_event|mouse_event|SetWindowsHookEx|WINEVENT_INCONTEXT|PROCESS_ALL_ACCESS|PROCESS_CREATE_THREAD|PROCESS_DUP_HANDLE|TH32CS_SNAPMODULE|Module32(First|Next)|EnumProcessModules|SetThreadContext|NtQueueApcThread|DebugActiveProcess|DEBUG_PROCESS|RIDEV_INPUTSINK'
-          if grep -rnE --include='*.rs' "$forbidden" crates; then
-            echo "::error::Forbidden API (house rules, docs/PLAN.md Appendix A)"
-            exit 1
-          fi
-          # docs/PLAN.md §2.10: only crates/kairo-net opens sockets.
-          sockets='std::net|TcpStream|TcpListener|UdpSocket|WSAStartup|Networking_WinSock|\b(reqwest|hyper|ureq)(::|[[:space:]]*=)'
-          if grep -rnE --include='*.rs' --include='Cargo.toml' --exclude-dir=kairo-net "$sockets" crates; then
-            echo "::error::Network code outside crates/kairo-net (docs/PLAN.md §2.10)"
-            exit 1
-          fi
-          echo "House rules: ok"
+          python3 tools/ci/test_house_rules.py
+          python3 tools/ci/house_rules.py
 
       # Windows PowerShell 5.1 reads a script without a byte-order mark in the ANSI code page.
       - name: PowerShell scripts are ASCII
