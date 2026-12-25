@@ -20,6 +20,9 @@ pub const EXIT_BUSY: u8 = 5;
 
 /// Runs the command line.
 pub fn main() -> ExitCode {
+    // First, because it only works before anything else asks about windows. Rectangles are then in
+    // real pixels: a cover fits its display, and a fullscreen window is as large as its monitor.
+    kairo_display::make_dpi_aware();
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
