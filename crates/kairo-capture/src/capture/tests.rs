@@ -688,6 +688,8 @@ fn a_trace_of_the_testbed_names_its_frames_and_replays_to_the_live_numbers() {
     let Ok(kairo_testbed::cli::Command::Run(testbed)) = kairo_testbed::cli::parse(&args) else {
         panic!("the testbed's command line changed");
     };
+    // Asked once for the process, before the testbed's 7 s begin.
+    request_borderless(LIMIT);
     let testbed = std::thread::spawn(move || kairo_testbed::run::run(&testbed));
     let began = Instant::now();
     while !ready.exists() {
@@ -699,7 +701,7 @@ fn a_trace_of_the_testbed_names_its_frames_and_replays_to_the_live_numbers() {
     }
     let path = folder.file("t.trace");
     let monitor = Pick::Monitor(display.device_path.clone());
-    let config = config(monitor, 4, path.clone());
+    let config = config(monitor, 3, path.clone());
     let mut seen = Vec::new();
     let mut samples = Vec::new();
     let run = probe::record(&config, &AtomicBool::new(false), |source, slot, ts_hns| {
@@ -719,7 +721,7 @@ fn a_trace_of_the_testbed_names_its_frames_and_replays_to_the_live_numbers() {
     );
 
     // Every picture names a frame, and the frames and their times only go up.
-    assert!(seen.len() >= 10, "{} frames in 4 s", seen.len());
+    assert!(seen.len() >= 10, "{} frames in 3 s", seen.len());
     let numbers: Vec<u64> = seen
         .iter()
         .map(|(ts, n)| n.unwrap_or_else(|| panic!("{ts}")))
@@ -765,24 +767,23 @@ fn a_trace_of_the_testbed_names_its_frames_and_replays_to_the_live_numbers() {
     }
 }
 
-/// A window on a thread of its own, painted again and again for `time`, then closed.
-fn animated(display: &DisplayTarget, time: Duration) -> (Pick, JoinHandle<()>) {
+/// A window on a thread of its own, painted again and again until the sender is dropped, and then
+/// closed.
+fn animated(display: &DisplayTarget) -> (Pick, mpsc::Sender<()>, JoinHandle<()>) {
     let (sender, hwnd) = mpsc::channel();
+    let (open, closed) = mpsc::channel();
     let display = display.clone();
     let thread = std::thread::spawn(move || {
         let window = Painted::new(&display, 320, 180);
-        window.paint(0);
         sender.send(window.window.hwnd()).unwrap();
-        let began = Instant::now();
-        for frame in 1.. {
+        let mut frame = 0;
+        while closed.recv_timeout(Duration::from_millis(30)) == Err(RecvTimeoutError::Timeout) {
+            frame += 1;
             window.paint(frame);
-            std::thread::sleep(Duration::from_millis(30));
-            if began.elapsed() > time {
-                return;
-            }
         }
     });
-    (Pick::Window(hwnd.recv_timeout(LIMIT).unwrap()), thread)
+    let window = Pick::Window(hwnd.recv_timeout(LIMIT).unwrap());
+    (window, open, thread)
 }
 
 #[test]
@@ -792,11 +793,15 @@ fn a_window_closed_during_a_trace_ends_it_with_a_whole_trace() {
     };
     let folder = Folder::new("closed");
     let path = folder.file("t.trace");
-    let (window, thread) = animated(display, Duration::from_secs(2));
+    let (window, open, thread) = animated(display);
+    let (mut open, mut frames) = (Some(open), 0);
     let run = probe::record(
         &config(window, 30, path.clone()),
         &AtomicBool::new(false),
-        |_, _, _| (),
+        |_, _, _| {
+            frames += 1;
+            open = open.take().filter(|_| frames < 5);
+        },
     );
     let run = run.unwrap();
     thread.join().unwrap();
@@ -813,13 +818,14 @@ fn a_trace_told_to_stop_is_whole() {
     };
     let folder = Folder::new("stopped");
     let path = folder.file("t.trace");
-    let (window, thread) = animated(display, Duration::from_secs(5));
+    let (window, open, thread) = animated(display);
     let (stop, mut frames) = (AtomicBool::new(false), 0);
     let run = probe::record(&config(window, 30, path.clone()), &stop, |_, _, _| {
         frames += 1;
         stop.store(frames >= 5, Ordering::Relaxed);
     });
     let run = run.unwrap();
+    drop(open);
     thread.join().unwrap();
     assert_eq!(run.end, End::StdinEof);
     assert_eq!(run.end.exit(run.summary.possibly_frozen()), exit::OK);
