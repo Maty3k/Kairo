@@ -3,10 +3,12 @@
 //!
 //! The job's processes live in a kill-on-close job object. They are stopped when the time limit
 //! passes, when a game starts or another program's fullscreen window comes to the front
-//! ([`kairo_core::stops`]) or, if the job asks, at the owner's first keyboard or mouse input;
-//! otherwise the job ends when its last process exits. A job doesn't start at all while there is
-//! such a game or window. The result file is written atomically, so whoever polls for
-//! `<id>.result.json` never reads half a file.
+//! ([`kairo_core::stops`]) or, if the job asks, at the owner's first keyboard or mouse input. A job
+//! doesn't start at all while there is such a game or window.
+//!
+//! Otherwise the job ends with its program. What the program leaves running, such as a compiler's
+//! server, gets [`GRACE`] to finish and is then ended. The result file is written atomically, so
+//! whoever polls for `<id>.result.json` never reads half a file.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -39,6 +41,11 @@ pub const JOB_OBJECT: &str = r"Local\Kairo.Devrun.Job";
 const POLL: Duration = Duration::from_millis(100);
 /// How often a job looks for games and fullscreen windows.
 const LOOK: Duration = Duration::from_millis(stops::LOOK_EVERY_MS);
+/// How long what a job's program leaves running may go on, for a helper that still writes a file.
+/// The job's stops count until then.
+const GRACE: Duration = Duration::from_secs(10);
+/// How long a result waits for ended processes to be gone. One that is stuck in a driver never is.
+const GONE: Duration = Duration::from_secs(2);
 
 /// Runs the job in `job_file` and writes its result. Exit code 0 when a result was written.
 pub fn main(layout: &Layout, job_file: &str) -> ExitCode {
@@ -258,8 +265,8 @@ fn execute(layout: &Layout, job: &JobFile, eyes: Eyes) -> JobResult {
             prune_logs(layout, prefix, keep);
         }
     }
-    let mut covers = None;
-    let (reason, exit_code) = match supervise(layout, job, eyes, &mut covers) {
+    let mut extras = Extras::default();
+    let (reason, exit_code) = match supervise(layout, job, eyes, &mut extras) {
         Ok(outcome) => outcome,
         Err(failure) => {
             add_note(layout, &job.id, &failure.message);
@@ -267,8 +274,16 @@ fn execute(layout: &Layout, job: &JobFile, eyes: Eyes) -> JobResult {
         }
     };
     let mut result = JobResult::new(&job.id, exit_code, reason, started_utc, time::now_utc());
-    result.covers = covers;
+    result.covers = extras.covers;
+    result.leftovers_ended = extras.leftovers_ended;
     result
+}
+
+/// What a result says beside the reason and the exit code, however the job ended.
+#[derive(Default)]
+struct Extras {
+    covers: Option<Covers>,
+    leftovers_ended: Option<u32>,
 }
 
 struct Failure {
@@ -287,7 +302,7 @@ fn supervise(
     layout: &Layout,
     job: &JobFile,
     eyes: Eyes,
-    covers: &mut Option<Covers>,
+    extras: &mut Extras,
 ) -> Result<(EndReason, Option<u32>), Failure> {
     let stdout_file = layout.job_stdout_file(&job.id);
     let stderr_file = layout.job_stderr_file(&job.id);
@@ -327,7 +342,7 @@ fn supervise(
         reason: EndReason::CoverFailed,
         message: format!("did not start the job: cannot cover a display: {why}"),
     })?;
-    *covers = covered;
+    extras.covers = covered;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -348,11 +363,12 @@ fn supervise(
     })?;
     let deadline = Instant::now() + Duration::from_secs(job.max_seconds);
     let mut next_look = Instant::now();
-    let mut first_exit: Option<u32> = None;
+    // The program's exit code, and when it ended.
+    let mut ended: Option<(u32, Instant)> = None;
     loop {
-        if first_exit.is_none() {
+        if ended.is_none() {
             match child.try_wait() {
-                Ok(Some(status)) => first_exit = Some(exit_code(status)),
+                Ok(Some(status)) => ended = Some((exit_code(status), Instant::now())),
                 Ok(None) => {}
                 Err(error) => {
                     let _ = processes.terminate(ABORT_EXIT_CODE);
@@ -360,8 +376,15 @@ fn supervise(
                 }
             }
         }
-        if first_exit.is_some() && processes.active_processes().unwrap_or(0) == 0 {
-            return Ok((EndReason::Exited, first_exit));
+        if let Some((code, since)) = ended {
+            let left = processes.active_processes().unwrap_or(0);
+            if left > 0 && since.elapsed() >= GRACE {
+                end_leftovers(&processes);
+                extras.leftovers_ended = Some(left);
+            }
+            if left == 0 || extras.leftovers_ended.is_some() {
+                return Ok((EndReason::Exited, Some(code)));
+            }
         }
         let mut stop = None;
         let mut why = None;
@@ -387,10 +410,23 @@ fn supervise(
             if let Some(why) = why {
                 add_note(layout, &job.id, &format!("stopped the job: {why}"));
             }
-            let code = first_exit.or_else(|| child.wait().ok().map(exit_code));
+            let code = match ended {
+                Some((code, _)) => Some(code),
+                None => child.wait().ok().map(exit_code),
+            };
             return Ok((reason, code));
         }
         thread::sleep(POLL);
+    }
+}
+
+/// Ends what the job's program left running, and waits a moment until it is gone, so that it holds
+/// no file that whoever reads the result needs next.
+fn end_leftovers(processes: &Job) {
+    let _ = processes.terminate(ABORT_EXIT_CODE);
+    let until = Instant::now() + GONE;
+    while processes.active_processes().unwrap_or(0) > 0 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -793,6 +829,76 @@ mod tests {
         });
         assert_eq!(result.reason, EndReason::Exited);
         assert!(looks > 2, "{looks} looks prove nothing");
+    }
+
+    /// A program that starts another one, which would run for 5 minutes, and ends with 7.
+    const LEAVES_ONE: [&str; 3] = ["cmd", "/c", "start /b ping -n 300 127.0.0.1 >nul & exit 7"];
+
+    #[test]
+    fn a_job_does_not_wait_for_what_its_program_leaves_behind() {
+        let layout = layout("left");
+        let mut seen = Vec::new();
+        let began = Instant::now();
+        let result = execute(&layout, &job("left", &LEAVES_ONE, 120), &mut |job| {
+            if let Some(job) = job {
+                seen = job.process_ids().unwrap();
+            }
+            clear(job)
+        });
+        let took = began.elapsed();
+        assert_eq!(result.reason, EndReason::Exited);
+        assert_eq!(result.exit_code, Some(7));
+        assert!(!result.aborted);
+        assert_eq!(result.leftovers_ended, Some(1));
+        assert!(took >= GRACE, "{took:?}");
+        assert!(took < GRACE + Duration::from_secs(5), "{took:?}");
+        // The last look saw it, and now it is gone.
+        let [left] = seen[..] else {
+            panic!("{seen:?}");
+        };
+        let running = platform::running_programs().unwrap();
+        let still = |program: &Program| {
+            program.pid == left && program.name.eq_ignore_ascii_case("ping.exe")
+        };
+        assert!(!running.iter().any(still));
+    }
+
+    #[test]
+    fn a_helper_that_ends_within_the_grace_finishes_its_work() {
+        let layout = layout("helper");
+        let cmd = ["cmd", "/c", "start /b ping -n 4 127.0.0.1 & exit 0"];
+        let began = Instant::now();
+        let result = execute(&layout, &job("helper", &cmd, 120), &mut clear);
+        assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+        assert_eq!(result.reason, EndReason::Exited);
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.leftovers_ended, None);
+        // Four answers and the summary after them.
+        let output = fs::read_to_string(layout.job_stdout_file("helper")).unwrap();
+        assert!(output.matches("127.0.0.1").count() >= 6, "{output}");
+    }
+
+    #[test]
+    fn the_stops_count_while_something_is_left() {
+        let layout = layout("left-stops");
+        let result = execute(&layout, &job("limit", &LEAVES_ONE, 2), &mut clear);
+        assert_eq!(result.reason, EndReason::Timeout);
+        assert_eq!(result.exit_code, Some(7));
+        let mut looks = 0;
+        let began = Instant::now();
+        let result = execute(&layout, &job("game", &LEAVES_ONE, 120), &mut |job| {
+            looks += 1;
+            if looks < 5 {
+                clear(job)
+            } else {
+                game("cs2.exe")
+            }
+        });
+        assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+        assert_eq!(result.reason, EndReason::Game);
+        assert_eq!(result.exit_code, Some(7));
+        assert!(result.aborted);
+        assert_eq!(result.leftovers_ended, None);
     }
 
     #[test]

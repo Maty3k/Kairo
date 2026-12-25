@@ -296,10 +296,14 @@ pub struct JobResult {
     /// Only for a job that named displays to cover and got as far as covering them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covers: Option<Covers>,
+    /// Only if the job's program ended and left other processes running for longer than the grace
+    /// they get: how many `kairo-devrun` then ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leftovers_ended: Option<u32>,
 }
 
 impl JobResult {
-    /// A result without covers; `aborted` follows from `reason`.
+    /// A result without covers or leftovers; `aborted` follows from `reason`.
     pub fn new(
         id: &str,
         exit_code: Option<u32>,
@@ -315,6 +319,7 @@ impl JobResult {
             started_utc,
             ended_utc,
             covers: None,
+            leftovers_ended: None,
         }
     }
 }
@@ -534,6 +539,9 @@ mod tests {
             text.ends_with(r#""covers":{"shown":1,"inactive":0}}"#),
             "{text}"
         );
+        covered.leftovers_ended = Some(2);
+        let text = serde_json::to_string(&covered).unwrap();
+        assert!(text.ends_with(r#","leftovers_ended":2}"#), "{text}");
         assert_eq!(serde_json::from_str::<JobResult>(&text).unwrap(), covered);
         let never_started = JobResult::new(
             "m0-2",
