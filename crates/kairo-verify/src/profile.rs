@@ -120,7 +120,7 @@ pub const EXPORT_CHECKS: [&str; 3] = ["export.size", "export.shape", "export.tag
 
 /// The checks that need decoded pictures or audio (README §6.3), which come with research 16's
 /// PRs 4 and 5. This build lists them so a profile that needs them can't pass without them.
-pub const CONTENT_CHECKS: [&str; 19] = [
+pub const CONTENT_CHECKS: [&str; 20] = [
     "decode.clean",
     "content.barcode",
     "cadence.drops_dups",
@@ -132,6 +132,7 @@ pub const CONTENT_CHECKS: [&str; 19] = [
     "content.levels",
     "hdr.curve_levels",
     "source.stability",
+    "content.window",
     "av.offset",
     "av.offset_tight",
     "av.inter_track",
@@ -143,8 +144,9 @@ pub const CONTENT_CHECKS: [&str; 19] = [
 ];
 
 /// The checks `--gate m3` lets decide the verdict (README §6.5): the plan's timed gate, then what
-/// makes a save worthless whatever its container says: black, frozen, silent or undecodable.
-pub const GATE_M3_CHECKS: [&str; 15] = [
+/// makes a save worthless whatever its container says: black, frozen, silent, undecodable or of
+/// the wrong moment.
+pub const GATE_M3_CHECKS: [&str; 16] = [
     "container.structure",
     "duration",
     "video.cfr",
@@ -160,6 +162,7 @@ pub const GATE_M3_CHECKS: [&str; 15] = [
     "cadence.drops_dups",
     "content.bars",
     "audio.routing",
+    "content.window",
 ];
 
 /// One GOP in seconds: "a 1 s closed IDR GOP with `gop_size` = fps" (PLAN:166).
@@ -187,6 +190,11 @@ pub const SOURCE_MISSED_MAX: f64 = 0.001;
 /// How far the clip's barcode rate may be from the log's frame rate before the log is taken
 /// for another run's.
 pub const SOURCE_RATE_TOLERANCE: f64 = 0.005;
+/// `content.window`: how far the ends of a save may be from where its press puts them, in output
+/// frames and in vblanks (README §6.3, proposed). Two frames: the longest hold `engine` allows,
+/// which also covers rounding the press to a frame. Two vblanks: how long a picture may take from
+/// its capture time to the panel, an estimate until the PC measures it.
+pub const WINDOW_SLACK: (f64, f64) = (2.0, 2.0);
 /// How many first frames are searched for the pattern in a clip that needn't hold it
 /// (README §6.1).
 pub const PATTERN_PROBE_FRAMES: usize = 60;
@@ -314,6 +322,8 @@ pub fn content_mode(profile: Profile, id: &str, expect: Option<&Expect>) -> Mode
             Capture | Engine => Required,
             _ => Off,
         },
+        "content.window" if profile == Engine => Required,
+        "content.window" => Off,
         "av.offset" | "audio.tone_snr" | "audio.routing" | "audio.cue" => match profile {
             Capture | Smoke => Off,
             _ => Required,
@@ -405,6 +415,17 @@ pub enum Content {
     IfPattern,
 }
 
+/// The press a save answers: `--pressed-at`, `--length` and `--shortened`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    /// When the key was pressed: QPC time in 100 ns, as in the testbed's log.
+    pub at_hns: i64,
+    /// The length it asked for, in seconds.
+    pub seconds: u32,
+    /// Whether the engine said the clip starts later, for want of older footage.
+    pub shortened: bool,
+}
+
 /// A profile resolved against `--expect` and `--gate`: the expectations the checks use.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -437,6 +458,8 @@ pub struct Plan {
     pub testbed_log: Option<kairo_core::testbed_log::TestbedLog>,
     /// `--voice-log`: `kairo-tone`'s log of the same run (README §5).
     pub voice_log: Option<kairo_core::testbed_log::ToneLog>,
+    /// The press the clip answers, if it was given ([`Plan::with_press`]).
+    pub press: Option<Press>,
 }
 
 /// Why a profile, gate and expect file don't fit together.
@@ -503,6 +526,7 @@ impl Plan {
             bars_lines_codes: None,
             testbed_log: None,
             voice_log: None,
+            press: None,
         };
         match (profile, expect.as_ref()) {
             (Profile::Test, Some(e)) => {
@@ -550,6 +574,28 @@ impl Plan {
         Ok(plan)
     }
 
+    /// The plan for the save `press` asked for, whose length replaces `engine`'s 30 s. The clip
+    /// must show the pattern: only its barcodes say which moment it holds.
+    pub fn with_press(mut self, press: Press) -> Result<Plan, PlanError> {
+        let length = Length::WithinGop {
+            seconds: u64::from(press.seconds),
+        };
+        if (self.gate_m3 || self.expect.is_some()) && self.length != length {
+            return Err(PlanError(
+                "--length differs from the expect file's seconds or --gate m3's 30 s".to_owned(),
+            ));
+        }
+        // The gate takes whole saves only.
+        self.length = if press.shortened && !self.gate_m3 {
+            Length::Any
+        } else {
+            length
+        };
+        self.content = Content::Required;
+        self.press = Some(press);
+        Ok(self)
+    }
+
     /// How a structure or export check counts, `--gate m3` included: under the gate only its
     /// list can fail the clip.
     pub fn mode(&self, id: &str) -> Mode {
@@ -568,6 +614,12 @@ impl Plan {
             return Mode::Required;
         }
         let mode = content_mode(self.profile, id, self.expect.as_ref());
+        // Without the press nothing says which moment to expect. The gate's harness knows it, so
+        // there a testbed log without one is an error.
+        let due = self.press.is_some() || (self.gate_m3 && self.testbed_log.is_some());
+        if id == "content.window" && mode == Mode::Required && !due {
+            return Mode::Warning;
+        }
         if self.gate_m3 && mode == Mode::Required && !GATE_M3_CHECKS.contains(&id) {
             Mode::Warning
         } else {
@@ -624,6 +676,36 @@ mod tests {
             (share.layout, share.length, share.fps),
             (Layout::OneStereo, Length::Any, None)
         );
+    }
+
+    #[test]
+    fn a_press_sets_the_length_and_requires_the_moment() {
+        let press = |seconds, shortened| Press {
+            at_hns: 1,
+            seconds,
+            shortened,
+        };
+        let within = |seconds| Length::WithinGop { seconds };
+        let engine = |gate| Plan::new(Profile::Engine, gate, None).unwrap();
+        for gate in [false, true] {
+            assert_eq!(engine(gate).content_mode("content.window"), Mode::Warning);
+        }
+        let minute = engine(false).with_press(press(60, false)).unwrap();
+        assert_eq!(minute.content_mode("content.window"), Mode::Required);
+        assert_eq!(
+            (minute.length, minute.content),
+            (within(60), Content::Required)
+        );
+        let shortened = engine(false).with_press(press(60, true)).unwrap();
+        assert_eq!(shortened.length, Length::Any);
+        // The gate takes whole 30 s saves, and an expect file has the last word on its clip.
+        let whole = engine(true).with_press(press(30, true)).unwrap();
+        assert_eq!(whole.length, within(30));
+        assert!(engine(true).with_press(press(60, false)).is_err());
+        let ten = expect(r#"{"kairo_expect":1,"fps":60,"seconds":10,"tracks":[]}"#);
+        let ten = Plan::new(Profile::Engine, false, Some(ten)).unwrap();
+        assert!(ten.clone().with_press(press(10, false)).is_ok());
+        assert!(ten.with_press(press(30, false)).is_err());
     }
 
     #[test]

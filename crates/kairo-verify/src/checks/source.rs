@@ -72,7 +72,7 @@ impl Stability {
     }
 }
 
-fn seconds(hns: i64) -> f64 {
+pub(super) fn seconds(hns: i64) -> f64 {
     hns as f64 / 10_000_000.0
 }
 

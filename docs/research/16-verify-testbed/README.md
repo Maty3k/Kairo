@@ -460,7 +460,8 @@ kairo-tone.exe beeps [--hz 2000] [--offset-ms 500] [--seconds S] [--dbfs -30] [-
 
 ```
 kairo-verify check <clip.mp4> --profile test|capture|smoke|engine|share|discord|whatsapp|reels|original [--gate m3]
-      [--expect FILE] [--testbed-log FILE [--voice-log FILE]] [--cue FILE.wav] [--av-tight] [--voice-included]
+      [--expect FILE] [--testbed-log FILE [--voice-log FILE] [--pressed-at QPC_100NS --length SECONDS [--shortened]]]
+      [--cue FILE.wav] [--av-tight] [--voice-included]
       [--decoder linked|cli|none] [--ffmpeg PATH] [--json FILE|-] [--summary FILE|-]
 kairo-verify synth --preset 1080p60|1440p60|WxH@fps [--source-hz 180] [--seconds N] [--defect D]
       [--hdr natural|match --lw NITS --sdr-white NITS] [--codec nv12|ipcm [--gop N]] [--wav-dir DIR] --expect FILE
@@ -474,6 +475,7 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
 ```
 
 - **`--testbed-log` and `--voice-log`** take the testbed's and `kairo-tone`'s logs (§4.9, §5). The rates, the run tag, the HDR levels and how the display showed frames (one every k vblanks, or, timer-paced, the newest at each vblank) then come from the log, and the steps the testbed's own misses explain count as the source's (§6.3). Where the log has display times, A/V is exact from the beeps' played times, and voice-only tracks are timed against the tone log; without them A/V falls back to the barcode line, and each track's `via` says which. The tone log is placed on the clip by the testbed's display times, so `--voice-log` needs `--testbed-log` (exit 2 without). A log that doesn't parse is a bad command line (exit 2); its file name is named, never its folder.
+- **`--pressed-at` and `--length`** say which moment a save should hold (`content.window`, §6.3): the press's QPC time in the log's unit, which the harness reads itself rather than takes from the engine's answer, and the seconds asked for, which also set `duration`. They need `--testbed-log` and go with `engine` (exit 2 otherwise). `--shortened` says the engine reported a clip that starts later for want of older footage: it may be any length up to the one asked for, except under `--gate m3`, which takes whole 30 s saves.
 - **`log`** judges one run by its log, not a clip, by §4.12's rules:
   - **Missed vblanks** ≤0.1%, judged in borderless and exclusive. At or below the refresh they are the frames with `m` lines, those never drawn, and, with vsync, a `-` just before a frame marked late, except before the first frame reported and the first after `e statistics_disjoint`, which the testbed judges on their own; any other `-` is reported as unknown. A timer-paced run above the refresh is judged both by what showed, the vblanks that brought no new frame, and by its own missed slots, those with `m` lines or never drawn, each ≤0.1%: a loop too slow for its rate still brings a new frame at every vblank.
   - **Display times** in every mode: at or below the refresh, on ≥99.9% of frames and advancing over the run at the frame period ±1% (frames that hold one or two vblanks, at a timer rate that doesn't divide the refresh, average out); above it, on at least 99% of refresh/fps of the frames (the newest at each vblank) with a median interval of one refresh period ±1%. A log with no display time at all fails here. Statistics that came only after `e no_frame_statistics` are judged like any others; the frames before them count as frames without one.
@@ -545,6 +547,7 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
 | `content.levels` | SDR patches: central-50% mean Y vs 16 + 219·code/255 | ±2 codes |
 | `hdr.curve_levels` | HDR patches vs PQ + BT.2390 (Natural), clip (Match SDR apps), or SP3's Reinhard, with L_w and W from the log or `expect.hdr` | ±2 codes; patches at 235 one-sided (PLAN:430) |
 | `source.stability` | over the testbed frames the clip shows (its first to last readable N, carried on over any misses that excused its steps, as when a stall is still under way at its end): the log's `m` lines, frames never drawn (gaps in N) and, with vsync, a frame whose display is `-` just before one marked late. Other `-` frames are unknown, not missed (a timer-paced testbed passes frames over by design). A span the log doesn't cover, or barcodes advancing (the median over the clip of the rate across a second) at a rate 0.5% off the log's, means another run's log | testbed misses ≤0.1% of frames [proposed], else "rerun" (the clip isn't blamed); another run's log fails |
+| `content.window` | with `--pressed-at`: when the pictures at the clip's two ends were on screen, by the log's display times of the frames their barcodes name. An end that doesn't read, or that the log can't time, goes by the nearest picture that does, within a second; without one, it can't be judged | the last picture was on screen at the press, since the clip ends there (post-roll 0, v1's default), and the first one length earlier or up to 1 GOP before that, since it starts on a keyframe (PLAN:179, CB:669); with `--shortened` it may start later. Both within 2 output frames (the longest hold `engine` allows, which also covers rounding the press to a frame) and 2 vblanks (from a picture's capture time to the panel [Estimate]), 44 ms at 60 fps on 180 Hz [proposed] |
 
 **Audio** (detectors from signals.md §3.3, measured [Mac]):
 - **Onset.** Demodulate with a centred 1 ms boxcar, which nulls the other tones (all multiples of 1 kHz). Take the 50% envelope crossing minus the template's own, then refine with the carrier phase over [onset + 10, onset + 90] ms. A beep counts only at ≥−60 dBFS narrowband and f₀ ± 1 Hz. Error through AAC 96–160 kbps: <1 µs.
@@ -600,13 +603,15 @@ R = required (a violation fails the clip); W = warning only; – = not run.
 | tone_snr | R ≥35 dB, ±1 Hz [proposed] | – | R on Game and Voice chat; W on Mix with a mic | R ≥35 dB |
 | routing, cue | R | – | R (Mic `any`) | R |
 | source.stability | – | R ≤0.1% [proposed] | R | – |
+| content.window | – | – | R with `--pressed-at` | – |
 | build.lgpl | R (linked code only) | R | R | R |
 | export.trim | – | – | – | R with `expect.trim` |
 
 - **`smoke`** (§8.7) is `capture` with judder and source.stability as W, and the length from `expect.seconds`. Its drops_dups warns above 0.5%, and fails when the picture never advances, goes back, or stands still in more than 10% of the frames [proposed], whoever held it, less what a testbed slower than the clip explains.
 - **`--gate m3`** (M3's timed gate, PLAN:446) lets only this list decide the verdict, each check with `engine`'s limit:
   - **The plan's:** `container.structure` (the precondition), `duration` (30 s ± 1 GOP), `video.cfr` (60), `video.idr_start`, `video.no_reorder`, `container.faststart`, `container.no_editlist`, `video.colr`, `tracks.layout` (Mix default + Game + Mic) and `av.offset` ≤40 ms on Mix and Game; `--av-tight` adds `av.offset_tight` (task 9, CB:1193).
-  - **What the plan's take for granted:** `decode.clean`, `content.barcode`, `cadence.drops_dups`, `content.bars` and `audio.routing`. Without them a save that is black, frozen, silent or undecodable passed.
+  - **What the plan's take for granted:** `decode.clean`, `content.barcode`, `cadence.drops_dups`, `content.bars`, `audio.routing` and `content.window`. Without them a save that was black, frozen, silent, undecodable or of another moment passed.
+  - With `--testbed-log`, the gate needs the press too: without `--pressed-at` it is an `error`. Without the log it can't judge the moment, and `content.window` says so in its `skip`.
   - The gate's clips are the testbed's, so one that never shows the pattern fails, and a check on the list that had nothing to judge is an `error` (exit 3), never a quiet `skip`.
   - Every other check is still reported but can't flip the verdict, so a miss on its limit goes to an ADR, not the C# question (M1:107).
 

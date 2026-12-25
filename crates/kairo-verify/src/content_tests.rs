@@ -12,7 +12,7 @@ use crate::checks::Status;
 use crate::decode::synthetic::{Damage, Sound, Synthetic, SyntheticAudio};
 use crate::decode::{DecodeError, DecodeStats, Decoder, Planes};
 use crate::expect::Expect;
-use crate::profile::{Length, Plan, Profile};
+use crate::profile::{Length, Plan, Press, Profile};
 use crate::testkit::Spec;
 use crate::{Report, Verdict, check_with};
 
@@ -1928,6 +1928,48 @@ fn testbed_log(
         }
     }
     kairo_core::testbed_log::TestbedLog::parse(&text).unwrap()
+}
+
+#[test]
+fn a_save_of_the_wrong_moment_fails() {
+    // The clip shows testbed frames 1,000 to 1,357, the last 1.98 s after the first.
+    let spec = Spec::good();
+    let judge = |mut plan: Plan, press: Option<Press>| {
+        plan.testbed_log = Some(testbed_log(1_000, 1_500, &[], 0.0, 5));
+        plan.press = press;
+        let bytes = spec.build();
+        let size = Size::new(320, 180).unwrap();
+        let mut decoder = Synthetic::new(size, options(), content(), Damage::default())
+            .with_audio(audio(&spec, true, 0.0));
+        check_with(&mut bytes.as_slice(), "clip.mp4", &plan, Some(&mut decoder))
+    };
+    let pressed = |frame: i64| {
+        let at_hns = LOG_BASE_HNS + (frame - 1_000) * 10_000_000 / 180;
+        Some(Press {
+            at_hns,
+            seconds: 2,
+            shortened: false,
+        })
+    };
+    for plan in [engine_plan, gate_plan] {
+        let right = judge(plan(), pressed(1_360));
+        assert_eq!(right.verdict, Verdict::Pass, "{}", right.to_text());
+        // Saved from a buffer that ended 90 s before the press, and one of 2 s a second early.
+        for late in [90, 1] {
+            let stale = judge(plan(), pressed(1_360 + late * 180));
+            assert_eq!(failing(&stale), ["content.window"], "{}", stale.to_text());
+            assert_eq!(stale.verdict, Verdict::Fail);
+        }
+    }
+    // Without the press the moment isn't judged, except that the gate can't pass without it.
+    for (plan, verdict, moment) in [
+        (engine_plan(), Verdict::Pass, Status::Skip),
+        (gate_plan(), Verdict::Error, Status::Error),
+    ] {
+        let report = judge(plan, None);
+        assert_eq!(report.verdict, verdict, "{}", report.to_text());
+        assert_eq!(status(&report, "content.window"), moment);
+    }
 }
 
 /// Each `av.offset` track's median, in ms, of the measured tracks.

@@ -20,6 +20,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -29,7 +30,7 @@ use kairo_core::testsig::Curve;
 use crate::corpus::Encoder;
 use crate::expect::Expect;
 use crate::mutate::{MutateError, Op};
-use crate::profile::{Plan, Profile};
+use crate::profile::{Plan, Press, Profile};
 use crate::synth::{AudioTrack, Codec, Defect, Format, HdrSource, Synth};
 use crate::{Clip, boxes};
 
@@ -37,7 +38,8 @@ use crate::{Clip, boxes};
 #[cfg(feature = "dev-tools")]
 pub const USAGE: &str =
     "usage: kairo-verify check <clip.mp4> --profile PROFILE [--gate m3] [--expect FILE]
-                    [--testbed-log FILE [--voice-log FILE]]
+                    [--testbed-log FILE [--voice-log FILE]
+                     [--pressed-at QPC_100NS --length SECONDS [--shortened]]]
                     [--cue FILE.wav] [--av-tight] [--voice-included]
                     [--decoder linked|cli|none] [--ffmpeg PATH] [--json FILE|-] [--summary FILE|-]
        kairo-verify boxes <clip.mp4>
@@ -64,7 +66,8 @@ linked LGPL FFmpeg on Windows; elsewhere, without --ffmpeg, only the structure i
 #[cfg(not(feature = "dev-tools"))]
 pub const USAGE: &str =
     "usage: kairo-verify check <clip.mp4> --profile PROFILE [--gate m3] [--expect FILE]
-                    [--testbed-log FILE [--voice-log FILE]]
+                    [--testbed-log FILE [--voice-log FILE]
+                     [--pressed-at QPC_100NS --length SECONDS [--shortened]]]
                     [--decoder linked|none] [--json FILE|-] [--summary FILE|-]
        kairo-verify boxes <clip.mp4>
        kairo-verify log <testbed.log|tone.log> [--json FILE|-]
@@ -98,6 +101,7 @@ enum Command {
         voice_included: bool,
         testbed_log: Option<PathBuf>,
         voice_log: Option<PathBuf>,
+        press: Option<Press>,
     },
     Boxes(PathBuf),
     /// `log FILE [--json FILE|-]`: a testbed or tone log's summary.
@@ -241,6 +245,7 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
     let mut voice_included = false;
     let mut testbed_log = None;
     let mut voice_log = None;
+    let (mut pressed_at, mut length, mut shortened) = (None, None, false);
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         let flag = word.to_str().unwrap_or_default();
@@ -277,6 +282,15 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
             "--summary" => summary = Some(output(value("--summary")?)),
             "--testbed-log" => testbed_log = Some(PathBuf::from(value("--testbed-log")?)),
             "--voice-log" => voice_log = Some(PathBuf::from(value("--voice-log")?)),
+            "--pressed-at" => {
+                let what = "--pressed-at takes a QPC time in 100 ns";
+                pressed_at = Some(number::<i64>(value("--pressed-at")?, what)?);
+            }
+            "--length" => {
+                let what = "--length takes whole seconds";
+                length = Some(number::<NonZeroU32>(value("--length")?, what)?);
+            }
+            "--shortened" => shortened = true,
             _ if flag.starts_with('-') && flag.len() > 1 => {
                 // Only the part before any `=`: what follows may be a path.
                 let name = OsStr::new(flag.split('=').next().unwrap_or_default());
@@ -309,6 +323,21 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
             "--voice-log needs --testbed-log: the tone log is placed on the clip by the testbed's display times\n{USAGE}"
         ));
     }
+    let press = match (pressed_at, length) {
+        (Some(at_hns), Some(seconds)) if profile == Profile::Engine && testbed_log.is_some() => {
+            Some(Press {
+                at_hns,
+                seconds: seconds.get(),
+                shortened,
+            })
+        }
+        (None, None) if !shortened => None,
+        _ => {
+            return Err(format!(
+                "--pressed-at and --length go together, with --profile engine and --testbed-log, and --shortened with them\n{USAGE}"
+            ));
+        }
+    };
     if json == Some(Output::Stdout) && summary == Some(Output::Stdout) {
         return Err("--json - and --summary - can't both use stdout".to_owned());
     }
@@ -325,6 +354,7 @@ fn parse_args(args: &[OsString]) -> Result<Command, String> {
         voice_included,
         testbed_log,
         voice_log,
+        press,
     })
 }
 
@@ -746,6 +776,7 @@ fn check(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         voice_included,
         testbed_log,
         voice_log,
+        press,
     } = command
     else {
         return 4;
@@ -770,7 +801,11 @@ fn check(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             }
         },
     };
-    let mut plan = match Plan::new(profile, gate_m3, expect) {
+    let plan = Plan::new(profile, gate_m3, expect).and_then(|plan| match press {
+        Some(press) => plan.with_press(press),
+        None => Ok(plan),
+    });
+    let mut plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
             say(err, &error.to_string());
@@ -1306,6 +1341,7 @@ mod tests {
                 voice_included: false,
                 testbed_log: None,
                 voice_log: None,
+                press: None,
             })
         );
         assert!(matches!(
@@ -1318,6 +1354,14 @@ mod tests {
                 ..
             })
         ));
+        let pressed = "check a.mp4 --profile engine --testbed-log t.log --pressed-at 5 --length 30";
+        for (line, late) in [(pressed, false), (&format!("{pressed} --shortened"), true)] {
+            let Ok(Command::Check { press, .. }) = parse_args(&args(line)) else {
+                panic!("{line}");
+            };
+            let press = press.map(|p| (p.at_hns, p.seconds, p.shortened));
+            assert_eq!(press, Some((5, 30, late)), "{line}");
+        }
         assert!(matches!(
             parse_args(&args("check a.mp4 --profile engine --cue c.wav --av-tight")),
             Ok(Command::Check {
@@ -1538,6 +1582,13 @@ mod tests {
             "check a.mp4 --profile test --av-tight",
             "check a.mp4 --profile engine --voice-included",
             "check a.mp4 --profile engine --voice-log v.log",
+            "check a.mp4 --profile engine --pressed-at 5 --length 30",
+            "check a.mp4 --profile engine --testbed-log t --pressed-at 5",
+            "check a.mp4 --profile engine --testbed-log t --length 30",
+            "check a.mp4 --profile engine --testbed-log t --shortened",
+            "check a.mp4 --profile engine --testbed-log t --pressed-at now --length 30",
+            "check a.mp4 --profile engine --testbed-log t --pressed-at 5 --length 0",
+            "check a.mp4 --profile capture --testbed-log t --pressed-at 5 --length 30",
             "boxes",
             "boxes a b",
             "mutate",

@@ -11,6 +11,7 @@ mod export;
 mod source;
 mod tracks;
 mod video;
+mod window;
 
 pub(crate) use video::level_needed;
 

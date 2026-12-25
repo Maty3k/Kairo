@@ -2,8 +2,8 @@
 //! The content checks on decoded pictures and audio (docs/research/16-verify-testbed/README.md
 //! §6.3, §6.5): `decode.clean`, `content.barcode`, `cadence.drops_dups`, `cadence.judder`,
 //! `content.flash`, `content.bars`, `content.colour_matrix`, `content.bars_lines`,
-//! `content.levels`, `hdr.curve_levels`, `source.stability`, and the audio checks of
-//! [`super::audio`]. With the testbed's log (`--testbed-log`, README §4.9) the rates, the run tag
+//! `content.levels`, `hdr.curve_levels`, `source.stability`, `content.window`
+//! ([`super::window`]), and the audio checks of [`super::audio`]. With the testbed's log (`--testbed-log`, README §4.9) the rates, the run tag
 //! and the HDR levels come from it, steps the testbed's own misses explain count as the source's
 //! and not the clip's ([`super::source::Excuses`]), `source.stability` judges the testbed, and
 //! A/V is exact where the log has display times.
@@ -15,6 +15,7 @@ use std::ops::ControlFlow;
 use serde_json::json;
 
 use super::source::{Excuses, Source};
+use super::window::window;
 use super::{Ctx, Finding, Outcome, Status, audio, skipped, weigh};
 use crate::analyze::bars::{self, BandSums, Bands, FrameBars};
 use crate::analyze::cadence::{self, Counts, Event, Shows};
@@ -68,7 +69,7 @@ pub struct DecodedAudio {
 const PENDING_MAX: usize = 120;
 
 /// The checks this build runs.
-pub(crate) const RUNS: [&str; 17] = [
+pub(crate) const RUNS: [&str; 18] = [
     "decode.clean",
     "content.barcode",
     "cadence.drops_dups",
@@ -80,6 +81,7 @@ pub(crate) const RUNS: [&str; 17] = [
     "content.levels",
     "hdr.curve_levels",
     "source.stability",
+    "content.window",
     "av.offset",
     "av.offset_tight",
     "av.inter_track",
@@ -689,6 +691,12 @@ fn video_check(
             analysis.source.as_ref().map(|s| s.run_tag),
         ),
         "source.stability" => source_stability(analysis),
+        "content.window" => window(
+            plan.press,
+            analysis.source.as_ref(),
+            &analysis.numbers,
+            analysis.fps,
+        ),
         "cadence.drops_dups" => drops_dups(plan, analysis),
         "cadence.judder" => judder(plan, analysis),
         "content.flash" => flash(analysis),
