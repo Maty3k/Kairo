@@ -245,6 +245,19 @@ fn each_content_defect_fails_its_own_check() {
             &["content.barcode"],
         ),
         (
+            "two dropped frames behind an unreadable one",
+            (0..FRAMES)
+                .map(|k| 1_000 + 3 * (k + 2 * u64::from(k > 30)))
+                .collect(),
+            Damage {
+                garble: vec![30],
+                ..Damage::default()
+            },
+            options(),
+            5,
+            &["content.barcode", "cadence.drops_dups"],
+        ),
+        (
             "a torn frame",
             content(),
             Damage {

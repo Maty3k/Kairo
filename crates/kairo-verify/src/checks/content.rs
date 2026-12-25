@@ -389,9 +389,7 @@ fn analyse(ctx: &Ctx<'_>, decoded: &Decoded) -> Analysis {
         Some(s) => {
             let screen = Some(s.screen(&numbers, &pts, timescale));
             let mut excuses = Excuses::new(s, f, screen);
-            let counts = cadence::count_excluding(&numbers, fs, f, |at, from, to| {
-                excuses.excuse(at, from, to)
-            });
+            let counts = cadence::count_excluding(&numbers, fs, f, |e| excuses.explains(e));
             excused_until = excuses.used_until();
             counts
         }
@@ -998,9 +996,19 @@ fn set_aside(counts: &Counts) -> String {
     }
 }
 
-fn describe(e: &Event, what: &str) -> String {
+fn describe(e: &Event) -> String {
+    let what = match e.over {
+        _ if e.to < e.from => "backward",
+        0 => "judder",
+        1.. => "skip",
+        _ => "repeat",
+    };
+    let hidden = match e.frame - e.before {
+        0 | 1 => String::new(),
+        n => format!(", {} unreadable before it", n - 1),
+    };
     format!(
-        "frame {}: testbed frame {} → {} ({what})",
+        "frame {}: testbed frame {} → {} ({what}{hidden})",
         e.frame, e.from, e.to
     )
 }
@@ -1047,18 +1055,7 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
             "the barcodes show a {rate:.2} fps testbed, faster than the expect file's {hz} Hz"
         ));
     }
-    let events = || {
-        counts.events.iter().map(|e| {
-            let what = if e.to == e.from {
-                "repeat"
-            } else if e.to < e.from {
-                "backward"
-            } else {
-                "skip"
-            };
-            describe(e, what)
-        })
-    };
+    let events = || counts.events.iter().map(describe);
     if test {
         // Gate 1's synthetic clips: not one event (M1:188).
         outcome.fails.extend(events());
@@ -1090,30 +1087,11 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
     outcome
 }
 
-/// `cadence.drops_dups` for a clip whose testbed frame number never advances: each step between
-/// readable frames repeats or goes back, at any rate.
+/// `cadence.drops_dups` for a clip whose testbed frame number never advances. It has no rate, but
+/// a picture shown again and a step back are what they are at any.
 fn stalled(numbers: &[Option<i64>], stall: NoLine) -> Outcome {
-    let (mut steps, mut repeats, mut backwards) = (0, 0, 0);
-    let mut events = Vec::new();
-    for (i, pair) in numbers.windows(2).enumerate() {
-        let (Some(from), Some(to)) = (pair[0], pair[1]) else {
-            continue;
-        };
-        steps += 1;
-        if to == from {
-            repeats += 1;
-        } else if to < from {
-            backwards += 1;
-            events.push(describe(
-                &Event {
-                    frame: i + 1,
-                    from,
-                    to,
-                },
-                "backward",
-            ));
-        }
-    }
+    let counts = cadence::count(numbers, 1, 1).unwrap_or_default();
+    let (steps, repeats, backwards) = (counts.steps, counts.repeats, counts.backwards);
     let mut outcome = Outcome {
         value: json!({"steps": steps, "repeats": repeats, "backwards": backwards, "skipped": 0}),
         limit: json!({"advance": "the testbed frame number advances", "source": "README §6.3"}),
@@ -1122,7 +1100,8 @@ fn stalled(numbers: &[Option<i64>], stall: NoLine) -> Outcome {
     outcome.fails.push(format!(
         "{stall}: {repeats} of {steps} steps repeat a picture and {backwards} go back"
     ));
-    outcome.fails.extend(events);
+    let back = counts.events.iter().filter(|e| e.to < e.from);
+    outcome.fails.extend(back.map(describe));
     outcome
 }
 
@@ -1176,7 +1155,7 @@ fn judder(plan: &Plan, a: &Analysis) -> Outcome {
     if !outcome.fails.is_empty() {
         outcome
             .fails
-            .extend(counts.judder_events.iter().map(|e| describe(e, "judder")));
+            .extend(counts.judder_events.iter().map(describe));
     }
     outcome
 }
