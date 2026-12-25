@@ -1124,7 +1124,10 @@ harness_capture() {
     say "job $id ($profile, $seconds s, monitor $alias, $capture, $output, max_seconds $((seconds + 210)))"
     # The check is pending before the job can start, so a pc stopped during the wait still leaves
     # it: from the Mac's clock less a minute for the two clocks' difference, until the PC's start.
-    date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || die "cannot write $dir/tdr-pending"
+    date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || {
+        rm -f "$dir/tdr-pending" # left empty, it would refuse every later run
+        die "cannot write $dir/tdr-pending"
+    }
     run_ps run
     run_rc=$?
     started=$(kv_get started)
