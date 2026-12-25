@@ -56,6 +56,8 @@ pub struct Decoded {
 pub struct DecodedAudio {
     /// Its (L+R)/2 at 48 kHz, at most [`profile::AUDIO_MAX_SECONDS`].
     pub samples: Vec<f32>,
+    /// Its (L−R)/2, as long; empty unless it is stereo.
+    pub side: Vec<f32>,
     /// How its decode went, in sample frames.
     pub stats: Result<DecodeStats, DecodeError>,
     /// Whether it was cut at [`profile::AUDIO_MAX_SECONDS`].
@@ -270,14 +272,18 @@ fn decode_capped(
     });
     decoded.stats = stats;
     for (track, &(channels, packets)) in audio.iter().enumerate() {
-        // AAC gives 1,024 sample frames a packet: room for exactly those, so a 10-minute track
-        // holds 115 MB, not the 134 MB a doubling vector would reach.
-        let mut samples = Vec::with_capacity(cap.min(packets.saturating_mul(1_024)));
+        // AAC gives 1,024 sample frames a packet: room for exactly those, so 10 minutes of a
+        // track's (L+R)/2 hold 115 MB, not the 134 MB a doubling vector would reach.
+        let room = cap.min(packets.saturating_mul(1_024));
+        let mut samples = Vec::with_capacity(room);
+        let mut side = Vec::with_capacity(if channels == 2 { room } else { 0 });
         let mut truncated = false;
         let stats = decoder.audio(track, channels, &mut |chunk| {
             analyze::audio::downmix(chunk, channels, &mut samples);
+            analyze::audio::side(chunk, channels, &mut side);
             if samples.len() >= cap {
                 samples.truncate(cap);
+                side.truncate(cap);
                 truncated = true;
                 return ControlFlow::Break(());
             }
@@ -285,6 +291,7 @@ fn decode_capped(
         });
         decoded.audio.push(DecodedAudio {
             samples,
+            side,
             stats,
             truncated,
         });
@@ -712,6 +719,7 @@ fn audio_analysis<'d>(
                 .audio
                 .get(i)
                 .map_or(&[][..], |a| a.samples.as_slice()),
+            side: decoded.audio.get(i).map_or(&[][..], |a| a.side.as_slice()),
             truncated: decoded.audio.get(i).is_some_and(|a| a.truncated),
         })
         .collect();
@@ -755,11 +763,17 @@ fn audio_analysis<'d>(
         .map(|a| a.samples.len())
         .max()
         .unwrap_or(0) as f64;
-    let voice = plan
-        .voice_log
-        .as_ref()
-        .zip(clock)
-        .map(|(log, clock)| audio::voice_from_log(&super::source::voices(log), clock, longest));
+    let tone = plan.voice_log.as_ref();
+    let voice = tone.zip(clock).map(|(log, clock)| {
+        let offset = f64::from(log.header.offset_ms) / 1_000.0;
+        audio::voice_from_log(&super::source::voices(log), offset, clock, longest)
+    });
+    let played = audio::Played {
+        game,
+        voice,
+        voice_db: tone.map_or(kairo_core::testsig::BEEP_PEAK_DBFS, |log| log.header.dbfs),
+        synthetic: plan.profile == Profile::Test,
+    };
     let placeholder;
     let cue = match plan.cue.as_deref() {
         Some(cue) => cue,
@@ -768,7 +782,7 @@ fn audio_analysis<'d>(
             &placeholder
         }
     };
-    Some(audio::Audio::new(tracks, game, voice, cue))
+    Some(audio::Audio::new(tracks, played, cue))
 }
 
 /// A content check this build can't run yet: an error when it is required and the clip must

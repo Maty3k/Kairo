@@ -4,6 +4,8 @@
 //! `engine`. A good clip passes every content check this build runs; each content defect
 //! (drop, duplicate, judder, unreadable, torn, wrong run tag, wrong flash) fails its own.
 
+mod senses;
+
 use kairo_core::testsig::{Curve, Load, Matrix, Options, Patches, Pattern, Range, Size};
 
 use crate::checks::Status;
@@ -540,7 +542,8 @@ fn each_audio_defect_fails_its_own_check() {
                 let at = shown_at(1_080.0) + 0.5;
                 tracks[1].sounds.push((Sound::Beep(2_000.0), at, -10.0));
             },
-            &["audio.routing"],
+            // No track has a voice beep, so it is also sound between the game's.
+            &["audio.tone_snr", "audio.routing"],
         ),
         (
             "noise at −55 dBFS RMS in Game",
@@ -705,7 +708,8 @@ fn tracks_off_the_mix_by_more_than_five_ms_fail() {
 #[test]
 fn audio_far_from_its_pictures_fails_av_offset() {
     // Review F3: a beep more than 250 ms off is found up to half the flash period away, and a
-    // flash without its beep on a track that carries the game beep fails too.
+    // flash without its beep on a track that carries the game beep fails too. Each also loses a
+    // beep, the late ones the last marker past the clip's end, which is routing's.
     let (spec, plan) = four_tracks();
     let flash7 = shown_at(1_260.0);
     type Change = fn(&mut Vec<SyntheticAudio>, f64);
@@ -744,7 +748,7 @@ fn audio_far_from_its_pictures_fails_av_offset() {
         let report = run_audio(&spec, &plan, tracks);
         assert_eq!(
             failing(&report),
-            ["av.offset"],
+            ["av.offset", "audio.routing"],
             "{name}: {}",
             report.to_text()
         );
@@ -873,14 +877,13 @@ fn routes_hold_for_saves_copies_and_short_tracks() {
         "{}",
         report.to_text()
     );
-    // Review F7: a Game track that stops after 1 s of a 2 s copy: its second window is silence,
-    // so its beep is only partly there, which warns.
+    // Review F7: a Game track that stops after 1 s of a 2 s copy: its second beep is missing.
     let spec = Spec::with(|s| s.audio[1] = AudioSpec::new("Game", 2, false, 47));
     let original = Plan::new(Profile::Original, false, None).unwrap();
     let report = run_audio(&spec, &original, audio(&spec, true, 0.0));
     assert_eq!(
         status(&report, "audio.routing"),
-        Status::Warn,
+        Status::Fail,
         "{}",
         report.to_text()
     );
@@ -1771,7 +1774,7 @@ fn with_the_testbed_log_av_is_exact_and_the_source_is_judged() {
     plan.testbed_log = Some(testbed_log(1_000, 1_400, &[], aim, 5));
     let exact = check(&plan);
     let m = medians(&exact);
-    assert_eq!(m.len(), 2, "{}", exact.to_text());
+    assert_eq!(m.len(), 3, "{}", exact.to_text());
     assert!(m.iter().all(|m| m.abs() < 1.0), "{m:?}");
     assert_eq!(
         status(&exact, "source.stability"),

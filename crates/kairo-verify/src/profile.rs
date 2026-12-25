@@ -203,19 +203,18 @@ pub const AV_INTER_TRACK_MS: f64 = 0.5;
 pub const TONE_SNR_MIN_DB: f64 = 35.0;
 /// `audio.tone_snr`: a beep's frequency within this many Hz of its tone's.
 pub const TONE_HZ_TOLERANCE: f64 = 1.0;
-/// `audio.routing`: present at this level or more in this share of the windows, absent at this
-/// level or less in every one; a leak between, all proposed (README §2 item 16).
-pub const ROUTING_PRESENT_DB: f64 = -60.0;
-pub const ROUTING_PRESENT_SHARE: f64 = 0.9;
+/// `audio.routing`: a beep a track should carry within this many dB of the level it was played
+/// at, and one it shouldn't at this level or less, both proposed (README §2 item 16).
+pub const ROUTING_LEVEL_TOLERANCE_DB: f64 = 3.0;
 pub const ROUTING_ABSENT_DB: f64 = -70.0;
 /// `audio.cue`: present at this NCC and level or more, possible from the second NCC,
 /// proposed (README §6.3).
 pub const CUE_PRESENT_NCC: f64 = 0.5;
 pub const CUE_POSSIBLE_NCC: f64 = 0.2;
 pub const CUE_MIN_DB: f64 = -70.0;
-/// How much of each audio track is decoded and judged, in seconds: 10 minutes of (L+R)/2 is
-/// 115 MB a track, about 0.6 GB for a clip with five, held while its audio is judged; longer
-/// clips are judged on their start (M13's hour-long files need streaming).
+/// How much of each audio track is decoded and judged, in seconds: 10 minutes of (L+R)/2 and
+/// (L−R)/2 is 230 MB a stereo track, about 1 GB for a clip with five tracks, held while its audio
+/// is judged; longer clips are judged on their start (M13's hour-long files need streaming).
 pub const AUDIO_MAX_SECONDS: u64 = 600;
 /// The AAC lead the cut gives a clip, in samples: one priming packet plus up to one more
 /// (PLAN:179, cookbook P8, core/cut.rs).
