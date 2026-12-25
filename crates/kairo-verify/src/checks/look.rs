@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::Outcome;
 use crate::analyze::Reading;
-use crate::analyze::audio::RATE;
+use crate::analyze::audio::{RATE, SILENCE_DB};
 use crate::analyze::bars::FrameBars;
 use crate::decode::Planes;
 use crate::profile;
@@ -119,7 +119,7 @@ impl Watch {
 
 /// The longest digital silence of a track, given as (L+R)/2 and (L−R)/2, in samples.
 fn silence(mid: &[f32], side: &[f32]) -> std::ops::Range<usize> {
-    let quiet = |v: f32| f64::from(v.abs()) < 10_f64.powf(profile::LOOK_SILENCE_DB / 20.0);
+    let quiet = |v: f32| f64::from(v.abs()) < 10_f64.powf(SILENCE_DB / 20.0);
     let mut stretch = Stretch::default();
     for (n, &m) in mid.iter().enumerate() {
         if !(quiet(m) && side.get(n).is_none_or(|&s| quiet(s))) {
@@ -170,7 +170,7 @@ pub(crate) fn look(watch: &Watch, times: &[f64], tracks: &[(&str, &[f32], &[f32]
         longest.push(json!({"what": what, "from_s": from, "seconds": seconds}));
     }
     outcome.value = json!({"longest": longest});
-    outcome.limit = json!({"black_s": black, "same_s": same, "silence_db": profile::LOOK_SILENCE_DB,
+    outcome.limit = json!({"black_s": black, "same_s": same, "silence_db": SILENCE_DB,
                            "source": "README §6.3 (proposed)"});
     outcome.detail = "no long black, still or silent stretch".to_owned();
     if !outcome.fails.is_empty() {

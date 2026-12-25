@@ -223,10 +223,10 @@ pub const AUDIO_MAX_SECONDS: u64 = 600;
 pub const PICTURE_BLACK_MAX_CODES: f64 = 24.0;
 pub const PICTURE_TEXTURE_MAX_CODES: f64 = 25.0;
 /// `content.look`: this many seconds of black pictures, or of the same picture or digital silence
-/// (every sample under [`LOOK_SILENCE_DB`]), need a person's look, both proposed (README §6.3).
+/// (every sample under [`crate::analyze::audio::SILENCE_DB`]), need a person's look, both proposed
+/// (README §6.3).
 pub const LOOK_BLACK_SECONDS: f64 = 5.0;
 pub const LOOK_SAME_SECONDS: f64 = 10.0;
-pub const LOOK_SILENCE_DB: f64 = -90.0;
 /// The AAC lead the cut gives a clip, in samples: one priming packet plus up to one more
 /// (PLAN:179, cookbook P8, core/cut.rs).
 pub const LEAD_SAMPLES: (u64, u64) = (1024, 2047);

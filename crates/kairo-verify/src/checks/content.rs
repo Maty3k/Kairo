@@ -576,6 +576,22 @@ fn step_error_p99(line: &Line, numbers: &[Option<i64>], timescale: u64, fps: u32
     Some(errors[rank - 1])
 }
 
+/// `content.look` on the clip's pictures and on its Mix and Game tracks, or an export's one track.
+fn needs_look(ctx: &Ctx<'_>, decoded: &Decoded, a: &Analysis) -> Outcome {
+    let seconds = |ticks: i64| ticks as f64 / a.timescale.max(1) as f64;
+    let last = ctx.samples.last().map_or(0, |s| i64::from(s.duration));
+    let end = a.pts.last().map(|t| t + last);
+    let times: Vec<f64> = a.pts.iter().copied().chain(end).map(seconds).collect();
+    let tracks: Vec<(&str, &[f32], &[f32])> = ctx
+        .audio()
+        .zip(&decoded.audio)
+        .map(|((_, t), a)| (super::tracks::title(t).unwrap_or("the sound"), a))
+        .filter(|(title, _)| decoded.audio.len() == 1 || matches!(*title, "Mix" | "Game"))
+        .map(|(title, a)| (title, a.samples.as_slice(), a.side.as_slice()))
+        .collect();
+    look::look(&decoded.watch, &times, &tracks)
+}
+
 /// The content findings, in the order of [`profile::CONTENT_CHECKS`].
 pub(crate) fn findings(
     ctx: Option<&Ctx<'_>>,
@@ -680,22 +696,6 @@ pub(crate) fn findings(
         out.push(weigh(id, outcome, mode));
     }
     out
-}
-
-/// `content.look` on the clip's pictures and on its Mix and Game tracks, or an export's one track.
-fn needs_look(ctx: &Ctx<'_>, decoded: &Decoded, a: &Analysis) -> Outcome {
-    let seconds = |ticks: i64| ticks as f64 / a.timescale.max(1) as f64;
-    let last = ctx.samples.last().map_or(0, |s| i64::from(s.duration));
-    let end = a.pts.last().map(|t| t + last);
-    let times: Vec<f64> = a.pts.iter().copied().chain(end).map(seconds).collect();
-    let tracks: Vec<(&str, &[f32], &[f32])> = ctx
-        .audio()
-        .zip(&decoded.audio)
-        .map(|((_, t), a)| (super::tracks::title(t).unwrap_or("the sound"), a))
-        .filter(|(title, _)| decoded.audio.len() == 1 || matches!(*title, "Mix" | "Game"))
-        .map(|(title, a)| (title, a.samples.as_slice(), a.side.as_slice()))
-        .collect();
-    look::look(&decoded.watch, &times, &tracks)
 }
 
 /// A video content check.

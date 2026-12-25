@@ -4,8 +4,6 @@
 //! `engine`. A good clip passes every content check this build runs; each content defect
 //! (drop, duplicate, judder, unreadable, torn, wrong run tag, wrong flash) fails its own.
 
-mod senses;
-
 use kairo_core::testsig::{Curve, Load, Matrix, Options, Patches, Pattern, Range, Size};
 
 use crate::checks::Status;
@@ -14,6 +12,8 @@ use crate::expect::Expect;
 use crate::profile::{Plan, Profile};
 use crate::testkit::Spec;
 use crate::{Report, check_with};
+
+mod senses;
 
 const FRAMES: u64 = 120;
 

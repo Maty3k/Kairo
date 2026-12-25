@@ -299,6 +299,11 @@ fn every_beep_due_is_on_its_track_and_in_the_mix() {
 #[test]
 fn beeps_keep_their_level_on_both_channels() {
     let louder = |db: f64, on: &[&str]| changed(on, move |s| Some((s.0, s.1, db)));
+    let mixed = |voice: f64| {
+        changed(&["Mix"], move |s| {
+            Some((s.0, s.1, if s.0 == VOICE { voice } else { 0.0 }))
+        })
+    };
     let one_side = |gain: f32| {
         move |title: &str, channels: usize, x: &mut [f32]| {
             if title == "Mix" {
@@ -330,14 +335,20 @@ fn beeps_keep_their_level_on_both_channels() {
             r#""verdict":"pass""#,
         ),
         (
-            "Kairo's own mix",
+            "Kairo's own mix, 2.9 dB down",
             Profile::Engine,
-            changed(&["Mix"], |s| {
-                Some((s.0, s.1, if s.0 == VOICE { -3.0 } else { 0.0 }))
-            }),
+            mixed(-5.9),
             AS_IS,
             &[],
             "",
+        ),
+        (
+            "Kairo's own mix, 3.1 dB down",
+            Profile::Engine,
+            mixed(-6.1),
+            AS_IS,
+            &["audio.routing"],
+            "Mix: 8 of 8 voice beeps aren't at -36 to -27 dBFS",
         ),
         (
             "a voice track 3.1 dB down",
@@ -399,7 +410,8 @@ fn beeps_keep_their_level_on_both_channels() {
     ]);
 }
 
-/// White noise from a fixed seed at `db` dBFS RMS, added to `x` wherever `here` says.
+/// White noise from a fixed seed at `db` dBFS RMS, added to the last channel wherever `here` says:
+/// 6 dB quieter in (L+R)/2.
 fn noise(x: &mut [f32], channels: usize, db: f64, here: impl Fn(f64) -> bool) {
     // Uniform noise of peak p has an RMS of p / √3.
     let peak = 10_f64.powf(db / 20.0) * 3_f64.sqrt();
@@ -408,7 +420,7 @@ fn noise(x: &mut [f32], channels: usize, db: f64, here: impl Fn(f64) -> bool) {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         if here(n as f64 / 48_000.0) {
             let v = (f64::from(state) / f64::from(u32::MAX) * 2.0 - 1.0) * peak;
-            frame.iter_mut().for_each(|s| *s += v as f32);
+            frame[channels - 1] += v as f32;
         }
     }
 }
@@ -832,6 +844,8 @@ struct Game {
     cursor: bool,
     /// The track that is silent from 2 s on, and for how many seconds.
     silent: (&'static str, usize),
+    /// Whether each right channel is its left's opposite, so that (L+R)/2 is silent.
+    wide: bool,
 }
 
 /// 30 s that move and sound throughout.
@@ -841,6 +855,7 @@ const GAME: Game = Game {
     still: 0..0,
     cursor: false,
     silent: ("", 0),
+    wide: false,
 };
 
 /// The clip's report under `profile`.
@@ -900,6 +915,9 @@ fn play(profile: Profile, game: &Game) -> Report {
     let hush = |title: &str, channels: usize, x: &mut [f32]| {
         if title == game.silent.0 {
             x[2 * 48_000 * channels..][..game.silent.1 * 48_000 * channels].fill(0.0);
+        }
+        if game.wide && channels == 2 {
+            x.iter_mut().skip(1).step_by(2).for_each(|v| *v = -*v);
         }
     };
     judge(&spec, &plan.unwrap(), tracks, &hush, &see)
@@ -971,6 +989,12 @@ fn a_real_game_black_still_or_silent_for_long_needs_a_look() {
             "Mix: digital silence for 20.9 s",
         ),
         ("nobody speaks", engine, silent("Mic", 20), ""),
+        (
+            "a sound that (L+R)/2 cancels",
+            engine,
+            Game { wide: true, ..GAME },
+            "",
+        ),
         // A clip under twice a limit is judged on half its length.
         (
             "half of a 6 s clip black",

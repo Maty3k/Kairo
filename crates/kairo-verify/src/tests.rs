@@ -943,7 +943,7 @@ fn the_report_is_versioned_json_naming_the_file_only() {
         .map(|c| c["id"].as_str().unwrap())
         .collect();
     assert_eq!(&ids[..15], STRUCTURE_CHECKS);
-    assert_eq!(ids.len(), 15 + 3 + 21);
+    assert_eq!(ids.len(), 15 + 3 + crate::profile::CONTENT_CHECKS.len());
     assert!(json.get("gate").is_none());
     assert_eq!(
         json["summary"]["video"],
