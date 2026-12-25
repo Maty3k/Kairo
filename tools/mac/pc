@@ -1445,7 +1445,10 @@ harness_corpus() {
     pre_int Tail 40
     say "job $id (corpus, presets $presets, AMF on monitor $alias's adapter, max_seconds $max)"
     # Pending from before the job can start, as for a capture (harness_capture).
-    date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || die "cannot write $dir/tdr-pending"
+    date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || {
+        rm -f "$dir/tdr-pending"
+        die "cannot write $dir/tdr-pending"
+    }
     run_ps run
     run_rc=$?
     started=$(kv_get started)
