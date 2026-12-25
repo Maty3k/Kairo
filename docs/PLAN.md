@@ -1,6 +1,6 @@
 # Kairo implementation plan
 
-*2026-10-21 · For Kairo's owner (product calls, play-testing) and Claude Code (builder). Inputs: the owner's 36 decisions (§8) and research 00–15. `docs/research/` holds 00–13, the implementation cookbook 15 and its type-checked prototypes; the name check (14) stays private in the git-ignored `.private/` folder. Research 13 (the owner's AMD rig) overrides earlier reports, except the WGC interval (SP2 decides). **[Uncertain]**/**[Estimate]** come from the research; **[proposed]** marks a default you can change. Not legal advice.*
+*2026-10-21, last changed 2026-12-25 (decisions 38–41) · For Kairo's owner (product calls, play-testing) and Claude Code (builder). Inputs: the owner's decisions (§8) and research 00–15. `docs/research/` holds 00–13, the implementation cookbook 15 and its type-checked prototypes; the name check (14) stays private in the git-ignored `.private/` folder. Research 13 (the owner's AMD rig) overrides earlier reports, except the WGC interval (SP2 decides). **[Uncertain]**/**[Estimate]** come from the research; **[proposed]** marks a default you can change. Not legal advice.*
 
 ---
 
@@ -21,9 +21,9 @@
 | M0 | Setup (S) | Nothing visible: Claude can work on your PC | A test window opens on your screen from the Mac and reads your key press |
 | M1 | Test instruments (M) | Nothing visible: a checker tests recordings | It catches every deliberately broken test video |
 | M2 | Reality check (M) | See in numbers how your PC and games behave | Speed cost, 360 Hz smoothness, HDR, sound, hotkeys measured |
-| M3 | Engine core (L) | Nothing visible. If Rust stalls ~7 working days, Claude switches the engine to C#; nothing you see changes | 20 test clips in a row are perfect; 19 of 20 saved in under 1 s |
+| M3 | Engine core (L) | Nothing visible. If Rust stalls for ~7 working days, Claude stops and asks you whether to switch the engine to C#; nothing you see would change | 20 test clips in a row are perfect; 19 of 20 saved in under 1 s |
 | M4 | Trial build "DD0" (S) | Trial sessions: Alt+F8 → beep → clip | 3 sessions: every press gives a clip that plays on Discord and your phone |
-| M5 | Switchover (L) | Turn AMD Instant Replay off; screen mode; Copy for Discord | At most 3% of your frame rate (≤1 point more than AMD's tool), then 20 h of play with no missed clip |
+| M5 | Switchover (L) | Turn AMD Instant Replay off; clips up to 5 minutes; screen mode; Copy for Discord | At most 3% of your frame rate (≤1 point more than AMD's tool), then 20 h of play with no missed clip |
 | M6 | Library app (L) | Browse, favourite, search; guided setup | Fast with 2,000 clips; 6 everyday tasks without help |
 | M7 | Edit and share (L) | Trim, go vertical, Discord / WhatsApp / TikTok copies | Every Discord copy is under 20 MB and plays in the chat |
 | M8 | Hardening (L) | Install and update like any app; Report a problem | Clean install, update, uninstall; 8-hour stress test |
@@ -31,7 +31,7 @@
 | M10 | Friends beta (L) | Friends use Kairo | Friends install alone; no unresolved missed clips |
 | M11 | Launch prep (L) | Ready for strangers | Windows 10, Store, name check, privacy policy, website |
 | M12 | Share links (XL) | Paste a link that plays in Discord | Links play in Discord; optional sign-in works |
-| M13 | v1.1 (L) | Controller button; clips over 2 min; manual recording | All pass tests in your games |
+| M13 | v1.1 (L) | Controller button; clips over 5 min; manual recording | All pass tests in your games |
 | M14 | v2 (XL) | Say "clip that"; captions, music, montages | Rare misfires; you accept the captions |
 
 Stages: M4–M9 = just you (S0); M10 = friends (S1); M11–M12 = free public launch (S2); money (S3) only if people ask for it. Sizes are relative (S < M < L < XL); no dates: a milestone ends when its test passes. AMD Instant Replay stays on as your safety net until M5.
@@ -72,15 +72,17 @@ Stages: M4–M9 = just you (S0); M10 = friends (S1); M11–M12 = free public lau
 
 | Area | S0 (M3–M9) | S1 | S2 | Later |
 |---|---|---|---|---|
-| Capture | Win11 game window, screen mode, HDR → SDR, 60 fps (120 if M2 allows), H.264 (HEVC/AV1 opt-in), replay ≤120 s, screenshots, DDA fallback | NVENC, QSV ("experimental" until validated) | Win10 22H2 via DDA | Disk buffer, manual recording (v1.1) |
+| Capture | Win11 game window, screen mode, HDR → SDR, 60 fps (120 if M2 allows), H.264 (HEVC/AV1 opt-in), replay ≤5 min, screenshots, DDA fallback | NVENC, QSV ("experimental" until validated) | Win10 22H2 via DDA | Disk buffer, manual recording (v1.1) |
 | Audio, triggers | Game, mic, voice chat (off + consent), everything else; stems + mix; keyboard, mouse; cue, pop-up | | Win10 audio "best effort" | Controller + Xbox rumble (v1.1); "clip that" (v2) |
 | Library, editor | Grid, favourites, search, filters, storage meter, file info, optional cleanup (off); trim + 9:16 | | | Captions, music, montages (v2) |
 | Sharing, shipping | Paste, drag-out, presets; installer + updater | Beta channel; Store private audience | Share links + accounts; Store; website | |
 | **Out** | Other GPUs, Win10, Store, links, accounts | Win10, public Store, links, accounts | Controller, disk buffer, recording, voice trigger, v2 editor | Future ideas |
 
-The v1 RAM buffer is capped at **120 s** (Recommended: ≈381 MB typical, ≤612 MB in heavy scenes); longer lengths are greyed out: "needs disk buffer (v1.1)". **Never:** injection or hooks in games, memory reads, synthetic input, drivers, ads, watermarks, analytics, AI training, paywalled viewing.
+The v1 RAM buffer is capped at **5 minutes** (decision 40; Recommended: ≈954 MB typical, ≤1,522 MB in heavy scenes). The app shows the memory each length needs; longer ones are greyed out: "needs disk buffer (v1.1)". **Never:** injection or hooks in games, memory reads, synthetic input, drivers, ads, watermarks, analytics, AI training, paywalled viewing.
 
-**Future ideas backlog:** smart auto-highlights (official local APIs only); console and cloud gaming (cloud-window presets, capture cards, console clip import); phone and Stream Deck triggers; YouTube upload; direct posting to TikTok, Reels and X; Discord webhook; public profiles; webcam track (then a facecam layout); HDR10 export and share copies; keyframed vertical pan; stem preview; screenshot annotation; game art; per-game profiles; more languages; macOS; CPU encoding (Q11); noise suppression.
+**Future ideas backlog:** smart auto-highlights (official local APIs only); console and cloud gaming (cloud-window presets, capture cards, console clip import); phone and Stream Deck triggers; YouTube upload; direct posting to TikTok, Reels and X; Discord webhook; public profiles; webcam track (then a facecam layout); HDR10 export and share copies; keyframed vertical pan; stem preview; screenshot annotation; game art; per-game profiles; more languages; macOS; CPU encoding (Q11); noise suppression; your own cloud storage (next paragraph).
+
+**Your own cloud storage** (decision 41, an idea and not a promise). The simple form needs no sign-in and no network code in Kairo: after play, it copies finished clips into a folder that Google Drive, OneDrive or Dropbox's own app keeps in sync. The library itself stays out of synced folders (§2.6). Signing in to a cloud account inside Kairo would come later, if at all: it needs an ADR, `PRIVACY.md`, your approval and new wording for the promise that clips leave the PC only as links you create (§1.1).
 
 ### 1.4 Key user journeys
 
@@ -88,7 +90,7 @@ The v1 RAM buffer is capped at **120 s** (Recommended: ≈381 MB typical, ≤612
 1. Welcome: the promises.
 2. Quality cards (MB per 30 s; RAM typical / up to): **Recommended** 1080p60 H.264; High 1440p60; Smooth 120 fps if M2 passed; Light 720p60; HEVC/AV1 under Advanced.
 3. Audio with live meters: Game on; Mic on (off on Bluetooth headsets, which drop game audio to call quality); **Voice chat off** (consent when turned on); Everything else off in games, on in screen mode (Win10 and plan B: off until voice consent). The screen notes that voice a game plays itself (e.g. CS2) is part of Game sound.
-4. Hotkeys, press to test: Alt+F8 30 s; Alt+Shift+F8 2 min (RAM shown); Alt+F6 screenshot.
+4. Hotkeys, press to test: Alt+F8 30 s; Alt+Shift+F8 2 min, or any length up to 5 min (RAM shown); Alt+F6 screenshot.
 5. Feedback: cue and pop-up on (pop-up off in games if G8 fails).
 6. Other recorders → switch-off guide (AMD: "running both roughly doubles encoder load and FPS cost"; Kairo never changes other apps); library folder `Videos\Kairo`, OneDrive warning.
 7. Start with Windows: **two equal buttons, nothing preselected** (Store 10.2.8); crash reports Never / Ask each time / Always, none preselected; update checks explained, with a switch.
@@ -138,7 +140,7 @@ kairo-cli.exe (dev, over SSH) ── same pipe ──► control
 - **UI:** the Start-menu shortcut runs `kairo-engine.exe --open`; control spawns `Kairo.exe --from-engine` (main window; frameless tray popup that closes on blur) as its child, so the exclude-Kairo audio rule covers UI sounds; it exits fully when its windows close. A `Kairo.exe` started any other way hands off with `ui.open{waitPid}` and exits (P22).
 - **Updates live in control:** `kairo-net` fetches the channel's `latest.json` from GitHub Releases (start + daily), checks its minisign signature (`tauri signer` format), downloads the full NSIS installer while idle, and runs it with `/S` outside the Job Object on "Restart to update" or when idle with no game or save. Not in the Store flavour.
 - **Version watch:** a new Windows build, GPU driver store version or AMF runtime version clears the probe cache, re-probes and self-tests (5 s) before arming and re-reads AMD's recorder and hotkey settings; `data/known-bad-drivers.json` maps versions to workarounds.
-- **Lifecycle:** lock → pause buffer; display off → pause capture; sleep → stop media.
+- **Lifecycle:** lock → pause buffer; display off → pause capture; sleep → stop media. A press after a pause saves what came after it, or what came before while nothing new has arrived; it never fails and never shows the pause itself. When a game closes, its buffer stays for 60 s [proposed], so a late press still saves it; then the memory is freed.
 
 **IPC (`kairo-rpc`).** A named pipe with DACL `D:P(A;;GA;;;SY)(A;;GA;;;<user SID>)` (the default lets Everyone read), remote clients rejected, identification-level SQOS (a Unix socket for the Mac mock); JSON-RPC 2.0 with a 4-byte big-endian length prefix (StreamJsonRpc's format, so a C# engine needs no custom handler). `engine.hello` negotiates version and features; a major mismatch → "Finish updating". Main calls: `clip.save{bindingId or lengthS, qpc}`, `library.*`, `export.*{requestId}`, `settings.patch{baseRevision}`, `diag.*`, `update.*`; reserved `share.*`, `account.*`; notifications include `clip.saved/failed`, `encoderPressure`, `update.available`. One `rpc_methods!` registry generates the dispatcher, Tauri allow-list, TypeScript (ts-rs 12.0.1), JSON Schema (schemars 1.2.3) and docs; JSON fixtures bind the mock, the Rust engine and any C# engine. Saves carry the hotkey's QPC time; the webview passes clip IDs, never paths.
 
@@ -159,21 +161,21 @@ Trade-off: window capture keeps notifications and DMs out of clips but needs a f
 | Interval | Per target monitor, a whole multiple of the output fps (research 08: 6.94 ms at 360 Hz = 120/s; 2.78 ms at 180 Hz = 180/s); research 13's cheaper 13.9/11.1 ms (72, 90/s) judder at 60 fps. SP2's cadence gate decides; recomputed on monitor change |
 | DDA (M5) | Own ≈200-line module + pointer shader; per-monitor-v2 DPI; polled per tick; re-created on access loss |
 | Device, pacer | One D3D11 device on the monitor's adapter (by LUID), shared with FFmpeg, rebuilt on loss. `SetMultithreadProtected(TRUE)` plus one `GpuLock` (a `CRITICAL_SECTION` also handed to FFmpeg through `AVD3D11VADeviceContext.lock/unlock`), never held across `avcodec_send_frame`/`receive_packet`: `windows` 0.62.2 marks `ID3D11DeviceContext` Send + Sync, so the compiler won't catch unsynchronised use (P1). QPC pacer at 60 (or 120) fps on a high-resolution waitable timer: newest frame ≤ tick, else repeat; pts = tick (CFR); a 2–4 slot channel to the encoder thread. The media process opts out of EcoQoS power throttling (P16) |
-| Epochs | Fixed output size per session; a new epoch on target change, encoder restart or device loss; saves never span epochs (the pop-up says when one was shortened) |
+| Epochs | Fixed output size per session; a new epoch on target change, encoder restart or device loss. A pause of more than 2 s starts a new segment even without one. Saves never span either (the pop-up says when a clip was shortened) |
 | Convert | Two-pass HLSL from the published BT.709, BT.2100 PQ and BT.2390 formulas (no OBS code), rendering NV12 into the encoder's frame, `colr` set. **AMF gets NV12 only** (RGB → DCC corruption on RX 7000, AMF #574): a failed self-test → `ID3D11VideoProcessor` NV12 → a last-resort R8/R8G8 render with system-memory NV12 readback (P2) → L1 `h264_mf` |
 | HDR → SDR | Curve from SP3: **Natural** (BT.2390 EETF, SDR white ≈80% linear), **Match SDR apps** (clip), **Reinhard** (SDR white ≈75% code value) |
 | Probe | Lazy and sequential in the `--probe` process: H.264 only unless HEVC/AV1 is opted in; ≥1 s between sessions, each released first; cached per driver store + AMF runtime version (Sunshine #5385: back-to-back sessions hung an RX 9070 XT). Chain: AMF/NVENC/QSV → `h264_mf` → "no encoder" (Q11) |
 | Encode | `bf=0`, 1 s closed IDR GOP with `gop_size` = fps set explicitly (AMF's own IDR default is 240, P3), VBR. **AMD** (research 13 §8; each via `av_opt_set`, rejection = error, read-back logged): `usage=transcoding quality=balanced rc=vbr_peak vbaq=1 preanalysis=0 high_motion_quality_boost_enable=0 preencode=0 bf=0 max_b_frames=0 frame_skipping=0 filler_data=0 coder=cabac profile=high header_spacing=60 async_depth=4`; AV1 adds `latency=power_saving_real_time aq_mode=caq`. H.264 peak ≤50 Mbps (AMF #614 stall) until SP7 proves more is safe. NVENC: driver ≥610 (BtbN) or ≥531.61 (own build); QSV via `av_hwframe_map`, "experimental" |
 | Governor | Every 1 s: PDH `\GPU Engine(*)\Utilization Percentage` (`VideoCodec`/`VideoEncode`, all processes) + Kairo's backlog. >85% for 5 s or backlog > `async_depth` → preset down, then fps (≥60 by default), plus `encoderPressure` naming the competitor. No packet for >2 s while frames go in → recreate the session (new epoch, IDR, ring kept). Mid-game exports wait for headroom |
-| Ring | Encoded video + all audio, keyframe-indexed; cap = longest binding + post-roll + 1 GOP, in seconds and in bytes at peak bitrate (oldest GOPs go at the byte cap; the UI shows the shorter length); pinned GOPs for saves |
+| Ring | Encoded video + all audio, keyframe-indexed; cap = longest binding (≤5 min) + post-roll + 1 GOP, in seconds and in bytes at peak bitrate (oldest GOPs go at the byte cap; the UI shows the shorter length); pinned GOPs for saves. Missing sound becomes silence in the clip and never blocks a save. On a PC short of memory Kairo keeps a shorter buffer and says so, rather than slow the game down (rule in M5 [proposed]) |
 | Screenshots, health | Latest native frame → PNG (HDR: JXR + tone-mapped PNG); freeze, access-loss and black-frame detection; Kairo's windows excluded from capture |
 
-| Preset (no knobs by default) | Video | VBR target/peak | RAM 30 s / 2 min: typical (cap), audio included |
+| Preset (no knobs by default) | Video | VBR target/peak | RAM 30 s / 2 min / 5 min: typical (cap), audio included |
 |---|---|---|---|
-| **Recommended** | ≤1080p60 H.264 | 25/40 Mbps | 95 / 381 MB (157 / 612) |
-| High | 1440p60 | 36/50 (AMF #614) | 137 / 547 MB (195 / 763) |
-| Smooth (if SP2 passes) | 1080p120 | 37.5/50 [Estimate] | 142 / 570 MB (195 / 763) |
-| Light | 720p60 | ≈12/20 [Estimate] | ≈47 / 187 MB (79 / 309) [Estimate] |
+| **Recommended** | ≤1080p60 H.264 | 25/40 Mbps | 95 / 381 / 954 MB (157 / 612 / 1,522) |
+| High | 1440p60 | 36/50 (AMF #614) | 137 / 547 / 1,367 MB (195 / 763 / 1,898) |
+| Smooth (if SP2 passes) | 1080p120 | 37.5/50 [Estimate] | 142 / 570 / 1,423 MB (195 / 763 / 1,898) |
+| Light | 720p60 | ≈12/20 [Estimate] | ≈47 / 187 / 467 MB (79 / 309 / 769) [Estimate] |
 | Custom | Up to native; HEVC 16/25 (1080p), 24/36 (1440p); AV1 12/20, 18/28: on RDNA3 only at 1440p (1080p is coded as 1082 lines), on RDNA4 after SP7's `coded_height`/`clap` check | — | Shown live |
 
 **Save flow.** Hotkey QPC time T → `SaveJob{keyframe ≤ T − length … T + post-roll}`, GOP pinned, cue → packets snapshotted → temp MP4 (`+faststart`, `use_editlist=0`, IDR first, audio from the AAC packet covering the IDR plus one earlier packet, with negative timestamps and no edit list (exact sync: FFmpeg 9.0.2's MP4 muxer then holds video frame 0 for ≤42.7 ms instead of shifting the audio; confirmed by the testbed flash/beep test in M3, P8), only the mix track flagged default and the temp file on the library volume (P9), a JSON tag of library fields without paths or names) → fsync → `<root>\<Game>\YYYY-MM-DD_HH-MM-SS_<Game>.mp4` → **verify** (duration, IDR at 0, tracks, moov first; one retry, then error cue + `clip.failed`) → poster, DB, pop-up. Saves queue; capture never stalls.
@@ -203,7 +205,7 @@ Trade-off: window capture keeps notifications and DMs out of clips but needs a f
 | When | Trigger | Rules |
 |---|---|---|
 | DD0 (M4) | Alt+F8 → 30 s | `RegisterHotKey`, `MOD_NOREPEAT`; conflicts → "key in use" + alternatives; AMD's keys read from its registry (`HKLM\SOFTWARE\AMD\DVR\*Hotkey` values [Uncertain], P18), since its in-game `amdihk64.dll` means `RegisterHotKey` success proves nothing |
-| Beta (M5) | Alt+Shift+F8 → 2 min [proposed]; ≤4 bindings of 5–120 s; Alt+F6 screenshot; mouse side buttons (opt-in) | Mouse polled every 8 ms only while bound and no Kairo window is in front; no low-level hooks; elevated games explained [Uncertain: SP5] |
+| Beta (M5) | Alt+Shift+F8 → 2 min [proposed]; ≤4 bindings of 5 s to 5 min; Alt+F6 screenshot; mouse side buttons (opt-in) | Mouse polled every 8 ms only while bound and no Kairo window is in front; no low-level hooks; elevated games explained [Uncertain: SP5] |
 | Dev/beta | **Flag key Alt+F11** [proposed]; **press detector** | `GetAsyncKeyState` polled every 8 ms for the bound chords, logging QPC time and foreground elevation. Gates need detector presses = hotkey presses = verified files; a mismatch is P0; elevated-foreground time is "unmeasured", never a pass. Not in stable builds (Q17) |
 | v1.1 | Raw Input; controller; optional elevated input helper (M13) | GameInput 4.0.302 background Share, 500–800 ms holds; Xbox rumble if background haptics work [Uncertain]; **PlayStation pads read-only** |
 | v2 | "Clip that" | sherpa-onnx (Vosk fallback); local, opt-in, games only |
@@ -240,7 +242,7 @@ shares(id, clip_id, url, expires_at) -- Stage C · clip_fts USING fts5(title, ga
 
 | Preset | Rule |
 |---|---|
-| **Copy for Discord** | Target 0.90 × 20,000,000 bytes: total kbps = 0.90 × 20,000,000 × 8 / s / 1000 (30 s → 4,800 = 4,640 video + 160 audio), minus measured mux overhead (≈0.3% [Estimate]); hard cap ≤19,000,000 bytes. Ladder 1080p60 (≥8 Mbps) → 1080p30/720p60 → 720p → 540p; overshoot → retry at 0.9×, then a rung lower [Uncertain: SP7]. Nitro sizes under "More…" |
+| **Copy for Discord** | Target 0.90 × 20,000,000 bytes: total kbps = 0.90 × 20,000,000 × 8 / s / 1000 (30 s → 4,800 = 4,640 video + 160 audio), minus measured mux overhead (≈0.3% [Estimate]); hard cap ≤19,000,000 bytes. Ladder 1080p60 (≥8 Mbps) → 1080p30/720p60 → 720p → 540p; overshoot → retry at 0.9×, then a rung lower [Uncertain: SP7]. A 5-minute clip would get only 480 kbps, so above 2 minutes Kairo offers to trim first [proposed]. Nitro sizes under "More…" |
 | WhatsApp / phone | H.264 ≤1080p30 [proposed], AAC 128 kbps; limits from SP8 |
 | TikTok / Shorts / Reels | 1080×1920, ≤60 fps, ≤25 Mbps, closed GOP; Reels ≤15 min, ≤300 MB |
 | Share copy (S2) | H.264 ≤1080p60, ~6–8 Mbps |
@@ -255,7 +257,7 @@ One schema-versioned `settings.json` owned by control (validated, migrated with 
 | Setting | Default | Asked at onboarding |
 |---|---|---|
 | Quality | Recommended | Yes |
-| Clip keys / screenshot | Alt+F8 30 s, Alt+Shift+F8 2 min [proposed] / Alt+F6 PNG | Yes |
+| Clip keys / screenshot | Alt+F8 30 s, Alt+Shift+F8 2 min [proposed], each 5 s to 5 min / Alt+F6 PNG | Yes |
 | Audio game / mic / voice / everything else | On / on (off on Bluetooth) / **off** / off in games, on in screen mode (Win10 and plan B: off until voice consent) | Yes, with voice consent |
 | Feedback | Cue 60% + pop-up 1.5 s | Yes |
 | Start with Windows | None: explicit choice | Yes |
@@ -321,11 +323,11 @@ Languages: Rust (engine, UI shell, tools), TypeScript/React (UI), HLSL (runtime-
 
 ### 3.1 Machines and toolchains, the SSH bridge, interactive launching, the mock engine
 
-| | Mac (M2, 8 GB) | Windows gaming PC |
+| | Mac (24 GB since December 2026) | Windows gaming PC |
 |---|---|---|
 | Role | Claude Code, editing, `kairo-core` tests, `cargo xwin check/clippy`, UI against the mock, docs, Stage C | Every capture, encode, audio and installer build and test; harness, soaks, bench; your play-testing |
 | Install | rustup 1.99.1, cargo-xwin 0.23.1 + `brew install llvm` (you accept Microsoft's SDK licence in M0); Node 24.22.1 for Kairo only, via fnm or nvm and a `.node-version` file (your global Node 22.18 stays); pnpm | Via the bootstrap: Git, VS Build Tools, rustup msvc, LLVM, Node 24, PowerShell 7 (runs every SSH command; the SSH shell itself is `cmd.exe /d /c`, see [M0](milestones/M0.md)), the pinned FFmpeg zip, PresentMon 2.6.0 |
-| Limits | No Windows VM. For 8 GB: `CARGO_BUILD_JOBS=4`, `debug = "line-tables-only"`, minimal `windows` features, one rust-analyzer target, browser-only UI mode (`VITE_MOCK=1`) by default. Disk: about 12 GB free on 2026-10-21, while toolchains, the Windows SDK files and build caches need roughly 15–20 GB [Estimate], so free space first (M0) and prune `target/` regularly | Signed in and unlocked for capture tests; never RDP; no self-hosted CI runner |
+| Limits | No Windows VM. `debug = "line-tables-only"`, minimal `windows` features, one rust-analyzer target, browser-only UI mode (`VITE_MOCK=1`) by default. The first Mac, an 8 GB M2, also needed `CARGO_BUILD_JOBS=4`. Toolchains, the Windows SDK files and build caches need roughly 15–20 GB of disk [Estimate] | Signed in and unlocked for capture tests; never RDP; no self-hosted CI runner |
 
 - **SSH:** key-only, Private-profile firewall rule, alias `kairo-pc`; the key in `C:\ProgramData\ssh\administrators_authorized_keys`, locked with `icacls … /inheritance:r /grant *S-1-5-32-544:F /grant *S-1-5-18:F`. Admin SSH sessions are **elevated and non-interactive**, so nothing user-facing starts from SSH. The key is a standing elevated shell, so its passphrase lives in the macOS Keychain (ssh-agent); a command allow-list is Q21.
 - **Sync** (research 11): working-tree snapshots pushed to a side ref of a non-bare clone `C:\kairo\src`, then checked out there. No scp: its server would start outside the clean administrator session.
@@ -343,10 +345,10 @@ Languages: Rust (engine, UI shell, tools), TypeScript/React (UI), HLSL (runtime-
 | IPC contract, UI | JSON fixtures vs mock and engine; generated-code drift; pipe DACL; Vitest, axe-core, pseudo-locale, WebdriverIO e2e on the mock | Every PR |
 | Capture harness | testbed + engine + `kairo-verify` | Smoke per media merge; full matrix per milestone |
 | Soak | 8 h: a verified save every 10 min; memory, handles, VRAM; tone SNR, drift; encoder stalls, event 4101; device switch, HDR toggle, sleep | M3 (1 h), M5, M8, releases |
-| Performance | `pc bench` | M2, M5, M8, releases; >1 pp regression blocks |
+| Performance | `pc bench` | M5, M8, releases (M2 has a quick look, SP1); >1 pp regression blocks |
 | Privacy | Silence test, 2 h incl. 30 min with the UI open: no connections from Kairo's processes with updates and crash reports off, only GitHub with updates on; per-process attribution via WFP auditing (events 5156/5157, on for the test with your OK) | M8, releases |
 
-**Instruments (M1).**
+**Instruments (M1; `kairo-loadgen` and `pc bench` before M5's gates, decision 38).**
 - **`testbed.exe`** (windowed, borderless or exclusive fullscreen; 60–360 fps): a block barcode that survives scaling and H.264; moving bars; a per-second flash with a 1 kHz "game" beep; a 2 kHz "voice" beep from another process; HDR patches; a QPC log as ground truth.
 - **`kairo-verify`** (ffprobe plus its own analysis): drops and duplicates (≤0.5% [proposed]), content cadence, CFR, A/V offset per track ≤40 ms, IDR at 0, closed 1 s GOP, pts = dts, moov first, no edit list, `colr`, decoded bars ≥40 dB PSNR (catches silent encoder corruption), routing (voice tone only on T4; Kairo's cue absent), tone SNR, curve levels, export profiles; nothing GPL linked.
 - **`kairo-loadgen`:** deterministic GPU load (ALU and bandwidth modes, research 13 §5.5), borderless on the OLED, scriptable.
@@ -412,21 +414,21 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 
 ### M1 · Test instruments (M)
 
-**Goal.** Machine-verified recordings before any spike or engine code. Testbed, `kairo-verify`, loadgen and bench are outside the exit-rule clock; days on `wgc-probe` and `audio-soak` count toward it.
+**Goal.** Machine-verified recordings before any spike or engine code. Testbed, `kairo-verify`, loadgen and bench are outside the exit-rule clock; days on `wgc-probe` and `audio-soak` count toward it. **The recorder comes first (decision 38):** `kairo-loadgen`, `pc bench` and `audio-soak` move from M1 to before M5's G3 and G5, because a recorder can be built and judged without them.
 **Deliverables.** `testbed.exe` + voice-tone process; `kairo-verify`; `kairo-loadgen`; `wgc-probe` (Kairo's own WGC module per research 08, later the engine's); `audio-soak` (research 10's tone-marker soak + noise detector); `hotkey-probe`; `pc bench` with `pm-stats.ps1`, `ab-stats.ps1`, `encoder-usage.ps1`; `pc harness`; the AMD settings diff script. On the Mac: `kairo-core` and mock-engine skeletons.
-**Exit.** (1) `kairo-verify` flags 100% of synthetic bad clips (dropped or duplicated frame, judder, 50 ms A/V offset, no faststart, edit list, B-frames, wrong `colr`, swapped tracks, corrupted bars) and passes good ones. (2) Unattended testbed + FFmpeg CLI capture → a verify report in <5 min. (3) `wgc-probe` traces from both monitors. (4) Bench A/A and soak dry runs produce data.
-**Claude.** Builds and validates the tools. **You do.** Nothing; keep the PC on and unlocked on agreed days. **Risks → fallbacks.** Barcode lost in compression → bigger blocks; early Rust/COM friction is reported before M3 (those days count).
+**Exit.** (1) `kairo-verify` flags 100% of synthetic bad clips (dropped or duplicated frame, judder, 50 ms A/V offset, no faststart, edit list, B-frames, wrong `colr`, swapped tracks, corrupted bars) and passes good ones. (2) Unattended testbed + FFmpeg CLI capture → a verify report in <5 min. (3) `wgc-probe` traces from both monitors. (4) Moved to M5 (decision 38): bench A/A and soak dry runs produce data.
+**Claude.** Builds and validates the tools. **You do.** One evening of about 40 minutes near the PC (M1's Your part); keep it on and unlocked on agreed days. **Risks → fallbacks.** Barcode lost in compression → bigger blocks; early Rust/COM friction is reported before M3 (those days count).
 
 ### M2 · Reality check: spikes on the PC (M)
 
-**Goal.** Measure what could stop Kairo being a daily driver here. SP1, SP2 and SP5 block M3; the rest run alongside M3–M4.
+**Goal.** Measure what could stop Kairo being a daily driver here. SP1's quick look, SP2 and SP5 block M3; the rest run alongside M3–M4.
 **Deliverables.** SP1–SP11 raw CSVs and clips in `.dogfood/`; `docs/spikes/M2-report.md`; one ADR per decided setting, incl. "AMD defaults (research 13)".
 
 | Spike | Method | Pass gate [proposed] | If it fails |
 |---|---|---|---|
-| **SP1 AMD overhead** (blocks) | `pc bench`: FFmpeg `gfxcapture` → `h264_amf` with research 13's options; Instant Replay as its own pair; 1440p, HEVC, AV1 variants (3 pairs, 6 near a threshold) | §3.2 gate | Window vs monitor, interval, DDA; then an ADR and your call |
+| **SP1 AMD overhead** (the quick look blocks) | **Quick look, before M3** (decision 38): one of your games, 3 pairs of 60 s with and without FFmpeg `gfxcapture` → `h264_amf` and research 13's options, PresentMon and the bench scripts; about 30 min. **In full, before M5's G3:** `pc bench`; Instant Replay as its own pair; 1440p, HEVC, AV1 variants (3 pairs, 6 near a threshold) | Quick look: mean loss ≤5%, too few runs for more. In full: §3.2 gate | Window vs monitor, interval, DDA; then an ADR and your call |
 | **SP2 WGC pacing** (blocks) | `wgc-probe` + testbed at 360 fps on both monitors; research 08 and 13 intervals; window vs monitor; monitor moves; border check | 60 fps: ≥99.5% fresh ticks; cadence p99 \|content Δt − 16.67 ms\| ≤ one refresh period and ≤0.5% repeated or skipped frames on both monitors; callback CPU <1%; no border; 120 fps only if it meets the same rules | Other interval; no 120 fps; DDA |
-| **SP5 Hotkeys, anti-cheat** (blocks) | `hotkey-probe`: all default keys and mouse buttons, 10 presses each in VALORANT, LoL, Fortnite, Apex, CS2 (practice first), an elevated window and a no-hotkeys app; AMD on; your layouts | 100% received in non-elevated games; 0 anti-cheat warnings; 0 language switches; no AMD clash | Other defaults; Raw Input earlier. **Any warning: stop, remove, report** |
+| **SP5 Hotkeys, anti-cheat** (blocks) | `hotkey-probe`: all default keys and mouse buttons, 10 presses each in the games you play, an elevated window and a no-hotkeys app; AMD on; your layouts. VALORANT, LoL, Fortnite, Apex and CS2 (practice first) block M3 only if you play them; otherwise they come before M9, whose gate needs 3 anti-cheat families [proposed] | 100% received in non-elevated games; 0 anti-cheat warnings; 0 language switches; no AMD clash | Other defaults; Raw Input earlier. **Any warning: stop, remove, report** |
 | **SP3 HDR** | Ghost of Tsushima + testbed patches; three curves compared on your phone with Game Bar's capture | A curve "matches what I saw" in ≥4/5 scenes; values hold ±2 codes (1,000-nit peak, 240-nit SDR white: Natural ≈Y 215 [Estimate], Match SDR apps Y 235) | White-level override; HDR "experimental" |
 | **SP4 Audio + encoder soak** | `audio-soak` 8 h with disruptions + a 3 h real session (ducking, Discord and Riot voice, Bluetooth); an 8 h 1440p AMF run alongside | 0 unrecovered failures or noise alarms; recovery <3 s; drift ±2 ms; 0 encoder stalls >2 s; 0 event 4101 | Plan B with its label; 10 min refresh |
 | **SP6 Exclusive fullscreen** | Each game: present mode, fullscreen state, capture result | Every game classified; freeze detector catches 100% | Per-game flags |
@@ -437,19 +439,19 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | **SP11 WebView2, media** | Minimal Tauri window + `kairo-media`; 600 MB seek test | WebView2 gone ≤5 s after close; seek p95 <150 ms | Virtual-host mapping |
 
 **Exit.** The report with a go/no-go per spike; ADRs (capture target, interval, 120 fps, AMF settings, AAC encoder, HDR curve, audio plan, hotkeys, thresholds); blocking spikes green or covered by an ADR you approved; you say "go". **Claude.** Runs and analyses everything remotely.
-**You do (≈4–6 h over 3–4 sessions).** Start each built-in benchmark when the beep says so (≈30 min per game); key presses on request; 10 min of HDR Ghost of Tsushima plus a few Game Bar captures; one overnight soak (speakers down); paste test files into Discord and WhatsApp and send WhatsApp clips from your phone; open the embed page on your phone.
+**You do (≈4–6 h over 3–4 sessions).** Start a benchmark run when the beep says so (≈30 min, one game before M3, the others before M5); key presses on request; 10 min of HDR Ghost of Tsushima plus a few Game Bar captures; one overnight soak (speakers down); paste test files into Discord and WhatsApp and send WhatsApp clips from your phone; open the embed page on your phone.
 
-### M3 · Engine skeleton, with the Rust → C# exit rule (L)
+### M3 · Engine skeleton, with the Rust exit rule (L)
 
 **Goal.** Prove the hard path in Rust: capture → convert → encode → ring → save, with game and mic audio.
 **Deliverables (timed scope).** `kairo-rpc` v0.1, frozen by day 2 so UI work starts on the Mac; pipe server; `kairo-cli`; WGC; SDR shader; pacer; `h264_amf` through a ≈300-line FFmpeg FFI module on its own thread, with research 13's options and the stall watchdog; game + mic → aligner → AAC; ring; Alt+F8 → save → verify; all in-process behind a `Pipeline` trait. Untimed alongside: the CI FFmpeg build job.
 **Timed gate.** 20/20 harness saves via `kairo-cli` pass `kairo-verify` (30 s ± 1 GOP, CFR 60, IDR at 0, pts = dts, moov first, no edit list, `colr`, mix + game + mic, A/V ≤40 ms); save → file p95 <1 s; no capture stall during saves.
-**Then, untimed.** Engine ≤60 MB + ring, <3% CPU [Estimate]; 1 h run with <5 MB/h growth; an injected 20 s encoder stall recovers in <3 s with the ring intact. A miss goes to an ADR, not the C# switch, unless it is Rust-specific.
-**Exit rule (decision 26).**
+**Then, untimed.** Engine ≤60 MB + ring, <3% CPU [Estimate]; 1 h run with <5 MB/h growth; an injected 20 s encoder stall recovers in <3 s with the ring intact; a 5-minute clip passes `kairo-verify` and is saved in ≤5 s at p95 on an SSD [proposed]. A miss goes to an ADR, not the C# question, unless it is Rust-specific. **HDR → SDR** comes here too, with Natural (BT.2390) as its curve, so that M4's trials run with your games' HDR on [proposed]; SP3's comparison tunes it later.
+**Exit rule (decisions 26 and 39).**
 - Every working day on Rust capture, encode or audio code counts from the first `wgc-probe` commit (≥4 h of engine work with the PC available ≥2 h). A day is excluded only if the PC was unavailable or the blocker reproduces with the FFmpeg CLI or a C++ sample, logged that day in `docs/spikes/engine-log.md` with evidence.
 - Loop signals: the same compile, borrow or COM error class unresolved after 3 attempts, or an `unsafe` crash unresolved after 1 day.
-- From day 3, a one-line daily summary to you. Day 4 without an end-to-end hard path: Claude drafts the C# plan and installs the .NET 10 SDK on the Mac (compile checks with `EnableWindowsTargeting=true`) and the PC (NativeAOT publishes only there or in CI). Day 5: a burn-down note listing every exclusion.
-- At 7 counted days, or 14 calendar days after M3 starts, without the timed gate: Claude switches the engine to C#/.NET 10 NativeAOT unless you reply "keep Rust"; UI, contract, fixtures, mock and harness stay.
+- From day 3, a one-line daily summary to you. Day 4 without an end-to-end hard path: Claude drafts the C# plan and asks before installing the .NET 10 SDK on the Mac (compile checks with `EnableWindowsTargeting=true`) and the PC (NativeAOT publishes only there or in CI). Day 5: a burn-down note listing every exclusion.
+- At 7 counted days, or 14 calendar days after M3 starts, without the timed gate: Claude stops engine work and asks you, with the evidence and a recommendation, whether to go on in Rust or switch to C#/.NET 10 NativeAOT. Nothing switches without your answer; until it comes, Claude works on other things. UI, contract, fixtures, mock and harness stay either way.
 
 **Claude.** Compile-checks on the Mac; runs the harness when the PC is idle; keeps the day log. **You do.** 15 minutes: AMD off, Alt+F8 in one game, play the clip on your phone and in Discord, AMD back on.
 **Risks → fallbacks.** `ffmpeg-next` gaps → raw `ffmpeg-sys-next`; NV12 render broken → `ID3D11VideoProcessor`, then `h264_mf` (never BGRA into AMF); AMF quirks → `h264_mf`.
@@ -459,18 +461,19 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 **Goal.** The thinnest robust slice in real games.
 **Deliverables.** Native tray menu (open clips folder, pause, revert to previous build, quit); Alt+F8; cues; press detector; detection v0 (your list + foreground fullscreen window); window capture with a monitor fallback; game, mic and mix tracks; per-game folders; verify + retry; Flag key; deploy and rollback; `\Kairo\Ensure`; settings from Claude's chat onboarding.
 **Exit.** 3 trial sessions (≥45 min, ≥2 games, ≥10 deliberate presses each): detector presses = hotkey presses = valid files; 5 random clips per session play with sound in Discord and on your phone; no anti-cheat warning; no stutter you notice; a killed engine is back within 60 s.
-**Claude.** Deploys between sessions with "Tonight's test"; fixes any P0 before the next one. **You do.** Turn AMD Instant Replay **off only for trial sessions** (so they don't fight over the encoder and keys); play with Windows HDR off in trial sessions (HDR arrives in M5); canary clip, ≥10 presses, one-line note.
+**Claude.** Deploys between sessions with "Tonight's test"; fixes any P0 before the next one. **You do.** Turn AMD Instant Replay **off only for trial sessions** (so they don't fight over the encoder and keys); play as you normally do, HDR included; canary clip, ≥10 presses, one-line note.
 **Risks → fallbacks.** Window capture misbehaves → per-game monitor capture; game missed → "This is a game" in the tray.
 
 ### M5 · Switchover: Kairo replaces AMD Instant Replay (L)
 
 **Goal.** Good enough that you turn AMD Instant Replay off for good, proven in real play.
-**Deliverables (DD builds between sessions).** Control/media split and safe levels; the **DDA backend** (Win11 fallback, L2); autostart after your yes; detection v1; screen mode; HDR → SDR; presets; audio v1 (four sources, mix, A/B refresh, voice consent, in-game-voice notice); 2-minute key, custom lengths, screenshots, mouse buttons, pop-up; probe process, governor, version watch; the Instant Replay warning; **"Copy last clip for Discord" in the tray** (waits for encoder headroom mid-game); crash outbox.
+**First, M1's remaining instruments (decision 38):** `kairo-loadgen`, `pc bench` with its A/A noise floor, SP1 in full, and `audio-soak` with SP4's soak. G3 and G5 need them.
+**Deliverables (DD builds between sessions).** Control/media split and safe levels; the **DDA backend** (Win11 fallback, L2); autostart after your yes; detection v1; screen mode; HDR → SDR on every capture path; presets; audio v1 (four sources, mix, A/B refresh, voice consent, in-game-voice notice); a second key (2 minutes by default, 5 on your PC), custom lengths up to 5 minutes, screenshots, mouse buttons, pop-up; probe process, governor, version watch; the Instant Replay warning; **"Copy last clip for Discord" in the tray** (waits for encoder headroom mid-game); crash outbox.
 
 | Switchover gate | All must hold |
 |---|---|
 | G1 Coverage | Every game on your list records (or has a documented override) |
-| G2 Reliability | Harness 500/500, incl. overlapping, 2-minute and HDR-toggle saves; ≥100 real presses over ≥5 sessions, detector = hotkey presses = valid files |
+| G2 Reliability | Harness 500/500, incl. overlapping, 5-minute and HDR-toggle saves; ≥100 real presses over ≥5 sessions, detector = hotkey presses = valid files |
 | G3 Performance | `pc bench` with Kairo's real path meets the §3.2 gate, incl. the HDR run, video on the second screen and a Copy for Discord export during play |
 | G4 Picture | HDR and SDR clips judged "what I saw" on 5 scenes each |
 | G5 Sound | Correct game/mic/mix through a ≥4 h session with voice chat running; no noise or drift; Discord voices absent while voice chat is off |
@@ -540,8 +543,8 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 
 ### M13 · v1.1 (L)
 
-**Goal / deliverables.** Controller trigger via GameInput 4.0.302 after a background-input spike; Xbox rumble if it works; PlayStation read-only; Raw Input fallback. Optional elevated mode only if SP5 shows elevated games among yours: an ADR you approve amends the house rule; off by default; a separate elevated helper that only registers hotkeys / Raw Input and forwards presses over the pipe (no capture, no game handles), tested in the anti-cheat matrix first. Disk buffer for clips >120 s (SSD-wear notice); manual recording.
-**Exit.** 100/100 controller presses in 3 games; 0 writes to PlayStation pads in a HID trace; rumble felt on 10/10 saves with an Xbox pad (else an ADR drops it); 10 manual recordings of 5–60 min pass `kairo-verify`, stop → file <3 s; a 5-minute disk-buffer clip saves <3 s [Estimate]; clean 8 h disk-mode soak.
+**Goal / deliverables.** Controller trigger via GameInput 4.0.302 after a background-input spike; Xbox rumble if it works; PlayStation read-only; Raw Input fallback. Optional elevated mode only if SP5 shows elevated games among yours: an ADR you approve amends the house rule; off by default; a separate elevated helper that only registers hotkeys / Raw Input and forwards presses over the pipe (no capture, no game handles), tested in the anti-cheat matrix first. Disk buffer for clips over 5 minutes (SSD-wear notice); manual recording.
+**Exit.** 100/100 controller presses in 3 games; 0 writes to PlayStation pads in a HID trace; rumble felt on 10/10 saves with an Xbox pad (else an ADR drops it); 10 manual recordings of 5–60 min pass `kairo-verify`, stop → file <3 s; a 10-minute disk-buffer clip saves in <10 s [Estimate]; clean 8 h disk-mode soak.
 **Claude** spikes, builds, tests. **You** use an Xbox controller (plus a PlayStation pad for the read-only check) and make long clips. **Risks → fallbacks.** GameInput deployment [Uncertain] → bundled MSI with consent; no background haptics → no rumble.
 
 ### M14 · v2 (XL)
@@ -595,7 +598,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | R2 | Capture misbehaves in some games: Independent Flip lost, exclusive-fullscreen freezes | M/M | PresentMode in every bench; hidden pop-up; watchdog; monitor or DDA fallback (SP2, SP6, G8) |
 | R3 | Long-session audio noise or drift | M/H | Aligners, A/B refresh, soak noise detector (SP4) |
 | R4 | A missed clip breaks trust | M/H | Verified saves + retry, press detector, canary clip, rollback, AMD safety net until switchover |
-| R5 | Rust/COM friction stalls the engine | M/H | Thin modules; counted-day exit rule with a calendar backstop; C# kit on day 4 |
+| R5 | Rust/COM friction stalls the engine | M/H | Thin modules; a counted-day exit rule with a calendar backstop that stops and asks you (decision 39); a C# plan on day 4 |
 | R6 | Hotkeys fail (elevated games, clashes, layouts) or an anti-cheat flags Kairo [Uncertain] | M/H | Modifier defaults, AMD registry parse, Raw Input v1.1; house rules + CI check; practice modes; matrix every release (SP5) |
 | R7 | HDR clips look wrong | M/M | Your curve choice vs Game Bar (SP3) |
 | R8 | Trust friction: unsigned builds, Smart App Control, antivirus false positives on a tray + hotkey + capture + mic app | H/M | M0 decision; Store private audience; SignPath; Defender submission per release; detections in the capability report |
@@ -608,13 +611,13 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | R15 | No Windows 10 hardware | M/M | Dual boot on a spare SSD; field-test bundle; the launch waits (M11) |
 | R16 | AMD driver timeout or AMF stall in long sessions (research 13 §1.6: an RX 7900 GRE 1440p OLED replay buffer ended in a TDR) | M/H | Lazy probe, governor, stall watchdog, peak ≤50 Mbps, NV12 only, 8 h soaks, TDR count in reports (SP4, G6, M8) |
 | R17 | Mixed-refresh monitors: judder, HDR mismatch, a shared video engine (RX 9000) | M/M | Per-monitor interval and pool format; cadence gate; bench with video on the second screen (SP2) |
-| R18 | Upkeep depends on Claude Code; the 8 GB Mac (about 12 GB free disk) slows builds | M/H | ADRs, `docs/PLAN.md`, CLAUDE.md, tests and harness let any agent or contributor continue; 30-day links; §3.1 build settings |
+| R18 | Upkeep depends on Claude Code, and access to the PC on one Mac's key (that Mac was replaced in December 2026) | M/H | ADRs, `docs/PLAN.md`, CLAUDE.md, tests and harness let any agent or contributor continue; 30-day links; [SETUP.md](../SETUP.md) lets a new Mac in |
 
 ---
 
 ## 8. Decision log and open questions
 
-**Your decisions, all dated 2026-10-21 (binding).** The note column records where research disagreed or the plan adds a rule.
+**Your decisions, dated 2026-10-21 unless a row says otherwise (binding).** The note column records where research disagreed or the plan adds a rule.
 
 | # | Decision | Note |
 |---|---|---|
@@ -632,7 +635,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | 12 | v1 = replay + screenshots; manual recording later | |
 | 13 | Games auto-recorded (window + audio); screen mode via tray, monitor remembered | Research preferred monitor capture; window capture needs a freeze fallback |
 | 14 | All games, so never inject | |
-| 15 | 30 s default, custom lengths, several hotkeys; RAM ≤120 s | Longer clips need the v1.1 disk buffer |
+| 15 | 30 s default, custom lengths, several hotkeys; RAM ≤120 s | Raised to 5 minutes by decision 40; longer clips need the v1.1 disk buffer |
 | 16 | Onboarding asks quality; no knobs; H.264; H.264/AAC faststart exports | Plain Copy hands over an original only when it already meets this |
 | 17 | Per-source tracks + mix; voice chat off with consent | Win10 "Everything else" and plan B sit behind the same consent |
 | 18 | Keyboard + mouse → controller + Xbox rumble (v1.1) → voice (v2) | |
@@ -643,7 +646,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | 23 | Share links + optional accounts at the public launch | |
 | 24 | Library-grid window + tray popup | |
 | 25 | Dark, sleek, one accent | |
-| 26 | Tauri 2 + Rust engine over named-pipe JSON-RPC; C# after ~7 days | Proposed counting: Rust days count from M1's `wgc-probe`; PC-unavailable days and blockers reproducible outside Rust are excluded; a 14-calendar-day backstop; you can reply "keep Rust" |
+| 26 | Tauri 2 + Rust engine over named-pipe JSON-RPC; C# after ~7 days | Proposed counting: Rust days count from M1's `wgc-probe`; PC-unavailable days and blockers reproducible outside Rust are excluded; a 14-calendar-day backstop. Decision 39 replaced the switch itself: Claude stops and asks |
 | 27 | Claude builds; you play-test, no code | |
 | 28 | No deadline; quality gates | |
 | 29 | Mac for code, PC for tests; SSH first | |
@@ -655,8 +658,12 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | 35 | Licence: GPL-3.0-or-later | Answers Q18 |
 | 36 | Smart App Control off on the dev PC (route a) | Answers Q3; decided 2026-10-22, after the bootstrap found it On |
 | 37 | The exit-rule counting in [M1](milestones/M1.md#the-exit-rule-clock): the clock starts with the first `wgc-probe` commit; a counted day is at least 4 hours of engine work with the PC available for at least 2; a day is excluded only with evidence logged that day | Accepts row 26's proposed counting (M1 Your part, step 9); decided 2026-10-24, still open to veto at a gate |
+| 38 | The recorder comes before the remaining benchmark tools | `kairo-loadgen`, `pc bench` and `audio-soak` move from M1 to before M5's G3 and G5. A quick frame-rate comparison in one game (SP1) and the hotkey test (SP5) stay before M3, because either could change the design; decided 2026-12-25, [ADR-0003](adr/0003-five-minute-clips-recorder-first-exit-rule-asks.md) |
+| 39 | The C# exit rule stops and asks you; nothing switches by itself | Replaces the last step of row 26; row 37's counting stays; decided 2026-12-25, ADR-0003 |
+| 40 | Clips of at least 5 minutes | Version 1 goes up to 5 minutes, from memory: ≈1 GB at Recommended quality, up to 1.5 GB in heavy scenes. Longer needs v1.1's disk buffer; decided 2026-12-25, ADR-0003 |
+| 41 | An idea to keep: letting people connect their own cloud storage, such as Google Drive, for their clips | In the backlog (§1.3); 2026-12-25 |
 
-**Plan proposals** (veto any at a gate): instruments before spikes; switchover before the library app; control/media split; engine-owned updates; 2-minute key on by default; Alt+F11 Flag key; press detector in dev/beta; "Natural" HDR curve pending SP3; `bf=0`, no edit lists; Discord target 18,000,000 bytes; pop-up rules; permanent identifier `io.github.maty3k.kairo`; voice-free share copies; no outside code until GPL vs Store is settled.
+**Plan proposals** (veto any at a gate): instruments before spikes (except those decision 38 moved); HDR → SDR before M4's trials; the buffer kept for 60 s after a game closes; switchover before the library app; control/media split; engine-owned updates; 2-minute key on by default; Alt+F11 Flag key; press detector in dev/beta; "Natural" HDR curve pending SP3; `bf=0`, no edit lists; Discord target 18,000,000 bytes; pop-up rules; permanent identifier `io.github.maty3k.kairo`; voice-free share copies; no outside code until GPL vs Store is settled.
 
 | Q | Open question | Recommendation | Decide by |
 |---|---|---|---|
@@ -665,7 +672,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | Q3 | Smart App Control: off (maybe irreversible), or on with paid signing | Decided: off (decision 36) | Done |
 | Q4 | Voice apps; push-to-talk; headset or Bluetooth | — | M5 |
 | Q5 | Default quality; 120 fps | From M2 numbers | M2 |
-| Q6 | 2-minute key on by default | Yes | M5 |
+| Q6 | The second key's default length | 2 minutes: 5 would keep ≈1 GB of everyone's memory in use. Yours is set to 5 | M5 |
 | Q7 | Library drive | Local SSD, not OneDrive | M5 |
 | Q8 | Accent colour | Volt | M6 |
 | Q9 | Legal residence; name and contact address in the privacy policy; company plans | — | M8 |
@@ -725,7 +732,8 @@ Any anti-cheat warning = P0: stop, remove the mechanism, report.
 ## Exit rule (M3)
 Every working day on Rust capture/encode/audio code counts from the first wgc-probe commit; exclude a day only if
 the PC was unavailable or the blocker reproduces with the FFmpeg CLI or a C++ sample, logged that day with evidence.
-7 counted days or 14 calendar days after M3 starts → switch to C# unless the owner replies "keep Rust".
+7 counted days or 14 calendar days after M3 starts → stop engine work and ask the owner, with evidence and a
+recommendation, whether to keep Rust or switch to C#. Never switch without their answer.
 
 ## Owner and git
 Plain language; questions come with a recommendation. Ask before spending, publishing, UAC prompts, logins,
