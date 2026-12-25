@@ -6,7 +6,7 @@
 
 use kairo_core::cadence::{self, Step};
 use kairo_core::timeline::{FrameRate, HNS_PER_SECOND};
-use kairo_core::trace::{self, Trace, TraceFrame};
+use kairo_core::trace::{self, Replay, Trace, TraceFrame};
 
 /// One step worth listing: the output frame it ends on and the frame numbers on each side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,11 +206,14 @@ pub fn ideal(
             }
         })
         .collect();
-    let trace = Trace::from_frames(frames).ok()?;
+    let end_hns = frames.last()?.ts_hns;
+    let trace = Trace::from_frames(frames, Some(end_hns)).ok()?;
     let mut worst = (0.0_f64, 0.0_f64);
     for j in 0..IDEAL_PHASES {
         let phase = ((2 * j + 1) as f64 * vblank / 14.0).round() as i64;
-        let replay = trace::replay(&trace, rate, phase);
+        let Replay::Whole(replay) = trace::replay(&trace, rate, phase) else {
+            return None;
+        };
         let numbers: Vec<Option<i64>> = replay
             .shown_hns
             .iter()

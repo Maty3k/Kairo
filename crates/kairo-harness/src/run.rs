@@ -31,7 +31,7 @@ use crate::report::{
     AdapterFacts, Asked, ChildFacts, DisplayFacts, PhaseOutcome, Report, VerifyFacts, WarmupFacts,
     last_line,
 };
-use crate::warmup::{self, Judgement};
+use crate::warmup::{self, Next, WarmUp};
 use crate::{prune, report};
 
 /// The least free space in the logs folder: a 30 s capture is about 100 MB, debug logs are tens
@@ -43,6 +43,9 @@ pub(crate) const LOG_MAX: u64 = 256 << 20;
 pub(crate) const REPORT_MAX: u64 = 64 << 20;
 /// How often a waiting phase looks again.
 const POLL: Duration = Duration::from_millis(50);
+/// How often a `ddagrab` capture looks for windows over the testbed's: a notification stays for
+/// seconds.
+const LOOK: Duration = Duration::from_millis(250);
 /// How long a killed child may take to go.
 const REAP: Duration = Duration::from_secs(2);
 
@@ -147,6 +150,8 @@ struct Ctx<'a> {
     luid: String,
     adapter_index: u32,
     device: String,
+    /// The testbed's window.
+    hwnd: isize,
     source: Option<Source>,
     output_index: Option<u32>,
     monitor_rect: (i32, i32, i32, i32),
@@ -202,6 +207,7 @@ pub fn run(request: &Request) -> u8 {
         luid: String::new(),
         adapter_index: 0,
         device: String::new(),
+        hwnd: 0,
         source: None,
         output_index: None,
         monitor_rect: (0, 0, 0, 0),
@@ -431,6 +437,7 @@ impl Ctx<'_> {
                 &self.request.monitor,
                 "--mode",
                 "borderless",
+                "--topmost",
                 "--fps",
                 &fps,
                 "--seconds",
@@ -511,6 +518,7 @@ impl Ctx<'_> {
                 fps: self.fps,
             })
             .map_err(|r| Outcome::new(r.code, r.reason))?;
+        self.hwnd = ready.hwnd;
         self.source = Some(match self.request.capture {
             Capture::Gfx => Source::Window { hwnd: ready.hwnd },
             Capture::Dda => {
@@ -556,9 +564,10 @@ impl Ctx<'_> {
             .and_then(|r| outcome::testbed_reason(&r))
     }
 
-    /// Phase 2: 3 s for the testbed to settle, then the judgement.
+    /// Phase 2: the testbed settles until a second of its frames is steady.
     fn warm_up(&mut self) -> Result<(), Outcome> {
-        let end = Instant::now() + Duration::from_secs(Phase::Warmup.limit_s(0).into());
+        let start = Instant::now();
+        let mut warm_up = WarmUp::default();
         loop {
             if let Some(testbed) = self.testbed.as_mut()
                 && let Some(status) = testbed.ended()
@@ -568,15 +577,12 @@ impl Ctx<'_> {
                     Outcome::new(exit::FAILED, "the testbed ended during the warm-up")
                 }));
             }
-            let now = Instant::now();
-            let log = self.testbed_log();
-            let judgement = log.as_ref().map(|l| warmup::judge(l, self.k));
-            match judgement {
-                Some(Judgement::Ended(reason)) => return Err(outcome::testbed_ended(&reason)),
-                Some(Judgement::Off(reason)) if reason == "display off: no vblank timing" => {
-                    return Err(Outcome::new(exit::REFUSED, reason));
-                }
-                Some(Judgement::Steady(s)) if now >= end => {
+            let elapsed = start.elapsed();
+            let judgement = self.testbed_log().map(|l| warmup::judge(&l, self.k));
+            match warm_up.next(elapsed, judgement) {
+                Next::Wait => std::thread::sleep(Duration::from_millis(100)),
+                Next::Stop(outcome) => return Err(outcome),
+                Next::Capture(s) => {
                     self.report.warmup = Some(WarmupFacts {
                         basis: s.basis.name(),
                         frames: s.frames,
@@ -587,15 +593,16 @@ impl Ctx<'_> {
                     });
                     return Ok(());
                 }
-                Some(Judgement::Off(reason)) if now >= end => {
-                    return Err(Outcome::new(exit::REFUSED, reason));
-                }
-                None if now >= end => {
-                    return Err(Outcome::new(exit::FAILED, "the testbed's log doesn't read"));
-                }
-                _ => std::thread::sleep(Duration::from_millis(100)),
             }
         }
+    }
+
+    /// Whether `ddagrab`, which records what is in front, would now show more than the testbed's
+    /// window: another over it, or what is behind it once it has gone.
+    fn covered(&mut self) -> bool {
+        let over = platform::windows_over(self.hwnd);
+        self.report.windows_over = self.report.windows_over.max(over);
+        over != Some(0)
     }
 
     /// Phase 3: FFmpeg records, then its log and the clip are checked.
@@ -612,6 +619,10 @@ impl Ctx<'_> {
             loglevel: self.request.loglevel,
             finishing: self.request.finishing,
         };
+        let desktop = matches!(source, Source::Desktop { .. });
+        if desktop && self.covered() {
+            return Err(outcome::covered(self.report.windows_over));
+        }
         let log_file = output_file(&self.paths.folder, "ffmpeg.log")?;
         let start = Instant::now();
         let mut ffmpeg = Command::new(&self.paths.ffmpeg)
@@ -626,16 +637,27 @@ impl Ctx<'_> {
             .map(Guarded::new)
             .map_err(|_| Outcome::new(exit::FAILED, "FFmpeg didn't start"))?;
         let limit = Duration::from_secs(Phase::Capture.limit_s(self.request.seconds).into());
-        let status = ffmpeg.wait_until(start + limit);
+        let mut covered = false;
+        let mut status = None;
+        while desktop && status.is_none() && start.elapsed() < limit {
+            covered |= self.covered();
+            status = ffmpeg.wait_until((Instant::now() + LOOK).min(start + limit));
+        }
+        let status = status.or_else(|| ffmpeg.wait_until(start + limit));
         let status = status.or_else(|| ffmpeg.kill());
         let killed = ffmpeg.killed;
         drop(ffmpeg);
+        covered |= desktop && self.covered();
+        // Before anything else can end the phase.
+        let deleted = covered && delete(&self.paths.folder.join(CLIP));
         let f = &mut self.report.ffmpeg;
         f.exit_code = code(status);
         f.killed = killed;
         f.seconds = Some((start.elapsed().as_secs_f64() * 1_000.0).round() / 1_000.0);
+        // Without a size, `pc harness capture --fetch-clip` fetches nothing.
         f.bytes = fs::metadata(self.paths.folder.join(CLIP))
             .ok()
+            .filter(|_| !covered)
             .map(|m| m.len());
         let testbed_alive = self.testbed.as_mut().is_some_and(|t| t.ended().is_none());
         self.tone_alive = self.tone.as_mut().map(|t| t.ended().is_none());
@@ -647,6 +669,12 @@ impl Ctx<'_> {
                 ..ChildFacts::default()
             });
         }
+        if covered && !deleted {
+            return Err(Outcome::new(
+                exit::FAILED,
+                "the clip shows more than the test pattern and couldn't be deleted: delete it by hand",
+            ));
+        }
         if killed {
             return Err(Outcome::new(
                 exit::FAILED,
@@ -657,6 +685,9 @@ impl Ctx<'_> {
         // then did.
         if !testbed_alive && let Some(o) = self.reason_of_end() {
             return Err(o);
+        }
+        if covered {
+            return Err(outcome::covered(self.report.windows_over));
         }
         let Some(log) = read_capped(&self.paths.folder.join("ffmpeg.log"), LOG_MAX) else {
             return Err(Outcome::new(
@@ -849,7 +880,7 @@ impl Ctx<'_> {
             self.report.readback_counts = readback::counts(&self.report.readback);
         }
         self.report.exit_code = outcome.code;
-        self.report.reason = outcome.reason.to_owned();
+        self.report.reason = outcome.text();
         self.report.ended_utc = kairo_core::time::now_utc();
         self.report.files = files(&self.paths.folder);
         if !self.report.files.iter().any(|f| f == report::REPORT) {
@@ -880,6 +911,18 @@ fn end_reason(log: &TestbedLog) -> Option<String> {
             .map(|(_, v)| v.clone()),
         _ => None,
     })
+}
+
+/// Deletes a file; false if it is still there after [`REAP`], held by another program.
+fn delete(path: &Path) -> bool {
+    let deadline = Instant::now() + REAP;
+    while fs::remove_file(path).is_err() && path.exists() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+    true
 }
 
 /// A run tag, 0 to 127, that differs from run to run.
@@ -988,6 +1031,8 @@ mod tests {
         assert_eq!(read_capped(&path, 1), None);
         assert_eq!(read_capped(&dir, 10), None);
         assert_eq!(files(&dir), ["a.json"]);
+        assert!(delete(&path) && !path.exists());
+        assert!(delete(&path), "gone already");
         fs::remove_dir_all(&dir).unwrap();
         assert!(run_tag() < 128);
     }

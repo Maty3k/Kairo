@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a child's exit means for the harness (docs/research/16-verify-testbed/README.md §8.3,
 //! §8.9): each component's exit code becomes the harness's exit code and a fixed reason, which
-//! names no PC detail.
+//! names no PC detail; some carry the counts behind them.
 
 use serde_json::Value;
 
@@ -14,12 +14,34 @@ pub struct Outcome {
     pub code: u8,
     /// Why, in plain words.
     pub reason: &'static str,
+    /// The counts behind it, if any; like the reason, no PC detail.
+    pub figures: Option<String>,
 }
 
 impl Outcome {
     /// An outcome.
     pub const fn new(code: u8, reason: &'static str) -> Outcome {
-        Outcome { code, reason }
+        Outcome {
+            code,
+            reason,
+            figures: None,
+        }
+    }
+
+    /// The same with the counts behind it.
+    pub fn with(self, figures: String) -> Outcome {
+        Outcome {
+            figures: Some(figures),
+            ..self
+        }
+    }
+
+    /// The reason and its counts, for the report.
+    pub fn text(&self) -> String {
+        match &self.figures {
+            Some(figures) => format!("{}: {figures}", self.reason),
+            None => self.reason.to_owned(),
+        }
     }
 }
 
@@ -48,6 +70,22 @@ pub fn testbed_reason(reason: &str) -> Option<Outcome> {
 pub fn testbed_ended(reason: &str) -> Outcome {
     testbed_reason(reason)
         .unwrap_or_else(|| Outcome::new(exit::FAILED, "the testbed ended during the run"))
+}
+
+/// A `ddagrab` capture would show, or shows, more than the test pattern: at most `over` windows
+/// lay over the testbed's at a time, or its window had gone (`None` or 0).
+pub fn covered(over: Option<usize>) -> Outcome {
+    match over {
+        Some(over) if over > 0 => Outcome::new(
+            exit::REFUSED,
+            "another window lay over the test window, which ddagrab records: no clip is kept",
+        )
+        .with(format!("{over} at most at a time")),
+        _ => Outcome::new(
+            exit::FAILED,
+            "the test window had gone, and ddagrab records what is behind it: no clip is kept",
+        ),
+    }
 }
 
 /// kairo-verify exited with `code` (`None`: killed at its limit), leaving `report` if it wrote
@@ -108,6 +146,20 @@ mod tests {
             Some(exit::REFUSED)
         );
         assert_eq!(testbed_reason("seconds"), None);
+    }
+
+    #[test]
+    fn a_covered_desktop_capture_keeps_no_clip() {
+        let o = covered(Some(2));
+        assert_eq!(o.code, exit::REFUSED);
+        assert!(
+            o.text().ends_with("no clip is kept: 2 at most at a time"),
+            "{o:?}"
+        );
+        for gone in [None, Some(0)] {
+            let o = covered(gone);
+            assert_eq!((o.code, o.figures), (exit::FAILED, None));
+        }
     }
 
     #[test]

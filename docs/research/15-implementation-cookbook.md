@@ -124,7 +124,7 @@ Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 | `rtrb` / `crossbeam-channel` / `bytemuck` | 0.3.5 / 0.5.17 / 1.25.2 | — | MIT OR Apache-2.0 / same / Zlib OR Apache-2.0 OR MIT | SPSC audio, sync channels, slice casts |
 | `tokio` / `tokio-util` | 1.54.0 / 0.7.20 | `rt-multi-thread macros net io-util sync time process` / `codec` | MIT | pipes, runtime, framing |
 | `futures`, `bytes` | 0.3.34, 1.12.1 | — | MIT OR Apache-2.0, MIT | |
-| `serde` / `serde_json` | 1.0.229 / 1.0.154 | `derive` / `raw_value` | MIT OR Apache-2.0 | |
+| `serde` / `serde_json` | 1.0.230 / 1.0.157 | `derive` / `raw_value` | MIT OR Apache-2.0 | |
 | `ts-rs` / `schemars` | 12.0.1 / 1.2.3 | `serde-json-impl` / — | MIT | TS + JSON Schema from one registry |
 | `tracing` / `-subscriber` / `-appender` / `-log` | 0.1.44 / 0.3.23 / 0.2.5 / 0.2.0 | subscriber: `env-filter fmt json registry` | MIT | logs; `tracing-log` bridges wasapi's `log` |
 | `file-rotate` | 0.8.0 | — | MIT | 10 × 10 MB rotation |
@@ -614,68 +614,64 @@ LGPL checklist: no `--enable-gpl/nonfree`; dynamic DLLs with standard names; exa
 ### 5.1 Model
 
 - **One clock.** Engine epoch `E` = QPC (100 ns) at media start. Video pts = pacer tick `k` (time base 1/fps); audio pts = 48 kHz sample index (time base 1/48000); fps ∈ {30, 60, 120} so a tick is a whole number of samples (800 at 60 fps).
-- **Epochs.** A new encoder session (target change, resize policy, HDR swap if it reopens, device loss, stall recovery) starts an epoch with its own `codec::Parameters`. Ticks keep counting. A save never spans epochs.
-- **Retention.** `keep_ticks` = longest binding + post-roll + 1 GOP; byte cap = peak bitrate × keep × 1.1; always ≥2 GOPs; pinned GOPs survive.
+- **Epochs and segments.** A new encoder session (target change, resize policy, HDR swap if it reopens, device loss, stall recovery) starts an epoch with its own `codec::Parameters`. Ticks keep counting. A new epoch starts a new segment, and so does a hole of more than 2 s in the picture (PC locked, screen off, paused). A save never spans two segments. A resume may keep its encoder: packets before the next keyframe are kept, but no clip starts there.
+- **Retention.** `keep_ticks` = longest binding (≤5 min in v1) + post-roll + 1 GOP; byte cap = peak bitrate × keep × 1.1; always ≥2 GOPs; pinned GOPs survive. Only pictures push old footage out, so while none comes each track keeps just the newest 3 s of the sound after the last picture.
 
-| Preset | 30 s at target / peak | 2 min at target / peak |
-|---|---|---|
-| 1080p60 H.264 25/40 Mbps | 94 / 150 MB | 375 / 600 MB |
-| 1440p60 H.264 36/50 Mbps | 135 / 188 MB | 540 / 750 MB |
-| Audio, 4 tracks (mix 160 + game 160 + mic 128 + voice 160 kbps) | 2.3 MB | 9.1 MB |
+| Preset | 30 s at target / peak | 2 min at target / peak | 5 min at target / peak |
+|---|---|---|---|
+| 1080p60 H.264 25/40 Mbps | 94 / 150 MB | 375 / 600 MB | 938 / 1,500 MB |
+| 1440p60 H.264 36/50 Mbps | 135 / 188 MB | 540 / 750 MB | 1,350 / 1,875 MB |
+| Audio, 4 tracks (mix 160 + game 160 + mic 128 + voice 160 kbps) | 2.3 MB | 9.1 MB | 23 MB |
 
-### 5.2 Ring and cut (kairo-core) **[CK, tested]**
+### 5.2 Ring and cut (kairo-core)
+
+The code is `crates/kairo-core/src/ring.rs` and `cut.rs`. The engine stores `P = Arc<ff::Packet>`, so cloning a payload only adds a reference.
 
 ```rust
-pub struct Pkt<P> { pub pts: i64, pub dts: i64, pub dur: i64, pub key: bool, pub epoch: u32, pub bytes: usize, pub payload: P }
-pub struct CutPlan { pub epoch: u32, pub start_pts: i64, pub end_pts: i64, pub a0: i64, pub audio_first: Vec<Option<i64>>, pub truncated: bool }
+pub struct Pkt<P> { pub pts: i64, pub dts: i64, pub dur: i64, pub key: bool, pub bytes: usize, pub payload: P }
+pub struct CutPlan { pub segment: u64, pub start_pts: i64, pub end_pts: i64, pub truncated: bool }
+pub struct Snapshot<P> { pub epoch: u32, pub rate: FrameRate, pub video: Vec<Pkt<P>>, pub audio: Vec<Vec<Pkt<P>>>,
+                         pub filled: Vec<usize>, pub end_truncated: bool }
 
-impl<P: Clone> Ring<P> {
-    /// Drop whole GOPs from the front while older than keep_ticks or over the byte cap; keep ≥2 GOPs and pins.
-    fn evict(&mut self) {
-        let Some(newest) = self.video.back().map(|p| p.pts) else { return };
-        loop {
-            let keys: Vec<usize> = self.video.iter().enumerate().filter(|(_, p)| p.key).map(|(i, _)| i).take(3).collect();
-            if keys.len() < 3 { break; }
-            let next = &self.video[keys[1]];
-            if !(newest - next.pts >= self.keep_ticks || self.bytes > self.cap_bytes) { break; }
-            if self.pins.values().any(|&pin| pin < next.pts) { break; }
-            let cut_pts = next.pts;
-            for p in self.video.drain(..keys[1]) { self.bytes -= p.bytes; }
-            let a_keep = cut_pts * (48_000 / self.fps) - 2 * 1024;            // keep 2 AAC packets of pre-roll
-            for t in &mut self.audio { while t.front().is_some_and(|p| p.pts + p.dur <= a_keep) { self.bytes -= t.pop_front().unwrap().bytes; } }
-        }
-    }
-    /// `t` = hotkey tick (QPC from T0). If the newest epoch began after t − pre, start at its first IDR (truncated).
-    pub fn plan_cut(&self, t: i64, pre_ticks: i64, post_ticks: i64) -> Option<CutPlan> {
-        let epoch = self.video.back()?.epoch;
-        let in_epoch = || self.video.iter().filter(|p| p.key && p.epoch == epoch);
-        let (k, truncated) = match in_epoch().filter(|p| p.pts <= t - pre_ticks).last() {
-            Some(k) => (k, false), None => (in_epoch().next()?, true) };
-        let a0 = k.pts * (48_000 / self.fps);                                 // the IDR's exact sample time
-        Some(CutPlan { epoch, start_pts: k.pts, end_pts: t + post_ticks, a0,
-                       audio_first: self.audio.iter().map(|tr| audio_start(tr, a0)).collect(), truncated })
-    }
-}
-/// The packet covering a0 plus one pre-roll packet: the AAC warm-up frame lands before the IDR.
-pub fn audio_start<P>(track: &VecDeque<Pkt<P>>, a0: i64) -> Option<i64> {
-    let i = track.iter().rposition(|p| p.pts <= a0)?;
-    Some(track[i.saturating_sub(1)].pts)
+impl<P> Ring<P> {
+    /// `silent`: per audio track, the payload of one packet of digital silence, encoded once at the start.
+    pub fn new(rate: FrameRate, silent: Vec<P>, keep_ticks: i64, cap_bytes: usize) -> Result<Self, RingError>;
+    pub fn push_video(&mut self, epoch: u32, pkt: Pkt<P>) -> Result<(), RingError>;
+    pub fn push_audio(&mut self, track: usize, pkt: Pkt<P>) -> Result<(), RingError>;
+    pub fn pin(&mut self, save: u64, from_pts: i64);
+    pub fn unpin(&mut self, save: u64);
+    pub fn plan_cut(&self, t: i64, pre_ticks: i64, post_ticks: i64) -> Result<CutPlan, CutError>;
+    pub fn ready(&self, plan: &CutPlan, now: i64) -> bool;
+    pub fn snapshot(&self, plan: &CutPlan) -> Result<Snapshot<P>, CutError> where P: Clone;
+    pub fn retained_ticks(&self) -> i64;                   // how long a clip pressed now could be, for the UI
 }
 ```
-Tests that pass (`corecheck`): GOP-aligned eviction keeps 31–32 s for a 31 s window; the cut starts on an IDR ≤ t − 30 s; the first audio packet starts 1024–2047 samples before the IDR on every track; epochs are never spanned; pins block eviction and the byte cap leaves ≥2 GOPs.
+- **Cut.** The last keyframe at or before the hotkey's tick `t` gives the segment. If that segment's last picture is over 3 s before `t` (game closed, pause), `t` moves back to it, so the clip keeps its full length. K = the segment's last keyframe ≤ `t − pre`, or its first retained one (`truncated`). The end is `t + post`. So a press works whenever the ring holds a keyframe at or before `t`.
+- **Sound** never blocks or shortens a clip. A track may skip packets, but stays on its first packet's 1,024-sample grid: an AAC encoder that restarts must go on with the same grid. In a clip every track runs without a gap from the packet before the one covering K (the AAC warm-up frame) to the end of the last picture; the silent packet takes every empty place, and `filled` counts them.
+- **Waiting.** Nothing is waited for once it has been silent for 3 s, which is longer than the encoder watchdog's 2 s.
+- **Eviction** drops whole GOPs from the front while the second one alone covers `keep_ticks` or the ring is over its byte cap; it keeps ≥2 GOPs, every pinned one, and 2 AAC packets before the first keyframe.
+
+Tests: each rule, what a player runs into (PC locked, game closed, lost sound, encoder restart), and random recordings against a brute-force model.
 
 ### 5.3 Save sequence
 
 1. T0 stamps QPC on `WM_HOTKEY` → `clip.save {qpc, lengthS, origin}` → media converts to a tick (`round((qpc − E) × fps / 10⁷)`). IPC latency never moves the clip.
-2. `plan_cut`, `pin(save, start_pts)`, play the cue.
-3. Wait until video has passed `end_pts` and the audio mixer has passed `end_pts × (48000/fps) + 1024` samples (≤ ~250 ms; the mixer runs 200 ms behind).
-4. Snapshot under the ring lock: `av_packet_ref` of video `[K, end]` and each audio track `[audio_first, end]`; copy the epoch's `Parameters`. Unpin.
-5. Rebase: video `pts' = pts − K.pts` (duration 1 tick); audio `pts' = pts − a0` (first packet negative, second ≤ 0; duration 1024).
+2. In one ring lock: `plan_cut`, then `pin(save, start_pts)`. Play the cue. An error means there is no footage at or before the key press.
+3. Wait until `ready(plan, now)`. Ask after each packet and on a timer, since a pause brings no packets; `now` is the clock's tick (`nearest_tick`), not the pacer's count, which stands still in a pause. This takes ~250 ms (the mixer runs 200 ms behind, the AAC encoder 43 to 64 ms more), and at most 3 s and a tick after `end_pts` if a stream has stopped.
+4. Under the ring lock: `snapshot(plan)`, which only adds references (~2 ms for 5 minutes at 120 fps, on the Mac); copy the epoch's `Parameters`. `unpin` on every way out, errors included. Each `filled` packet is 21 ms of missing sound: tell the player if it adds up. `StartGone` means the save forgot its pin.
+5. Rebase (`snapshot` does it): video `pts' = pts − K.pts` (duration 1 tick); audio `pts' = pts − a0` (first packet negative, second ≤ 0; duration 1024).
 6. Save thread (below normal): `write_clip` to `<library>\<Game>\.kairo-<ulid>.mp4.tmp` → `File::sync_all` → `std::fs::rename` to `YYYY-MM-DD_HH-MM-SS_<Game>.mp4`.
 7. Verify in-process (`avformat_open_input` + `find_stream_info`): duration, IDR at 0, track count, moov before mdat. On failure retry once from the snapshot; then error cue + `clip.failed`.
 8. Poster from the first IDR → DB row → `clip.saved`.
 
 What step 5 does in the file (`use_editlist=0` ⇒ `avoid_negative_ts` auto → make_zero **[RC]**): every stream shifts by the earliest dts (the audio pre-roll), movenc moves the video track's first sample to 0 and lengthens it (movenc.c:7282-7290), so video frame 0 shows for ≤42.7 ms longer and every later frame is exactly in sync with audio. No `elst` is written. Audio from the IDR on decodes bit-exactly (research 10's experiment). **[U]** confirm with testbed flash/beep: |offset| < 10 ms.
+
+**What the engine must add,** since the ring can't:
+
+- **Keyframes.** Replace an encoder that hasn't sent a keyframe for 3 s, as you replace one that sends nothing. The ring frees memory only at keyframes: in a simulation without them, a 30 s ring held 1.9 GB after 10 minutes, and a 30 s press gave all 10 minutes.
+- **Lengths.** The settings refuse a clip longer than `MAX_CLIP_SECONDS` and a long post-roll. `plan_cut` itself takes any length the ring holds.
+- **A press just after an encoder restart** gives only what came after it. If the plan is `truncated` and the same game's older footage ended less than 10 s before `start_pts`, save that too, as a second file: `plan_cut(start_pts - 1, the rest of the length, 0)`. [proposed]
+- **A closed game.** Free the ring 60 s later (PLAN §2.1).
 
 ### 5.4 Checks (kairo-verify / ffprobe)
 
@@ -771,7 +767,7 @@ Device notifications **[CK]**: `DeviceEnumerator::register_notification_callback
 
 - Snapshot: `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)` + `Process32FirstW/NextW`. Parent PIDs can be reused: walk up only while `GetProcessTimes` creation(parent) ≤ creation(child), with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`; stop at launchers (`steam.exe`, `epicgameslauncher.exe`, `battle.net.exe`, `riotclientservices.exe`, `explorer.exe`, shells, `svchost.exe`).
 - Game `same_app`: parent image under the same install directory. Discord: same image name (`Discord.exe`, PTB, Canary).
-- Pin targets with `OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` and poll `WaitForSingleObject(h, 0)`; fall back to the 2 s snapshot if access is denied (anti-cheat **[U]**).
+- Pin targets with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, never more (house rule 3): holding the handle keeps the PID from being reused. Poll `GetExitCodeProcess` until it isn't `STILL_ACTIVE`; fall back to the 2 s snapshot if access is denied (anti-cheat **[U]**).
 
 ### 6.4 Timeline, aligner, mixer (kairo-core)
 

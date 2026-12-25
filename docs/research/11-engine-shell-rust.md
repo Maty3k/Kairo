@@ -805,7 +805,7 @@ on media exit(code, uptime):
   - Also hook `EVENT_SYSTEM_MINIMIZEEND` (23) for restored windows.
 - **Detect thread.** Resolve PID → path → elevation (§3.4), then match against the index (§7.3).
   - Add a Toolhelp snapshot every 3 s (`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)` + `Process32FirstW/NextW`). It gives exe names and parent PIDs without opening handles, which catches game exit and serves the audio report's parent walk.
-  - Optionally, `OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` + wait for an instant exit signal. [Unverified] whether anti-cheat drivers strip `SYNCHRONIZE`; keep the poll.
+  - No waiting on a process handle for an instant exit signal: it needs `SYNCHRONIZE`, which house rule 3 doesn't allow for games. Keep the poll.
 - **Cheap Steam hint.** `HKCU\Software\Valve\Steam\RunningAppID` (DWORD) is read by many open-source tools (GitHub code search: 155 hits, including NiceHashMiner, TcNo-Acc-Switcher and the "clipstems" clipper). Valve doesn't document it [V usage / Unverified semantics].
 
 ### 7.2 Installed-games index

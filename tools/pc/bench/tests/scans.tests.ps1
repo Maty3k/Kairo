@@ -6,12 +6,12 @@
 #
 #   pwsh -NoProfile -File tools/pc/bench/tests/scans.tests.ps1
 #
-# CI's house-rules scan reads only the Rust files under crates/ (M1, How M1 jobs run on the PC:
-# Privacy), so these scans keep the Never list in tools/**/*.ps1. They walk the syntax tree that
-# System.Management.Automation.Language.Parser builds, never the text: a regular expression would
-# trip on [IO.Path]:: and miss a member written in quotes. Each rule runs over the real files, and
-# over synthetic snippets, some that it must flag and some that it must pass, so a broken scan fails
-# a case. It prints one line per case and exits 0 when every case passed, 1 when one failed.
+# CI's house-rules check (tools/ci/house_rules.py) reads no PowerShell, so these scans keep the Never
+# list in tools/**/*.ps1. They walk the syntax tree that System.Management.Automation.Language.Parser
+# builds, never the text: a regular expression would trip on [IO.Path]:: and miss a member written in
+# quotes. Each rule runs over the real files, and over synthetic snippets, some that it must flag and
+# some that it must pass, so a broken scan fails a case. It prints one line per case and exits 0 when
+# every case passed, 1 when one failed.
 #
 # The scripts each rule covers:
 # - the bench scripts: tools/pc/bench/*.ps1, the libraries the elevated session dot-sources;

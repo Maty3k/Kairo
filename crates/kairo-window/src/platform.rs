@@ -35,14 +35,15 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, HTCLIENT, MA_NOACTIVATE, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    RegisterClassExW, SPI_GETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_ERASEBKGND,
-    WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, HTCLIENT, HWND_TOPMOST,
+    MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    QS_ALLINPUT, RegisterClassExW, SPI_GETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSEXW, WNDPROC, WS_CAPTION,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
+    WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -276,6 +277,14 @@ impl Window {
         let how = if activate { SW_SHOW } else { SW_SHOWNOACTIVATE };
         // SAFETY: our own window.
         let _ = unsafe { ShowWindow(self.hwnd, how) };
+    }
+
+    /// Puts the window on top, without activating it, and keeps it above every window that isn't
+    /// topmost itself. A notification can still lie over it.
+    pub fn keep_on_top(&self) -> bool {
+        let only_order = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: changes only our own window's place in the z-order.
+        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, only_order) }.is_ok()
     }
 
     /// Asks for the foreground and says whether the window has it. Windows may refuse even
@@ -761,6 +770,29 @@ mod tests {
         // SAFETY: as above.
         let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
         (style, ex_style)
+    }
+
+    #[test]
+    fn a_window_kept_on_top_is_topmost_and_not_in_front() {
+        let Some(rect) = a_display() else {
+            return skip("no usable desktop here");
+        };
+        let (class, title) = ("KairoWindowTest", "Kairo window test");
+        let window =
+            Window::create(class, title, Frame::Popup, rect.left, rect.top, 200, 200).unwrap();
+        let hwnd = HWND(window.hwnd() as *mut _);
+        // SAFETY: reads our own window's extended style.
+        let topmost = || unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0;
+        assert_eq!(topmost(), 0, "not unless asked");
+        assert!(window.keep_on_top());
+        window.show(false);
+        assert_eq!(topmost(), WS_EX_TOPMOST.0);
+        // SAFETY: reads which window is in front.
+        assert_ne!(unsafe { GetForegroundWindow() }, hwnd);
+        assert_eq!(
+            window.outer_rect(),
+            Some((rect.left, rect.top, rect.left + 200, rect.top + 200))
+        );
     }
 
     #[test]

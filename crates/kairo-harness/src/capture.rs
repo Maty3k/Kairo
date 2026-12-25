@@ -2,12 +2,15 @@
 //! FFmpeg's command line for gate 2's capture (docs/research/16-verify-testbed/README.md §8.4):
 //! the testbed's window through Windows.Graphics.Capture (`gfxcapture`, by handle, so FFmpeg
 //! lists no other window's title), or the monitor through Desktop Duplication (`ddagrab`),
-//! cropped to the testbed's client area so nothing else on the screen is recorded. One d3d11va
+//! cropped to the testbed's client area. The crop of a borderless testbed is the whole monitor,
+//! and `ddagrab` records whatever lies over it, notifications included: so the harness looks for
+//! windows over the testbed's, and keeps no clip if one was there (`crate::run`). One d3d11va
 //! device on the adapter that drives the monitor serves both the capture and AMF, which gets
 //! NV12 BT.709 limited and the options `kairo-verify corpus build` gives it. One word per
 //! argument: no shell ever reads it.
 
 use kairo_core::ffmpeg_cli::{self, H264_METADATA, HIGH_RATES, RECOMMENDED_RATES};
+use kairo_display::Rect;
 
 use crate::cli::{LogLevel, Output};
 
@@ -50,9 +53,14 @@ pub struct Settings {
     pub finishing: bool,
 }
 
+/// Whether two rectangles share a pixel.
+pub fn overlap(a: Rect, b: Rect) -> bool {
+    a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
+}
+
 /// The crop of the client area `client` (left, top, width, height in desktop pixels) on the
 /// monitor `monitor` (left, top, right, bottom): `None` unless it lies on the monitor and has a
-/// size, so `ddagrab` never records the rest of the screen.
+/// size. `ddagrab` records what is in front within it, the testbed's window or not.
 pub fn desktop_crop(
     monitor: (i32, i32, i32, i32),
     client: (i32, i32, i32, i32),
@@ -217,6 +225,33 @@ mod tests {
             (2560, 0, 1920, -1),
         ] {
             assert_eq!(desktop_crop(monitor, client), None, "{client:?}");
+        }
+    }
+
+    #[test]
+    fn windows_overlap_only_where_they_share_pixels() {
+        let rect = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let testbed = rect(2560, 0, 4480, 1080);
+        for (other, shares) in [
+            // A notification in the corner, the taskbar, and a window over everything.
+            (rect(4080, 900, 4470, 1030), true),
+            (rect(2560, 1032, 4480, 1080), true),
+            (rect(-8, -8, 4488, 1448), true),
+            // One pixel, then none: the neighbouring monitor's edge, and above.
+            (rect(0, 0, 2561, 1440), true),
+            (rect(0, 0, 2560, 1440), false),
+            (rect(2560, -40, 4480, 0), false),
+            // Windows with no size, as many hidden helpers have.
+            (rect(3000, 500, 3000, 500), false),
+            (rect(3000, 500, 3100, 500), false),
+        ] {
+            assert_eq!(overlap(testbed, other), shares, "{other:?}");
+            assert_eq!(overlap(other, testbed), shares, "{other:?}");
         }
     }
 }
