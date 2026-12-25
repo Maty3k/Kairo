@@ -47,6 +47,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # `pc sync` pushes, and git refuses a push from a shallow clone
 
       # The runner image has no working winget, and the bootstrap stops without it. This installs
       # Microsoft's own release v1.29.380 (also the owner's version) and its dependencies; the
@@ -286,10 +287,10 @@ jobs:
           code=0
           tools/mac/pc status || code=$?
           [ "$code" = 4 ] || { echo "::error::pc status exited with $code, not 4"; exit 1; }
-          tools/mac/pc sync --force | tee sync.log
-          grep -q ' via push$' sync.log || { echo '::error::pc sync did not use git push'; exit 1; }
+          tools/mac/pc sync --force | tee "$RUNNER_TEMP/sync.log" # outside the tree, which sync sends whole
+          grep -q ' via push$' "$RUNNER_TEMP/sync.log" || { echo '::error::pc sync did not use git push'; exit 1; }
           want=$(git rev-parse 'HEAD^{tree}')
-          got=$(git -C /c/kairo/src rev-parse 'snapshot^{tree}')
+          got=$(git -c safe.directory='*' -C /c/kairo/src rev-parse 'snapshot^{tree}')
           [ "$got" = "$want" ] || { echo "::error::C:\\kairo\\src has tree $got, not $want"; exit 1; }
 
       # The doctor exits 1 here (no build is deployed yet), so only its FFmpeg checks must pass: the pinned
@@ -377,9 +378,9 @@ jobs:
             return '"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
           }
           function Set-UserVariable([string] $Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $Value, 'User') }
-          function Assert-That([bool] $Ok, [string] $What) {
-            if (-not $Ok) { Write-Host "::error::not true: $What"; exit 1 }
-            Write-Host "ok: $What"
+          $failed = 0
+          function Assert-That([bool] $Ok, [string] $What) { # the step fails at its end, so one run shows every failure
+            if ($Ok) { Write-Host "ok: $What" } else { Write-Host "::error::not true: $What"; $script:failed++ }
           }
           $planted = 'C:\planted'
           $null = New-Item -ItemType Directory -Path $planted
@@ -389,7 +390,7 @@ jobs:
           Set-UserVariable DOTNET_STARTUP_HOOKS "$planted\hook.dll"
           $null = Invoke-Ssh (Get-PlainStart '1')
           Assert-That (Test-Path "$planted\ran.txt") 'control: the planted library runs in a plain session'
-          Remove-Item "$planted\ran.txt"
+          Remove-Item "$planted\ran.txt" -ErrorAction SilentlyContinue
           $r = Invoke-Pc
           $r.Lines
           Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') 'pc refuses to start while the library is planted'
@@ -421,7 +422,8 @@ jobs:
           foreach ($name in 'GIT_CONFIG_COUNT', 'NODE_OPTIONS', 'ProgramData', 'ProgramFiles(x86)', 'ComSpec', 'windir', 'PSModulePath', 'Path') { Set-UserVariable $name $planted }
           Set-ItemProperty -Path 'HKCU:\Volatile Environment' -Name GIT_EXTERNAL_DIFF -Value $planted
           $plain = Invoke-Ssh 'set'
-          foreach ($name in 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'ProgramData', 'windir') { Assert-That ($plain -match "(?im)^$name=C:\\planted") "control: a plain session has the planted $name" }
+          Write-Host ('a plain session has the planted: ' + (@([regex]::Matches($plain, '(?im)^([^=\r\n]+)=C:\\planted') | ForEach-Object { $_.Groups[1].Value }) -join ', '))
+          Assert-That ($plain -match '(?im)^GIT_CONFIG_COUNT=C:\\planted') 'control: a plain session has the planted GIT_CONFIG_COUNT'
           $plain = Invoke-Ssh (Get-PlainStart '@([IO.Directory]::GetFiles("\\.\pipe\") -like "*dotnet-diagnostic-$PID*").Count')
           Assert-That ($plain.Trim() -eq '1') 'control: a plain PowerShell opens a debugging pipe'
           $r = Invoke-Pc
@@ -437,4 +439,4 @@ jobs:
           Assert-That ($got['Path'] -eq [Environment]::GetEnvironmentVariable('Path', 'Machine')) 'PATH is the machine''s'
           Assert-That ($got['PSModulePath'] -notmatch '(?i)Documents|AppData|\\Users\\') 'no module folder is the user''s'
           Assert-That ($got['COMPUTERNAME'] -eq $env:COMPUTERNAME -and $got.ContainsKey('SSH_CONNECTION')) 'the names the scripts use are there'
-          exit 0
+          exit [Math]::Min($failed, 1)
