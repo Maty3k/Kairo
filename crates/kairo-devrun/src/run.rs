@@ -1,32 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `kairo-devrun run`: one job in the owner's session (docs/PLAN.md §3.1).
 //!
-//! The job's processes live in a kill-on-close job object. They are stopped when the time
-//! limit passes or, if the job asks, at the owner's first keyboard or mouse input; otherwise
-//! the job ends when its last process exits. The result file is written atomically, so whoever
-//! polls for `<id>.result.json` never reads half a file.
+//! The job's processes live in a kill-on-close job object. They are stopped when the time limit
+//! passes, when a game starts or another program's fullscreen window comes to the front
+//! ([`kairo_core::stops`]) or, if the job asks, at the owner's first keyboard or mouse input;
+//! otherwise the job ends when its last process exits. A job doesn't start at all while there is
+//! such a game or window. The result file is written atomically, so whoever polls for
+//! `<id>.result.json` never reads half a file.
 
-use std::fs::{self, File};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kairo_core::job::{self, ABORT_EXIT_CODE, EndReason, JobFile, JobResult, Priority, WindowMode};
+use kairo_core::job::{
+    self, ABORT_EXIT_CODE, Covers, EndReason, JobFile, JobResult, Priority, WindowMode,
+};
 use kairo_core::layout::Layout;
+use kairo_core::stops::{self, Front, Games, Look, Lookout, Verdict};
 use kairo_core::time;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS,
 };
 
 use crate::app::{EXIT_BUSY, EXIT_FAILED};
+use crate::platform::Job;
 use crate::spawn::{self, StartError, Started};
+use crate::stage::Stage;
 use crate::{devlog, platform};
 
 /// One job at a time on the PC, across sessions.
 const RUN_MUTEX: &str = r"Global\Kairo.Devrun.Run";
+/// The running job's job object, by which the watch agent, in the same session, tells the job's own
+/// fullscreen window from the owner's.
+pub const JOB_OBJECT: &str = r"Local\Kairo.Devrun.Job";
 /// How often the job is checked: well inside the 2-second budget for stopping after input.
 const POLL: Duration = Duration::from_millis(100);
+/// How often a job looks for games and fullscreen windows.
+const LOOK: Duration = Duration::from_millis(stops::LOOK_EVERY_MS);
 
 /// Runs the job in `job_file` and writes its result. Exit code 0 when a result was written.
 pub fn main(layout: &Layout, job_file: &str) -> ExitCode {
@@ -96,15 +108,16 @@ pub fn main(layout: &Layout, job_file: &str) -> ExitCode {
         }
     };
     let message = format!(
-        "job {} starts: {} with {} arguments (max {} s, abort on input: {})",
+        "job {} starts: {} with {} arguments (max {} s, abort on input: {}, on a game: {})",
         job.id,
         program_name(&job.cmd),
         job.cmd.len().saturating_sub(1),
         job.max_seconds,
-        job.abort_on_input
+        job.abort_on_input,
+        !job.game_stops_off_owner_present
     );
     devlog::event(layout, "run", &message);
-    let result = execute(layout, &job);
+    let result = execute(layout, &job, &mut look);
     let message = format!(
         "job {} ended: {:?}, exit code {:?}",
         result.id, result.reason, result.exit_code
@@ -164,9 +177,76 @@ fn prune_logs(layout: &Layout, prefix: &str, keep: usize) {
     }
 }
 
+/// One look at the PC. The job, once it runs, tells its own windows from other programs'.
+type Eyes<'a> = &'a mut dyn FnMut(Option<&Job>) -> Look;
+
+/// Looks for real. It opens no process: the programs' names come from a snapshot, and the job
+/// object lists its own processes.
+fn look(job: Option<&Job>) -> Look {
+    let before = platform::foreground_window().ok();
+    let ours = job.map_or_else(|| Ok(Vec::new()), Job::process_ids);
+    // Asked twice, because the job's own window may close, and its process end, before the list is
+    // read: off the list, it would pass for another program's. Then this look gets no answer.
+    let front = platform::foreground_window().ok();
+    let front = front.filter(|front| before.as_ref() == Some(front));
+    Look {
+        front: front.map(|window| match window {
+            None => Front::Nothing,
+            Some(window) => Front::Window {
+                pid: window.pid,
+                fullscreen: window.fullscreen,
+            },
+        }),
+        running: platform::running_programs().ok(),
+        ours: ours.ok().map(|mut ours| {
+            ours.push(std::process::id());
+            ours
+        }),
+    }
+}
+
+/// The committed list of games and the owner's own. Theirs may be missing, but not unreadable: they
+/// count on it.
+fn games(layout: &Layout) -> Result<Games, Failure> {
+    let path = layout.own_games_file();
+    let mut games = Games::known();
+    let why = match fs::read(&path) {
+        Ok(bytes) => match job::decode_text(&bytes) {
+            Some(list) => {
+                games.add_own(&list);
+                return Ok(games);
+            }
+            None => "it is not UTF-8 or UTF-16 text".to_owned(),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(games),
+        Err(error) => error.to_string(),
+    };
+    Err(Failure {
+        reason: EndReason::Blind,
+        message: format!("did not start the job: cannot read {path}: {why}"),
+    })
+}
+
+/// Waits for a look that saw everything and found nothing in the way. An error if there is
+/// something, or if no look sees everything.
+fn wait_until_clear(lookout: &mut Lookout, eyes: Eyes) -> Result<(), Failure> {
+    loop {
+        match lookout.judge(&eyes(None)) {
+            Verdict::Clear => return Ok(()),
+            Verdict::Missed => thread::sleep(LOOK),
+            Verdict::Stop(stop) => {
+                return Err(Failure {
+                    reason: stop.reason(),
+                    message: format!("did not start the job: {stop}"),
+                });
+            }
+        }
+    }
+}
+
 /// Runs a valid job to its end. Never fails: problems become the result's `reason`, with the
 /// details in `<id>.err.log`.
-pub fn execute(layout: &Layout, job: &JobFile) -> JobResult {
+fn execute(layout: &Layout, job: &JobFile, eyes: Eyes) -> JobResult {
     let started_utc = time::now_utc();
     let _ = fs::create_dir_all(layout.logs_dir());
     let _ = fs::remove_file(layout.job_result_file(&job.id));
@@ -175,14 +255,17 @@ pub fn execute(layout: &Layout, job: &JobFile) -> JobResult {
             prune_logs(layout, prefix, keep);
         }
     }
-    let (reason, exit_code) = match supervise(layout, job) {
+    let mut covers = None;
+    let (reason, exit_code) = match supervise(layout, job, eyes, &mut covers) {
         Ok(outcome) => outcome,
         Err(failure) => {
-            write_note(layout, &job.id, &failure.message);
+            add_note(layout, &job.id, &failure.message);
             (failure.reason, None)
         }
     };
-    JobResult::new(&job.id, exit_code, reason, started_utc, time::now_utc())
+    let mut result = JobResult::new(&job.id, exit_code, reason, started_utc, time::now_utc());
+    result.covers = covers;
+    result
 }
 
 struct Failure {
@@ -197,13 +280,18 @@ fn internal(message: String) -> Failure {
     }
 }
 
-fn supervise(layout: &Layout, job: &JobFile) -> Result<(EndReason, Option<u32>), Failure> {
+fn supervise(
+    layout: &Layout,
+    job: &JobFile,
+    eyes: Eyes,
+    covers: &mut Option<Covers>,
+) -> Result<(EndReason, Option<u32>), Failure> {
     let stdout_file = layout.job_stdout_file(&job.id);
     let stderr_file = layout.job_stderr_file(&job.id);
-    let stdout = File::create(&stdout_file)
-        .map_err(|error| internal(format!("cannot create {stdout_file}: {error}")))?;
     let stderr = File::create(&stderr_file)
         .map_err(|error| internal(format!("cannot create {stderr_file}: {error}")))?;
+    let stdout = File::create(&stdout_file)
+        .map_err(|error| internal(format!("cannot create {stdout_file}: {error}")))?;
     let Some((program, args)) = job.cmd.split_first() else {
         return Err(Failure {
             reason: EndReason::InvalidJob,
@@ -222,6 +310,21 @@ fn supervise(layout: &Layout, job: &JobFile) -> Result<(EndReason, Option<u32>),
         Priority::Normal => NORMAL_PRIORITY_CLASS,
         Priority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
     };
+    let mut lookout = if job.game_stops_off_owner_present {
+        None
+    } else {
+        Some(Lookout::new(games(layout)?))
+    };
+    if let Some(lookout) = &mut lookout {
+        wait_until_clear(lookout, eyes)?;
+    }
+    // Input counts from before the covers appear: the owner may touch the mouse to be rid of them.
+    let input_at_start = platform::last_input_tick();
+    let (stage, covered) = Stage::set(job).map_err(|why| Failure {
+        reason: EndReason::CoverFailed,
+        message: format!("did not start the job: cannot cover a display: {why}"),
+    })?;
+    *covers = covered;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -229,10 +332,11 @@ fn supervise(layout: &Layout, job: &JobFile) -> Result<(EndReason, Option<u32>),
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    let started = spawn::start_in_job(&mut command, (console | priority).0, Some(JOB_OBJECT));
     let Started {
         mut child,
         job: processes,
-    } = spawn::start_in_job(&mut command, (console | priority).0).map_err(|error| match error {
+    } = started.map_err(|error| match error {
         StartError::Spawn(error) => Failure {
             reason: EndReason::SpawnFailed,
             message: format!("cannot start {program} in {cwd}: {error}"),
@@ -240,7 +344,7 @@ fn supervise(layout: &Layout, job: &JobFile) -> Result<(EndReason, Option<u32>),
         StartError::Job(message) => internal(message),
     })?;
     let deadline = Instant::now() + Duration::from_secs(job.max_seconds);
-    let input_at_start = platform::last_input_tick();
+    let mut next_look = Instant::now();
     let mut first_exit: Option<u32> = None;
     loop {
         if first_exit.is_none() {
@@ -256,17 +360,30 @@ fn supervise(layout: &Layout, job: &JobFile) -> Result<(EndReason, Option<u32>),
         if first_exit.is_some() && processes.active_processes().unwrap_or(0) == 0 {
             return Ok((EndReason::Exited, first_exit));
         }
-        let stop = if Instant::now() >= deadline {
-            Some(EndReason::Timeout)
+        let mut stop = None;
+        let mut why = None;
+        if Instant::now() >= deadline {
+            stop = Some(EndReason::Timeout);
         } else if job.abort_on_input
             && job::input_since(input_at_start, platform::last_input_tick())
         {
-            Some(EndReason::Input)
-        } else {
-            None
-        };
+            stop = Some(EndReason::Input);
+        } else if let Some(lookout) = &mut lookout
+            && Instant::now() >= next_look
+        {
+            next_look = Instant::now() + LOOK;
+            if let Verdict::Stop(found) = lookout.judge(&eyes(Some(&processes))) {
+                stop = Some(found.reason());
+                why = Some(found);
+            }
+        }
         if let Some(reason) = stop {
             let _ = processes.terminate(ABORT_EXIT_CODE);
+            // Before the wait: a program that is stuck in a driver can take long to end.
+            drop(stage);
+            if let Some(why) = why {
+                add_note(layout, &job.id, &format!("stopped the job: {why}"));
+            }
             let code = first_exit.or_else(|| child.wait().ok().map(exit_code));
             return Ok((reason, code));
         }
@@ -290,18 +407,22 @@ fn refuse(
     started_utc: String,
 ) -> ExitCode {
     devlog::event(layout, "run", &format!("job {id} not run: {message}"));
-    write_note(layout, id, message);
+    let _ = fs::create_dir_all(layout.logs_dir());
+    let _ = fs::remove_file(layout.job_stderr_file(id));
+    add_note(layout, id, message);
     let result = JobResult::new(id, None, reason, started_utc, time::now_utc());
     finish(layout, &result)
 }
 
-/// Explains in `<id>.err.log`, where the program's errors would go, why it could not run.
-fn write_note(layout: &Layout, id: &str, message: &str) {
-    let _ = fs::create_dir_all(layout.logs_dir());
-    let _ = fs::write(
-        layout.job_stderr_file(id),
-        format!("kairo-devrun: {message}\n"),
-    );
+/// Explains in `<id>.err.log`, after the program's own errors, why it could not run or was stopped.
+fn add_note(layout: &Layout, id: &str, message: &str) {
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(layout.job_stderr_file(id));
+    if let Ok(mut log) = log {
+        let _ = log.write_all(format!("kairo-devrun: {message}\n").as_bytes());
+    }
 }
 
 /// Writes the result; exit code 0 if it was written.
@@ -330,6 +451,7 @@ fn write_result(layout: &Layout, result: &JobResult) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kairo_core::stops::Program;
 
     fn layout(tag: &str) -> Layout {
         let root = std::env::temp_dir().join(format!("kairo-devrun-{tag}-{}", std::process::id()));
@@ -347,13 +469,63 @@ mod tests {
             abort_on_input: false,
             window: WindowMode::Hidden,
             priority: Priority::Normal,
+            keep_screens_on: false,
+            cover_displays: Vec::new(),
+            game_stops_off_owner_present: false,
         }
+    }
+
+    /// Eyes that see everything and find nothing in the way, whatever this PC's desktop shows.
+    fn clear(_: Option<&Job>) -> Look {
+        Look {
+            front: Some(Front::Nothing),
+            running: Some(Vec::new()),
+            ours: Some(Vec::new()),
+        }
+    }
+
+    fn game(name: &str) -> Look {
+        let program = Program {
+            pid: 4_000_000,
+            name: name.to_owned(),
+        };
+        Look {
+            running: Some(vec![program]),
+            ..clear(None)
+        }
+    }
+
+    /// Another program's fullscreen window.
+    fn fullscreen() -> Look {
+        Look {
+            front: Some(Front::Window {
+                pid: 4_000_000,
+                fullscreen: true,
+            }),
+            ..clear(None)
+        }
+    }
+
+    fn blind() -> Look {
+        Look {
+            front: None,
+            running: None,
+            ours: None,
+        }
+    }
+
+    fn errors(layout: &Layout, id: &str) -> String {
+        fs::read_to_string(layout.job_stderr_file(id)).unwrap()
     }
 
     #[test]
     fn runs_a_job_and_captures_its_output() {
         let layout = layout("echo");
-        let result = execute(&layout, &job("echo", &["cmd", "/c", "echo kairo-ok"], 60));
+        let result = execute(
+            &layout,
+            &job("echo", &["cmd", "/c", "echo kairo-ok"], 60),
+            &mut clear,
+        );
         assert_eq!(result.reason, EndReason::Exited);
         assert_eq!(result.exit_code, Some(0));
         assert!(!result.aborted);
@@ -376,7 +548,7 @@ mod tests {
                 60,
             );
             low.priority = priority;
-            let result = execute(&layout, &low);
+            let result = execute(&layout, &low, &mut clear);
             assert_eq!(result.reason, EndReason::Exited);
             let out = fs::read_to_string(layout.job_stdout_file("priority")).unwrap();
             assert_eq!(out.trim(), expected, "{priority:?}");
@@ -442,7 +614,11 @@ mod tests {
     #[test]
     fn reports_the_exit_code() {
         let layout = layout("exit7");
-        let result = execute(&layout, &job("exit7", &["cmd", "/c", "exit 7"], 60));
+        let result = execute(
+            &layout,
+            &job("exit7", &["cmd", "/c", "exit 7"], 60),
+            &mut clear,
+        );
         assert_eq!(result.reason, EndReason::Exited);
         assert_eq!(result.exit_code, Some(7));
     }
@@ -453,7 +629,7 @@ mod tests {
         let begin = Instant::now();
         // cmd starts ping as a grandchild; the job object must stop both.
         let cmd = ["cmd", "/c", "ping", "-n", "30", "127.0.0.1"];
-        let result = execute(&layout, &job("timeout", &cmd, 1));
+        let result = execute(&layout, &job("timeout", &cmd, 1), &mut clear);
         assert_eq!(result.reason, EndReason::Timeout);
         assert!(result.aborted);
         assert_eq!(result.exit_code, Some(ABORT_EXIT_CODE));
@@ -468,12 +644,200 @@ mod tests {
     fn reports_a_program_that_cannot_start() {
         let layout = layout("missing");
         let program = r"C:\kairo-test-does-not-exist\nothing.exe";
-        let result = execute(&layout, &job("missing", &[program], 5));
+        let result = execute(&layout, &job("missing", &[program], 5), &mut clear);
         assert_eq!(result.reason, EndReason::SpawnFailed);
         assert_eq!(result.exit_code, None);
         assert!(!result.aborted);
-        let note = fs::read_to_string(layout.job_stderr_file("missing")).unwrap();
+        let note = errors(&layout, "missing");
         assert!(note.starts_with("kairo-devrun: cannot start"), "{note}");
+    }
+
+    /// Prints an error, then runs for 30 seconds.
+    const LONG: [&str; 3] = [
+        "cmd",
+        "/c",
+        "echo program-error 1>&2 & ping -n 30 127.0.0.1",
+    ];
+
+    #[test]
+    fn what_comes_up_during_a_job_stops_it_within_2_seconds() {
+        for (tag, seen, reason, words) in [
+            (
+                "game",
+                game("cs2.exe"),
+                EndReason::Game,
+                "a game runs: cs2.exe",
+            ),
+            (
+                "fullscreen",
+                fullscreen(),
+                EndReason::Fullscreen,
+                "another program's fullscreen window is in front",
+            ),
+        ] {
+            let layout = layout(tag);
+            let (mut looks, mut came_up) = (0, None);
+            let result = execute(&layout, &job(tag, &LONG, 60), &mut |job| {
+                looks += i32::from(job.is_some());
+                if looks < 3 {
+                    return clear(job);
+                }
+                came_up.get_or_insert_with(Instant::now);
+                seen.clone()
+            });
+            let took = came_up.unwrap().elapsed();
+            assert!(took < Duration::from_secs(2), "{tag}: {took:?}");
+            assert_eq!(result.reason, reason);
+            assert_eq!(result.exit_code, Some(ABORT_EXIT_CODE));
+            assert!(result.aborted);
+            // The note comes after the program's own errors.
+            let errors = errors(&layout, tag);
+            let (program, note) = errors.split_once("kairo-devrun: ").unwrap();
+            assert!(program.contains("program-error"), "{errors}");
+            assert_eq!(note, format!("stopped the job: {words}\n"));
+        }
+    }
+
+    #[test]
+    fn a_job_does_not_start_while_something_is_in_the_way() {
+        for (tag, seen, reason) in [
+            ("no-game", game("cs2.exe"), EndReason::Game),
+            ("no-fullscreen", fullscreen(), EndReason::Fullscreen),
+            ("no-blind", blind(), EndReason::Blind),
+        ] {
+            let layout = layout(tag);
+            fs::write(layout.job_stderr_file(tag), "an older run's errors\n").unwrap();
+            let result = execute(
+                &layout,
+                &job(tag, &["cmd", "/c", "echo ran"], 60),
+                &mut |job| {
+                    assert!(job.is_none(), "the program started");
+                    seen.clone()
+                },
+            );
+            assert_eq!(result.reason, reason);
+            assert_eq!(result.exit_code, None);
+            assert!(result.aborted);
+            assert_eq!(fs::read(layout.job_stdout_file(tag)).unwrap(), b"");
+            let note = errors(&layout, tag);
+            assert!(
+                note.starts_with("kairo-devrun: did not start the job: "),
+                "{note}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missed_look_stops_nothing_but_a_blind_check_does() {
+        // Before the start and during the job, every look but each fourth misses something.
+        let layout = layout("missed");
+        let mut looks = 0;
+        let short = job("missed", &["cmd", "/c", "ping -n 4 127.0.0.1"], 60);
+        let result = execute(&layout, &short, &mut |job| {
+            looks += 1;
+            if looks % 4 == 0 { clear(job) } else { blind() }
+        });
+        assert_eq!(result.reason, EndReason::Exited, "after {looks} looks");
+        assert!(looks > 6, "{looks} looks prove nothing");
+        // Blind from the first look of the running job on.
+        let result = execute(&layout, &job("blind", &LONG, 60), &mut |job| match job {
+            None => clear(job),
+            Some(_) => blind(),
+        });
+        assert_eq!(result.reason, EndReason::Blind);
+        assert!(result.aborted);
+    }
+
+    #[test]
+    fn the_jobs_own_fullscreen_window_stops_nothing() {
+        let layout = layout("own");
+        let mut looks = 0;
+        let own = job("own", &["cmd", "/c", "ping -n 3 127.0.0.1"], 60);
+        let result = execute(&layout, &own, &mut |job| {
+            let Some(job) = job else {
+                return clear(None);
+            };
+            looks += 1;
+            // The job object's own answer, as the real look takes it.
+            let ours = job.process_ids().unwrap();
+            let Some(&pid) = ours.last() else {
+                return clear(None);
+            };
+            Look {
+                front: Some(Front::Window {
+                    pid,
+                    fullscreen: true,
+                }),
+                ours: Some(ours),
+                ..clear(None)
+            }
+        });
+        assert_eq!(result.reason, EndReason::Exited);
+        assert!(looks > 2, "{looks} looks prove nothing");
+    }
+
+    #[test]
+    fn a_test_that_needs_a_game_turns_the_looks_off() {
+        let layout = layout("off");
+        let mut off = job("off", &["cmd", "/c", "echo ran"], 60);
+        off.game_stops_off_owner_present = true;
+        let result = execute(&layout, &off, &mut |_| panic!("it looked"));
+        assert_eq!(result.reason, EndReason::Exited);
+    }
+
+    #[test]
+    fn the_owners_list_counts_and_a_broken_one_starts_nothing() {
+        let layout = layout("list");
+        fs::create_dir_all(layout.state_dir()).unwrap();
+        // As Notepad may save it: UTF-16 with a byte-order mark.
+        let mut list = vec![0xFF, 0xFE];
+        list.extend("my game.exe\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(layout.own_games_file(), list).unwrap();
+        let echo = job("list", &["cmd", "/c", "echo ran"], 60);
+        let result = execute(&layout, &echo, &mut |_| game("My Game.exe"));
+        assert_eq!(result.reason, EndReason::Game);
+        let note = errors(&layout, "list");
+        assert!(note.contains("a game on the owner's own list"), "{note}");
+        assert!(!note.to_lowercase().contains("my game"), "{note}");
+        // The committed list counts beside it, and other programs don't.
+        let result = execute(&layout, &echo, &mut |_| game("cs2.exe"));
+        assert_eq!(result.reason, EndReason::Game);
+        let result = execute(&layout, &echo, &mut |_| game("explorer.exe"));
+        assert_eq!(result.reason, EndReason::Exited);
+
+        fs::write(layout.own_games_file(), [0xC3, 0x28]).unwrap();
+        let result = execute(&layout, &echo, &mut |_| panic!("it looked"));
+        assert_eq!(result.reason, EndReason::Blind);
+        assert!(errors(&layout, "list").contains("games.txt"));
+    }
+
+    #[test]
+    fn a_display_that_is_not_active_is_only_counted() {
+        let layout = layout("inactive");
+        let mut covered = job("inactive", &["cmd", "/c", "echo ran"], 60);
+        covered.abort_on_input = true;
+        covered.cover_displays = vec![r"\\?\DISPLAY#NOSUCH#1".to_owned()];
+        let result = execute(&layout, &covered, &mut clear);
+        assert_eq!(
+            result.reason,
+            EndReason::Exited,
+            "{}",
+            errors(&layout, "inactive")
+        );
+        let expected = Covers {
+            shown: 0,
+            inactive: 1,
+        };
+        assert_eq!(result.covers, Some(expected));
+    }
+
+    #[test]
+    fn a_real_look_sees_this_program() {
+        let look = look(None);
+        let running = look.running.unwrap();
+        let own = std::process::id();
+        assert!(running.iter().any(|program| program.pid == own));
+        assert_eq!(look.ours, Some(vec![own]));
     }
 
     #[test]

@@ -13,11 +13,13 @@ kairo-core = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+kairo-display = { workspace = true }
+kairo-window = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",                  # HANDLE, HWND, RECT, errors
     "Win32_Graphics_Gdi",                # MonitorFromWindow, GetMonitorInfoW
     "Win32_Security",                    # GetTokenInformation; CreateMutexW and CreateJobObjectW need it
-    "Win32_System_Diagnostics_ToolHelp", # CreateToolhelp32Snapshot, Thread32First/Next
+    "Win32_System_Diagnostics_ToolHelp", # CreateToolhelp32Snapshot: programs' names, a child's thread
     "Win32_System_JobObjects",           # one job object per job: stop the whole process tree
     "Win32_System_SystemInformation",    # GetTickCount
     "Win32_System_Threading",            # OpenProcess, QueryFullProcessImageNameW, mutexes, threads
