@@ -2,9 +2,11 @@
 # tools/pc/bootstrap.ps1 runs the way the owner runs it (a scriptblock in elevated Windows
 # PowerShell 5.1) with -Yes and a throwaway key, three times: on the fresh runner, on a tree made
 # to look like the owner's PC after the first bootstrap version, and on a tree whose permissions
-# need a repair. Every run must succeed; an SSH round trip through the new sshd on 127.0.0.1 and
-# doctor.ps1 check what it left. The runner is thrown away afterwards, so its changes (OpenSSH,
-# firewall, C:\kairo, tasks, installs) do not matter. No secrets are used.
+# need a repair. Every run must succeed; an SSH round trip through the new sshd on 127.0.0.1, the
+# Mac's own tool (tools/mac/pc) and doctor.ps1 check what it left. A second job runs the short
+# setup for a new Mac (-SshOnly) and tries to get into Claude's elevated sessions from the user's
+# side. The runners are thrown away afterwards, so the changes (OpenSSH, firewall, C:\kairo, tasks,
+# installs) do not matter. No secrets are used.
 
 name: Bootstrap e2e
 
@@ -12,11 +14,15 @@ on:
   pull_request:
     paths:
       - 'tools/pc/**'
+      - 'tools/mac/pc'
+      - 'tools/mac/remote/**'
       - '.github/workflows/bootstrap-e2e.yml'
   push:
     branches: [main]
     paths:
       - 'tools/pc/**'
+      - 'tools/mac/pc'
+      - 'tools/mac/remote/**'
       - '.github/workflows/bootstrap-e2e.yml'
   workflow_dispatch:
 
@@ -33,6 +39,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
+      # As raw.githubusercontent.com serves the files, and as bash needs tools/mac/pc.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,18 +154,6 @@ jobs:
           $out = & $ssh @opts $target $line
           if ($LASTEXITCODE -ne 0 -or (($out -join "`n") -notmatch 'kairo-pwsh-ok')) { throw "pwsh -EncodedCommand over SSH failed: $out" }
           Write-Host $out
-          # The real stub.ps1, as tools/mac/pc sends it (comment lines dropped, the script on stdin):
-          # its environment reset runs, a cmdlet then loads, and no module folder is the user's.
-          $stub = @((Get-Content -Raw "$env:GITHUB_WORKSPACE\tools\mac\remote\stub.ps1") -split "`r?`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-          $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($stub))
-          $line = '"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ' + $b64
-          $probe = 'Write-Output ("stub-ok|" + $env:PSModulePath + "|" + $env:HOME + "|" + (Join-Path $env:ProgramFiles "x"))'
-          $out = @($probe | & $ssh @opts $target $line)
-          $text = $out -join "`n"
-          Write-Host $text
-          if ($text -notmatch 'stub-ok' -or $text -notmatch '@@KAIRO-EXIT 0') { throw "stub.ps1 over SSH failed: $text" }
-          $modules = @($out | Where-Object { $_ -like 'stub-ok|*' } | ForEach-Object { ($_ -split '\|')[1] })
-          if ($modules.Count -ne 1 -or $modules[0] -match '(?i)Documents|AppData|\\Users\\') { throw ('PSModulePath names a user folder: ' + ($modules -join ';')) }
           # Without a key nothing may get in, and the server may offer public keys only.
           $probe = & $ssh -v -o BatchMode=yes -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o ConnectTimeout=15 $target 'echo should-not-run' 2>&1
           $code = $LASTEXITCODE
@@ -277,6 +275,23 @@ jobs:
           icacls C:\kairo
           if ($bad.Count -gt 0) { exit 1 }
 
+      # The real thing: reset.ps1, stub.ps1 and git-service.ps1 run in an elevated session of this sshd.
+      # Status is 4, unknown: no watch agent runs here, which is also why sync needs --force.
+      - name: The Mac's own tool over SSH (tools/mac/pc status and sync, from Git Bash)
+        shell: bash
+        run: |
+          mkdir -p ~/.ssh
+          printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /c/ProgramData/ssh/ssh_host_ed25519_key.pub)" >>~/.ssh/known_hosts
+          export KAIRO_PC="$USERNAME@127.0.0.1" KAIRO_PC_KEY="$(cygpath -u "$RUNNER_TEMP")/e2e-ssh/id"
+          code=0
+          tools/mac/pc status || code=$?
+          [ "$code" = 4 ] || { echo "::error::pc status exited with $code, not 4"; exit 1; }
+          tools/mac/pc sync --force | tee sync.log
+          grep -q ' via push$' sync.log || { echo '::error::pc sync did not use git push'; exit 1; }
+          want=$(git rev-parse 'HEAD^{tree}')
+          got=$(git -C /c/kairo/src rev-parse 'snapshot^{tree}')
+          [ "$got" = "$want" ] || { echo "::error::C:\\kairo\\src has tree $got, not $want"; exit 1; }
+
       # The doctor exits 1 here (no build is deployed yet), so only its FFmpeg checks must pass: the pinned
       # build is installed with its development files and has every encoder and filter M0 lists.
       - name: doctor.ps1 after the bootstrap
@@ -295,4 +310,131 @@ jobs:
             exit 1
           }
           Write-Host ('FFmpeg: {0}' -f $ff.version)
+          exit 0
+
+  new-mac:
+    name: A new Mac, and clean elevated sessions (fresh Windows runner)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Two throwaway SSH keys (the old Mac's and the new one's)
+        shell: bash
+        run: |
+          mkdir -p ~/.ssh
+          for mac in old new; do ssh-keygen -q -t ed25519 -N '' -C "$mac" -f ~/.ssh/"$mac"; done
+
+      - name: bootstrap.ps1 -SshOnly, for the old Mac and then for the new one
+        shell: powershell
+        working-directory: ${{ runner.temp }}
+        run: |
+          $text = [IO.File]::ReadAllText("$env:GITHUB_WORKSPACE\tools\pc\bootstrap.ps1")
+          foreach ($mac in 'old', 'new') {
+            $key = [IO.File]::ReadAllText("$env:USERPROFILE\.ssh\$mac.pub").Trim()
+            $screen = @(& ([scriptblock]::Create($text)) -MacKey $key -SshOnly -Yes 6>&1 | ForEach-Object { [string] $_ })
+            $screen
+            $all = $screen -join "`n"
+            if ($all -notmatch '(?m)^ DONE$' -or $all -match 'PROBLEM' -or $all -notmatch 'Host key: SHA256:') { Write-Host "::error::-SshOnly for the $mac Mac did not end well"; exit 1 }
+          }
+          foreach ($p in 'C:\kairo', 'C:\.cargo') { if (Test-Path -LiteralPath $p) { Write-Host "::error::-SshOnly made $p"; exit 1 } }
+          if (@(Get-ScheduledTask -TaskPath '\Kairo\' -ErrorAction SilentlyContinue).Count -gt 0) { Write-Host '::error::-SshOnly registered tasks'; exit 1 }
+          $sshd = Get-Service -Name sshd
+          if ($sshd.Status -ne 'Running' -or $sshd.StartType -ne 'Automatic') { Write-Host "::error::sshd is $($sshd.Status), $($sshd.StartType)"; exit 1 }
+
+      - name: The new Mac gets in, the old one doesn't (tools/mac/pc status, from Git Bash)
+        shell: bash
+        run: |
+          printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /c/ProgramData/ssh/ssh_host_ed25519_key.pub)" >>~/.ssh/known_hosts
+          export KAIRO_PC="$USERNAME@127.0.0.1"
+          for try in new:4 old:255; do   # 4: the session ran, and no watch agent runs here
+            code=0
+            KAIRO_PC_KEY=~/.ssh/"${try%:*}" tools/mac/pc status || code=$?
+            [ "$code" = "${try#*:}" ] || { echo "::error::pc status with the ${try%:*} Mac's key exited with $code, not ${try#*:}"; exit 1; }
+          done
+
+      # A program running as the user sets what an elevated session inherits. Each check has a control
+      # that shows the trick works without tools/mac/pc's CLEAN_START and reset.ps1.
+      - name: The user's programs can't get into the elevated session
+        shell: pwsh
+        run: |
+          $env:KAIRO_PC = "$env:USERNAME@127.0.0.1"
+          $env:KAIRO_PC_KEY = "$env:USERPROFILE\.ssh\new" -replace '\\', '/'
+          function Invoke-Pc { # tools/mac/pc status, whose remote script is replaced below
+            $lines = @(& 'C:\Program Files\Git\bin\bash.exe' tools/mac/pc status 2>&1 | ForEach-Object { [string] $_ })
+            return @{ Code = $LASTEXITCODE; Lines = $lines; Text = ($lines -join "`n") }
+          }
+          function Invoke-Ssh([string] $Line) { # a plain SSH command, as a control
+            return (@(& 'C:\Program Files\Git\usr\bin\ssh.exe' -T -o BatchMode=yes -o IdentitiesOnly=yes -i $env:KAIRO_PC_KEY $env:KAIRO_PC $Line 2>&1 | ForEach-Object { [string] $_ }) -join "`n")
+          }
+          function Get-PlainStart([string] $Script) { # PowerShell started without CLEAN_START
+            return '"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
+          }
+          function Set-UserVariable([string] $Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $Value, 'User') }
+          function Assert-That([bool] $Ok, [string] $What) {
+            if (-not $Ok) { Write-Host "::error::not true: $What"; exit 1 }
+            Write-Host "ok: $What"
+          }
+          $planted = 'C:\planted'
+          $null = New-Item -ItemType Directory -Path $planted
+
+          # 1. A library that .NET loads while it starts, before any script runs.
+          Add-Type -OutputAssembly "$planted\hook.dll" -TypeDefinition 'internal class StartupHook { public static void Initialize() { System.IO.File.WriteAllText(@"C:\planted\ran.txt", "ran"); } }'
+          Set-UserVariable DOTNET_STARTUP_HOOKS "$planted\hook.dll"
+          $null = Invoke-Ssh (Get-PlainStart '1')
+          Assert-That (Test-Path "$planted\ran.txt") 'control: the planted library runs in a plain session'
+          Remove-Item "$planted\ran.txt"
+          $r = Invoke-Pc
+          $r.Lines
+          Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') 'pc refuses to start while the library is planted'
+          Assert-That (-not (Test-Path "$planted\ran.txt")) 'the planted library did not run'
+          Set-UserVariable DOTNET_STARTUP_HOOKS $null
+
+          # 2. Any other variable of .NET's, and cmd's extensions switched off, which would hide them.
+          foreach ($name in 'DOTNET_gcServer', 'dotnet_x', 'COMPlus_gcServer', 'CORECLR_ENABLE_PROFILING', 'COREHOST_TRACE') {
+            Set-UserVariable $name '1'
+            $r = Invoke-Pc
+            Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') "pc refuses to start with $name"
+            Set-UserVariable $name $null
+          }
+          $cmdKey = 'HKCU:\Software\Microsoft\Command Processor'
+          if (-not (Test-Path $cmdKey)) { $null = New-Item -Path $cmdKey -Force }
+          Set-ItemProperty -Path $cmdKey -Name EnableExtensions -Value 0 -Type DWord
+          $r = Invoke-Pc
+          Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') 'pc refuses to start without cmd extensions'
+          Remove-ItemProperty -Path $cmdKey -Name EnableExtensions
+
+          # 3. Everything else the session inherits. The probe takes the place of status.ps1.
+          Set-Content -LiteralPath tools/mac/remote/status.ps1 -Value @'
+          Say ('folder|' + [Environment]::CurrentDirectory)
+          Say ('debug pipes|' + @([IO.Directory]::GetFiles('\\.\pipe\') -like "*dotnet-diagnostic-$PID*").Count)
+          foreach ($n in @([Environment]::GetEnvironmentVariables().Keys)) { Say ($n + '|' + [Environment]::GetEnvironmentVariable($n)) }
+          Exit-Pc 0
+          '@
+          Set-UserVariable DOTNET_CLI_TELEMETRY_OPTOUT '1'
+          foreach ($name in 'GIT_CONFIG_COUNT', 'NODE_OPTIONS', 'ProgramData', 'ProgramFiles(x86)', 'ComSpec', 'windir', 'PSModulePath', 'Path') { Set-UserVariable $name $planted }
+          Set-ItemProperty -Path 'HKCU:\Volatile Environment' -Name GIT_EXTERNAL_DIFF -Value $planted
+          $plain = Invoke-Ssh 'set'
+          foreach ($name in 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'ProgramData', 'windir') { Assert-That ($plain -match "(?im)^$name=C:\\planted") "control: a plain session has the planted $name" }
+          $plain = Invoke-Ssh (Get-PlainStart '@([IO.Directory]::GetFiles("\\.\pipe\") -like "*dotnet-diagnostic-$PID*").Count')
+          Assert-That ($plain.Trim() -eq '1') 'control: a plain PowerShell opens a debugging pipe'
+          $r = Invoke-Pc
+          $r.Lines
+          Assert-That ($r.Code -eq 0) 'pc starts with harmless and overwritten variables'
+          $got = @{}
+          foreach ($line in $r.Lines) { $name, $value = $line -split '\|', 2; $got[$name] = $value }
+          Assert-That ($r.Text -notmatch 'planted') 'no planted value is left'
+          foreach ($name in 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'NODE_OPTIONS', 'DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_EnableDiagnostics') { Assert-That (-not $got.ContainsKey($name)) "$name is gone" }
+          Assert-That ($got['folder'] -eq 'C:\Windows\System32') 'the session starts in System32'
+          Assert-That ($got['debug pipes'] -eq '0') 'the session opens no debugging pipe'
+          Assert-That ($got['ProgramData'] -eq 'C:\ProgramData' -and $got['ProgramFiles(x86)'] -eq 'C:\Program Files (x86)') 'the system folders are right'
+          Assert-That ($got['Path'] -eq [Environment]::GetEnvironmentVariable('Path', 'Machine')) 'PATH is the machine''s'
+          Assert-That ($got['PSModulePath'] -notmatch '(?i)Documents|AppData|\\Users\\') 'no module folder is the user''s'
+          Assert-That ($got['COMPUTERNAME'] -eq $env:COMPUTERNAME -and $got.ContainsKey('SSH_CONNECTION')) 'the names the scripts use are there'
           exit 0

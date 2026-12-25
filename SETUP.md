@@ -31,7 +31,7 @@ The Mac can only reach the PC on a Private network. The setup never changes this
 ### 4. Run the setup command
 
 1. Claude sends you the exact command in chat. It contains nothing secret (a version number of the script and your Mac's *public* key), so messaging it to yourself is fine. Only a command from Claude in your own chat counts: never run one that anybody else sends you (see [The setup command](#the-setup-command)).
-2. On the PC, **right-click Start → Terminal (Admin)** and click **Yes**. The tab should say *Administrator: Windows PowerShell*.
+2. On the PC, press **Win+R**, type `powershell -NoProfile` and press **Ctrl+Shift+Enter**. Windows asks about *Windows PowerShell*, publisher *Microsoft Windows*: click **Yes**. (`-NoProfile` skips your PowerShell profile, a file that any program running as you could change.)
 3. Paste the command (Ctrl+V) and press Enter.
 4. The script shows what it found and lists everything it will install or change. Read it, then type **Y** and press Enter. Anything else stops it without changing anything.
 5. Wait 20 to 40 minutes. The longest part is Visual Studio Build Tools; a *Visual Studio Installer* window shows its progress. If Windows asks *"Do you want to allow this app to make changes?"*, choose **Yes**.
@@ -83,14 +83,25 @@ A **Dev Drive** for `C:\kairo` makes builds faster. Claude explains it; skipping
 Claude sends it to you filled in. Its shape is:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/bootstrap.ps1))) -MacKey '<public key>'
+& ([scriptblock]::Create([Net.WebClient]::new().DownloadString('https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/bootstrap.ps1'))) -MacKey '<public key>'
 ```
 
 - **Run only the command Claude sends you in your own chat.** A link of this shape can also point at code from someone else's copy of Kairo, so never run one that anybody else sends you.
 - **`<COMMIT-SHA>`** names one exact version of [tools/pc/bootstrap.ps1](tools/pc/bootstrap.ps1). Claude only sends a commit that is part of Kairo's `main` branch and passed its automatic checks (CI).
 - **`<public key>`** is the Mac's public SSH key, one line starting with `ssh-ed25519`. It lets the Mac log in; it is not a password, and nothing secret ever goes into the command.
 - Neither value is stored in this repository.
-- It must run in **Windows PowerShell** as administrator (Terminal (Admin)), not in PowerShell 7.
+- It must run in **Windows PowerShell** as administrator, not in PowerShell 7: press **Win+R**, type `powershell -NoProfile`, press **Ctrl+Shift+Enter**.
+
+## A new Mac
+
+When Claude moves to another Mac, or the old one was reset or lost, the PC has to be told the new Mac's key. That takes about a minute; the full setup isn't needed again.
+
+1. On the PC, press **Win+R**, type `powershell -NoProfile`, press **Ctrl+Shift+Enter** and click **Yes** (*Windows PowerShell*, publisher *Microsoft Windows*).
+2. Paste the command Claude sends you in your own chat and press Enter. It is the setup command above with **`-SshOnly`** at the end.
+3. It lists what it will change. Type **Y** and press Enter.
+4. When it says **DONE**, tell Claude. If the PC's address or name changed since last time, Claude asks for the four lines above it.
+
+It changes only the *OpenSSH Server* and *Windows Firewall* rows of the table below, and the new key **replaces** the old Mac's, so the old Mac can no longer log in. It installs no programs, runs nothing from your folders and saves no log. If you lost a Mac or gave it away, tell Claude, even if there is no new one yet: the [undo script](#how-to-undo) also removes its key.
 
 ## What the setup changes
 
@@ -101,7 +112,7 @@ Claude sends it to you filled in. Its shape is:
 | OpenSSH Server (a Windows feature) | Turned on; **key logins only, passwords and keyboard-interactive logins off**, set before it first starts; it starts with Windows only once that is proven, and is switched off again if that step fails. The Mac's key goes into `C:\ProgramData\ssh\administrators_authorized_keys`, which only Administrators and SYSTEM can open. SSH sessions start in `cmd.exe` with its AutoRun off, and Claude's tools start PowerShell 7 without your profile | Claude works on the PC from the Mac |
 | Windows Firewall | New rule *Kairo SSH*: TCP 22, only for OpenSSH's `sshd.exe`, only on the wired or Wi-Fi adapters that were on a Private network with a home-network address when the setup ran, only while they are on a Private network, only from your local network. If no adapter qualified, the rule is created switched off (fix step 2, then run the command again). Windows' broader default OpenSSH rule (named `OpenSSH-Server-In-TCP`, open on every network type) and any other rule opening port 22 are switched off; the setup names each one before you press **Y** | SSH only from your home network, never from the internet or a gaming VPN |
 | Your account | Added to the *Performance Log Users* group | PresentMon can measure without admin rights |
-| Folders | `C:\kairo` with `src`, `bin`, `jobs`, `logs`, `tools`, `state` and `build`. Administrators and SYSTEM have full control; you can read everything, and your own programs, Claude's builds included, can write only `logs`, `state` and `build`. The setup's last step makes Administrators the owner of `C:\kairo` and of everything in `src`, `bin`, `jobs` and `tools`, and gives every file there the same permissions as its folder | Everything Kairo's development needs stays in one place, and nothing running as you can change what Claude's administrator sessions run (a file's owner can always change its permissions, which is why Administrators own these). Those sessions never run, change or delete anything in `logs`, `state` or `build`; `pc deploy` copies only Kairo's own programs that your account made from `build` into the admin-owned `bin` |
+| Folders | `C:\kairo` with `src`, `bin`, `jobs`, `logs`, `tools`, `state` and `build`. Administrators and SYSTEM have full control; you can read everything, and your own programs, Claude's builds included, can write only `logs`, `state` and `build`. The setup's last step makes Administrators the owner of `C:\kairo` and of everything in `src`, `bin`, `jobs` and `tools`, and gives every file there the same permissions as its folder | Everything Kairo's development needs stays in one place, and nothing running as you can change the files Claude's administrator sessions run (a file's owner can always change its permissions, which is why Administrators own these). Those sessions never run, change or delete anything in `logs`, `state` or `build`; `pc deploy` copies only Kairo's own programs that your account made from `build` into the admin-owned `bin` |
 | `C:\.cargo` | An empty folder that only administrators can change | Keeps any other program from planting a setting there that Claude's builds would read |
 | System variables | `LIBCLANG_PATH` (to LLVM) and `FFMPEG_DIR` (to `C:\kairo\tools\ffmpeg`); `POWERSHELL_TELEMETRY_OPTOUT=1` | Building the parts of Kairo that use FFmpeg; PowerShell 7 sends no telemetry |
 | Visual Studio usage data | Switched off before the Build Tools install: `OptIn` = 0 under `HKLM\Software\Policies\Microsoft\VisualStudio\SQM` (you agreed on 2026-10-23) | The Build Tools and their installer don't follow Windows' privacy settings. This stops their optional usage data; Microsoft still receives the data it calls required |
@@ -137,12 +148,12 @@ Windows' own SSH firewall rule, and any other rule the setup switched off becaus
 
 ## If something goes wrong
 
-- **"This window is not running as administrator":** close it, right-click Start → **Terminal (Admin)**, click Yes, and paste the command again.
+- **"This window is not running as administrator":** close it, press **Win+R**, type `powershell -NoProfile`, press **Ctrl+Shift+Enter**, click Yes, and paste the command again.
 - **"winget (Microsoft's package manager) is missing":** open the Microsoft Store, search for **App Installer**, update it, and run the command again.
-- **"Please run this in Windows PowerShell 5.1":** Terminal opened PowerShell 7. Open a new tab with **Windows PowerShell** (the arrow next to the + tab) and paste again.
+- **"Please run this in Windows PowerShell 5.1":** the window is PowerShell 7. Open one as above (**Win+R**, `powershell -NoProfile`, **Ctrl+Shift+Enter**) and paste again.
 - **"someone else is signed in at the screen":** the window was opened with another administrator's account. Sign in to Windows with your own account (it must be an administrator) and run the command there.
 - **"Less than 15 GB is free on C:":** free some space (Settings → System → Storage) and run the command again; nothing was changed.
-- **Any red PROBLEM line:** finish the run, then send Claude a photo or screenshot of the window. Most problems can be fixed from the Mac once SSH works, and running the command again is always safe.
+- **Any red PROBLEM line:** finish the run, then send Claude a photo or screenshot of the window. Most problems can be fixed from the Mac once SSH works. Days or weeks later, run the full setup again only if Claude asks you to; with `-SshOnly` you can always run it again.
 - **Any yellow ATTENTION line:** the setup carried on, but read it and do what it says (for example: set your network to Private, then run the command again). The DONE screen lists these lines again under *Warnings from earlier in the run*, so the photo or screenshot of it that you send Claude includes them.
 - **"C:\kairo already exists, but this setup did not create it":** another program or account made that folder. If nothing in it matters to you, delete it; otherwise move it somewhere else. Then run the command again.
 - **"SSH was switched OFF again":** the SSH part had a problem, so OpenSSH Server was turned off instead of being left half set up. Send Claude a photo of the window.

@@ -617,7 +617,7 @@ function Invoke-Doctor {
             }
             # pnpm.cmd would run the pnpm corepack keeps in your profile: read the versions in its cache
             # instead (COREPACK_HOME, by default %LOCALAPPDATA%\node\corepack).
-            # This session's environment is the machine's (tools/mac/remote/stub.ps1): read your own setting.
+            # This session's environment is the machine's (tools/mac/remote/reset.ps1): read your own setting.
             $corepackHome = Get-UserHome 'COREPACK_HOME' (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'node\corepack')
             $versions = @()
             foreach ($cache in @((Join-Path $corepackHome 'v1\pnpm'), (Join-Path $corepackHome 'pnpm'))) {

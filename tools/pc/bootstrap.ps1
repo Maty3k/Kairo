@@ -3,13 +3,17 @@
 # tools/pc/bootstrap.ps1 - Kairo dev-PC setup for milestone M0 (docs/PLAN.md section 4, docs/milestones/M0.md).
 # Project and contact: https://github.com/Maty3k/Kairo
 #
-# Run it on the gaming PC in an elevated Windows PowerShell 5.1 window ("Terminal (Admin)"), with the one-liner
-# from SETUP.md. Claude fills in the commit and the Mac's public key in chat; neither is ever committed:
+# Run it on the gaming PC in an elevated Windows PowerShell 5.1 window without your profile (Win+R,
+# "powershell -NoProfile", Ctrl+Shift+Enter), with the one-liner from SETUP.md. Claude fills in the commit and the Mac's public key in chat; neither is ever committed:
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/bootstrap.ps1))) -MacKey '<public key>'
+#   & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/bootstrap.ps1'))) -MacKey '<public key>'
+#
+# It downloads with .NET, because irm would load a module, and PowerShell looks in your Documents for one first.
 #
 # Claude only hands out a <COMMIT-SHA> that is in main's history with a green CI run (docs/milestones/M0.md):
 # raw.githubusercontent.com also serves commits that exist only in a fork of the repository.
+#
+# With -SshOnly at the end it only lets a new Mac log in (SETUP.md, "A new Mac"): the SSH step alone.
 #
 # It prints what it found, lists everything it will install or change, and waits until you type Y.
 # Running it again is safe: every step first checks what is already there. Undo: tools/pc/uninstall-dev.ps1.
@@ -33,6 +37,10 @@ param(
     [Parameter(ParameterSetName = 'Full')]
     [switch] $Yes,
 
+    # Only the SSH step, for a new Mac: its key replaces the old Mac's, and nothing else changes.
+    [Parameter(ParameterSetName = 'Full')]
+    [switch] $SshOnly,
+
     # Only (re-)register the \Kairo\ scheduled tasks for the user running this script.
     [Parameter(ParameterSetName = 'TasksOnly')]
     [switch] $RegisterTasksOnly,
@@ -50,10 +58,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# This window has your user variables, which any program running as you can change. So before the first command (CI
+# checks the order), modules load only from Windows' own folder, not from your Documents, where PowerShell looks first,
+# and the system folders come from Windows, not from variables.
+$env:PSModulePath = [System.IO.Path]::Combine($PSHOME, 'Modules')
+$env:SystemRoot   = [Environment]::GetFolderPath('Windows')
+$env:SystemDrive  = [System.IO.Path]::GetPathRoot($env:SystemRoot).TrimEnd('\')
+$env:ProgramData  = [Environment]::GetFolderPath('CommonApplicationData')
+$env:ProgramFiles = [Environment]::GetFolderPath('ProgramFiles')
+
 # =============================================================================================================
 # Names from the M0 contract (docs/milestones/M0.md). Change them there first, then everywhere.
 # =============================================================================================================
-$BootstrapVersion = 'm1-2026-10-24'
+$BootstrapVersion = 'm1-2026-12-25'
 $KairoRoot  = 'C:\kairo'
 $SrcDir     = 'C:\kairo\src'
 $BinDir     = 'C:\kairo\bin'
@@ -190,6 +207,8 @@ $WingetRebootCodes = @(
     -1978334967,   # 0x8A150109 INSTALL_REBOOT_REQUIRED_TO_FINISH
     -1978334965    # 0x8A15010B INSTALL_REBOOT_INITIATED
 )
+
+$HowToOpen = 'Press Win+R, type  powershell -NoProfile  and press Ctrl+Shift+Enter; click Yes, then paste the command again.'
 
 # Shared state for this run (a hashtable, so nested scopes can update it without scope modifiers).
 $Ctx = @{
@@ -1607,14 +1626,15 @@ function Initialize-SshdConfig {
 
 function Set-AdminKeyAcl([string] $Path) {
     # As in PLAN section 3.1: no inheritance; Administrators and SYSTEM only.
-    $r = Invoke-Native -FilePath 'icacls.exe' -ArgumentList @($Path, '/inheritance:r', '/grant', ('*{0}:F' -f $SidAdministrators), '/grant', ('*{0}:F' -f $SidSystem))
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $r = Invoke-Native -FilePath $icacls -ArgumentList @($Path, '/inheritance:r', '/grant', ('*{0}:F' -f $SidAdministrators), '/grant', ('*{0}:F' -f $SidSystem))
     if ($r.ExitCode -ne 0) { throw ('icacls failed on {0}: {1}' -f $Path, $r.Text) }
-    $null = Invoke-Native -FilePath 'icacls.exe' -ArgumentList @($Path, '/setowner', ('*{0}' -f $SidAdministrators))
+    $null = Invoke-Native -FilePath $icacls -ArgumentList @($Path, '/setowner', ('*{0}' -f $SidAdministrators))
     $acl = Get-Acl -LiteralPath $Path
     foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
         $sid = $rule.IdentityReference.Value
         if ($sid -ne $SidAdministrators -and $sid -ne $SidSystem) {
-            $null = Invoke-Native -FilePath 'icacls.exe' -ArgumentList @($Path, '/remove:g', ('*{0}' -f $sid))
+            $null = Invoke-Native -FilePath $icacls -ArgumentList @($Path, '/remove:g', ('*{0}' -f $sid))
         }
     }
     $acl = Get-Acl -LiteralPath $Path
@@ -2033,6 +2053,31 @@ function New-BootstrapReport($OwnerInfo, $KeyInfo) {
 # =============================================================================================================
 # Main
 # =============================================================================================================
+function Show-SshPlan($Interfaces, $OpenRules, [string] $FeatureState, $KeyInfo) {
+    # What Install-SshServer changes, before anyone agrees to it.
+    if ($FeatureState -ne 'Installed') { Write-Note '- Add Windows'' OpenSSH Server feature.' }
+    Write-Note '- OpenSSH Server: key logins only (passwords and keyboard-interactive off) before it first starts;'
+    Write-Note '  it starts with Windows only once that is proven, and is switched off again if a step fails.'
+    Write-Note ('  Allow the Mac''s key {0}.' -f $KeyInfo.Fingerprint)
+    Write-Note '- SSH sessions start in cmd.exe with AutoRun off; Claude''s tools start PowerShell 7 without profiles.'
+    $aliases = @($Interfaces | Where-Object { $_.qualifies } | ForEach-Object { $_.alias })
+    if ($aliases.Count -gt 0) {
+        Write-Note ('- Firewall: a rule lets only sshd.exe receive TCP port 22, only on {0}' -f ($aliases -join ', '))
+        Write-Note '  (Private network, home-network address) and only from that local network.'
+    } else {
+        Write-Note '- Firewall: an SSH rule is created but stays OFF: no wired or Wi-Fi adapter is on a Private network'
+        Write-Note '  with a home-network address yet (SETUP.md step 2). Run the command again after fixing that.'
+    }
+    foreach ($i in @($Interfaces | Where-Object { -not $_.qualifies -and $_.category -eq 'Private' })) {
+        Write-Note ('  Not opened on "{0}": {1}.' -f $i.alias, $i.reason)
+    }
+    Write-Note '  These rules that open SSH more widely will be switched off:'
+    foreach ($r in @($OpenRules)) { Write-Note ('    "{0}" ({1})' -f $r.display_name, $r.name) }
+    if (@($OpenRules | Where-Object { $_.name -eq $SshDefaultRule }).Count -eq 0) {
+        Write-Note ('    {0}, Windows'' own OpenSSH rule (it opens every network), once it exists' -f $SshDefaultRule)
+    }
+}
+
 function Show-Plan($Facts, $State, $OwnerInfo, $KeyInfo) {
     Write-Line ''
     Write-Line 'What this setup found:'
@@ -2067,27 +2112,7 @@ function Show-Plan($Facts, $State, $OwnerInfo, $KeyInfo) {
 
     Write-Line ''
     Write-Line 'It will change:'
-    if ($State.Ssh -ne 'Installed') { Write-Note '- Add Windows'' OpenSSH Server feature.' }
-    Write-Note '- OpenSSH Server: key logins only (passwords and keyboard-interactive off) before it first starts;'
-    Write-Note '  it starts with Windows only once that is proven, and is switched off again if a step fails.'
-    Write-Note ('  Allow the Mac''s key {0}.' -f $KeyInfo.Fingerprint)
-    Write-Note '- SSH sessions start in cmd.exe with AutoRun off; Claude''s tools start PowerShell 7 without profiles.'
-    $aliases = @($Facts.ssh_interfaces | Where-Object { $_.qualifies } | ForEach-Object { $_.alias })
-    if ($aliases.Count -gt 0) {
-        Write-Note ('- Firewall: a rule lets only sshd.exe receive TCP port 22, only on {0}' -f ($aliases -join ', '))
-        Write-Note '  (Private network, home-network address) and only from that local network.'
-    } else {
-        Write-Note '- Firewall: an SSH rule is created but stays OFF: no wired or Wi-Fi adapter is on a Private network'
-        Write-Note '  with a home-network address yet (SETUP.md step 2). Run the command again after fixing that.'
-    }
-    foreach ($i in @($Facts.ssh_interfaces | Where-Object { -not $_.qualifies -and $_.category -eq 'Private' })) {
-        Write-Note ('  Not opened on "{0}": {1}.' -f $i.alias, $i.reason)
-    }
-    Write-Note '  These rules that open SSH more widely will be switched off:'
-    foreach ($r in @($Facts.ssh_open_rules)) { Write-Note ('    "{0}" ({1})' -f $r.display_name, $r.name) }
-    if (@($Facts.ssh_open_rules | Where-Object { $_.name -eq $SshDefaultRule }).Count -eq 0) {
-        Write-Note ('    {0}, Windows'' own OpenSSH rule (it opens every network), once it exists' -f $SshDefaultRule)
-    }
+    Show-SshPlan $Facts.ssh_interfaces $Facts.ssh_open_rules $State.Ssh $KeyInfo
     if (-not $State.PerfGroup) { Write-Note ('- Add {0} to the "Performance Log Users" group (lets PresentMon run without admin).' -f $OwnerInfo.Name) }
     Write-Note '- Create C:\kairo with an empty code folder C:\kairo\src. Administrators and SYSTEM have full control;'
     Write-Note '  you can read everything, and your own programs can write only C:\kairo\logs, \state and \build.'
@@ -2111,16 +2136,16 @@ function Read-Consent {
     try {
         $answer = Read-Host 'Type Y and press Enter to start (anything else stops without changing anything)'
     } catch {
-        Write-Problem 'This window cannot ask questions. Run the command in Terminal (Admin), or add -Yes.'
+        Write-Problem ('This window cannot ask questions. ' + $HowToOpen)
         return $false
     }
     return ([string] $answer).Trim().ToUpperInvariant() -eq 'Y'
 }
 
-function Show-Done($Report) {
-    $ips = @($Report.network.private_ipv4)
+function Show-Result([string[]] $Ips, [string] $HostKey) {
+    # The top of the DONE screen: what went wrong, if anything, and the lines the Mac needs to connect.
     $ip = '(none on a Private network yet)'
-    if ($ips.Count -gt 0) { $ip = $ips -join ', ' }
+    if ($Ips.Count -gt 0) { $ip = $Ips -join ', ' }
     $failed = @($Ctx.Steps | Where-Object { -not $_.ok })
     Write-Line ''
     Write-Host '==============================================================================' -ForegroundColor Green
@@ -2137,25 +2162,28 @@ function Show-Done($Report) {
         Write-Host ' Warnings from earlier in the run (ATTENTION):' -ForegroundColor Yellow
         foreach ($n in $notes) { Write-Host ('   - {0}' -f $n) -ForegroundColor Yellow }
     }
-    $hostKey = [string] $Report.ssh.host_key_fingerprint
-    if (-not $hostKey) { $hostKey = '(missing: SSH is not set up yet)' }
+    if (-not $HostKey) { $HostKey = '(missing: SSH is not set up yet)' }
     Write-Line ''
     Write-Line ('   PC name : {0}' -f $env:COMPUTERNAME)
     Write-Line ('   IP      : {0}' -f $ip)
     Write-Line ('   User    : {0}' -f $env:USERNAME)
-    Write-Line ('   Host key: {0}' -f $hostKey)
+    Write-Line ('   Host key: {0}' -f $HostKey)
     Write-Line ''
     Write-Line ' Send Claude these four lines. The host key lets the Mac check that it really talks to this PC.'
     if ($Ctx.SshLeftOff) {
         Write-Host ' SSH was switched OFF again because its step had a problem, so nothing can log in. Tell Claude.' -ForegroundColor Yellow
     }
-    $sacState = [string] $Report.smart_app_control.state
-    if (-not $sacState) { $sacState = 'unknown' }
-    Write-Line (' Smart App Control is: {0}. Tell Claude what Start > "Smart App Control" shows too (SETUP.md step 6).' -f $sacState)
-    if ($ips.Count -eq 0) {
+    if ($Ips.Count -eq 0) {
         Write-Line ' No Private network was found: set your connection to Private (SETUP.md step 2), then run the'
         Write-Line ' same command again. SSH only opens on networks that were Private when the setup ran.'
     }
+}
+
+function Show-Done($Report) {
+    Show-Result @($Report.network.private_ipv4) ([string] $Report.ssh.host_key_fingerprint)
+    $sacState = [string] $Report.smart_app_control.state
+    if (-not $sacState) { $sacState = 'unknown' }
+    Write-Line (' Smart App Control is: {0}. Tell Claude what Start > "Smart App Control" shows too (SETUP.md step 6).' -f $sacState)
     if ($Ctx.Transcript) { Write-Line (' The full log is in {0}' -f $Ctx.Transcript) }
     Write-Line ''
     if (Test-InSsh) {
@@ -2169,16 +2197,34 @@ function Show-Done($Report) {
     Write-Host '==============================================================================' -ForegroundColor Green
 }
 
+function Invoke-SshOnly($KeyInfo) {
+    # A new Mac: Install-SshServer and nothing else. Unlike the full setup it runs no program from your folders,
+    # compiles nothing in your TEMP and keeps no log.
+    Write-Line ''
+    Write-Line 'This lets a new Mac log in to this PC. It will change:'
+    Show-SshPlan @(Get-SshInterface) @(Get-SshOpenRule) (Get-SshCapabilityState) $KeyInfo
+    Write-Note '- The Mac you used before can no longer log in: the new key replaces its key.'
+    Write-Line ''
+    Write-Line 'It changes nothing else.'
+    Write-Line ''
+    if (-not (Read-Consent)) { Write-Line 'Stopped. Nothing was changed.'; return }
+    Invoke-Step 'Set up the OpenSSH server (keys only, Private network only)' { Install-SshServer $KeyInfo }
+    Show-Result @((Get-NetworkFacts).private_ipv4) (Get-HostKeyFingerprint)
+    Write-Line ''
+    Write-Host ' That is all: tell Claude it is done. You can close this window.' -ForegroundColor Cyan
+    Write-Host '==============================================================================' -ForegroundColor Green
+}
+
 function Invoke-Bootstrap {
     Write-Line ''
     Write-Host ('Kairo PC setup ({0}) - {1}' -f $BootstrapVersion, $RepoUrl) -ForegroundColor Cyan
 
     # ---- Checks that change nothing ------------------------------------------------------------------------
     if ($env:OS -ne 'Windows_NT') { Write-Problem 'This script only runs on Windows.'; return }
-    if ($PSVersionTable.PSEdition -eq 'Core') { Write-Problem 'Please run this in Windows PowerShell 5.1 (Terminal (Admin) opens it by default), not PowerShell 7.'; return }
+    if ($PSVersionTable.PSEdition -eq 'Core') { Write-Problem ('Please run this in Windows PowerShell 5.1, not PowerShell 7. ' + $HowToOpen); return }
     if (-not [Environment]::Is64BitProcess) { Write-Problem 'Please use the normal 64-bit Windows PowerShell, not the (x86) one.'; return }
     if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Problem ('PowerShell runs in {0} mode here (a security policy), so the setup cannot run. Tell Claude.' -f $ExecutionContext.SessionState.LanguageMode); return }
-    if (-not (Test-IsElevated)) { Write-Problem 'This window is not running as administrator. Right-click Start, choose "Terminal (Admin)", click Yes, and paste the command again.'; return }
+    if (-not (Test-IsElevated)) { Write-Problem ('This window is not running as administrator. ' + $HowToOpen); return }
     try {
         $keyInfo = ConvertTo-KairoKey $MacKey
     } catch {
@@ -2193,6 +2239,7 @@ function Invoke-Bootstrap {
         Write-Note 'Run the command from your own Windows account (your account must be an administrator). Nothing was changed.'
         return
     }
+    if ($SshOnly) { Invoke-SshOnly $keyInfo; return }
     $Ctx.Winget = Get-WingetExe
     if (-not $Ctx.Winget) {
         Write-Problem 'winget (Microsoft''s package manager) is missing. Open the Microsoft Store, update "App Installer", then run the command again.'

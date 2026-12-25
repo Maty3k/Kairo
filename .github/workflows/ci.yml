@@ -258,13 +258,14 @@ jobs:
           }
           if ($bad -gt 0) { exit 1 }
 
-      # PowerShell 7 lists the user's Documents\PowerShell\Modules first and loads a module from it on
-      # a command's first use, so the elevated scripts may run no command before they set PSModulePath.
+      # PowerShell lists the user's module folder in Documents first and loads a module from it on a
+      # command's first use, so the elevated scripts may run no command before they set PSModulePath.
+      # tools/mac/pc puts reset.ps1 in front of stub.ps1 and git-service.ps1.
       - name: The elevated scripts run no command before PSModulePath is admin-only
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in 'tools/mac/remote/stub.ps1', 'tools/mac/remote/git-service.ps1') {
+          foreach ($f in 'tools/mac/remote/reset.ps1', 'tools/pc/bootstrap.ps1') {
             $t = $null; $e = $null
             $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$t, [ref]$e)
             $set = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:PSModulePath' }, $true)
