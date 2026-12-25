@@ -15,8 +15,9 @@ run starts the testbed on the monitor, records it with FFmpeg into AMF and has k
 the clip, all in the folder <logs>\\<run id>. --run-id is the job's own id. Only borderless runs
 in this version. --oled is refused: the OLED shows moving content only, never a capture's.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
-3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, a missing
-program), 4 the encoder's read-back failed, 5 internal.";
+3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, unsteady frames,
+a window over the testbed's with ddagrab, a missing program), 4 the encoder's read-back failed,
+5 internal.";
 
 /// The verify profile the clip is judged by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +67,8 @@ impl Output {
 pub enum Capture {
     /// `gfxcapture` by the testbed's window handle: Windows.Graphics.Capture.
     Gfx,
-    /// `ddagrab` cropped to the testbed's client area: Desktop Duplication (risk 14's fallback).
+    /// `ddagrab`, Desktop Duplication (risk 14's fallback): the testbed's client area, with
+    /// whatever lies over it.
     Dda,
 }
 
