@@ -355,6 +355,12 @@ fn go(config: &Config, log: &mut Log) -> Result<(), Stop> {
     if config.stop_on_stdin_eof {
         kairo_window::stdin::watch_eof(Arc::clone(&stdin_eof));
     }
+    if config.topmost && !window.keep_on_top() {
+        return Err(Stop(
+            exit::DEVICE,
+            "the window can't be kept on top".to_owned(),
+        ));
+    }
     if config.activate {
         if !wait_for_foreground_lock(&window, &stdin_eof, log) {
             return Ok(());

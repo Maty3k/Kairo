@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Phase 2 (docs/research/16-verify-testbed/README.md §8.3): after 3 s, whether the testbed
-//! presents steadily and its display shows frames at the refresh, judged from its log over the
-//! last second of frames. A display that has gone dark gives no display times, and nothing wakes
+//! Phase 2 (docs/research/16-verify-testbed/README.md §8.3): whether the testbed presents
+//! steadily and its display shows frames at the refresh, judged from its log over the last
+//! second of frames: 3 s after it was ready, then every second until one is steady or the
+//! phase's limit has passed. So a few late frames while Windows settles the new window cost a
+//! second, not the run. A display that has gone dark gives no display times, and nothing wakes
 //! it: the harness stops with "display off" (exit 3).
+
+use std::cmp::Reverse;
+use std::time::Duration;
 
 use kairo_core::testbed_log::{TestbedLog, TestbedRecord};
 
+use crate::outcome::{self, Outcome};
+use crate::phases::{Phase, exit};
+
+/// How long the testbed settles before its first judgement, in seconds.
+pub const SETTLE_S: u32 = 3;
 /// How far the median step per frame may be from the frame period, as a share.
 pub const STEP_TOLERANCE: f64 = 0.01;
 /// The most frames in the window that may be missed, as a share.
@@ -49,13 +59,28 @@ pub struct Steady {
     pub misses: usize,
 }
 
+/// A second that wasn't steady: why, and its frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsteady {
+    /// Why.
+    pub reason: &'static str,
+    /// The frames due in it.
+    pub due: u64,
+    /// Those that missed their vblank, or aren't in the log yet.
+    pub missed: u64,
+    /// Those with a display time.
+    pub shown: u64,
+}
+
 /// The judgement.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Judgement {
     /// Steady: go on to the capture.
     Steady(Steady),
-    /// The display is off, or the testbed isn't steady (exit 3): why.
-    Off(&'static str),
+    /// Not this second; a later one may be.
+    Unsteady(Unsteady),
+    /// No second can be judged: the display gives no vblank times (exit 3).
+    NoClock,
     /// The testbed ended its log, with this reason.
     Ended(String),
 }
@@ -80,7 +105,7 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
                         .map_or("", |(_, v)| v.as_str());
                     return Judgement::Ended(reason.to_owned());
                 }
-                "no_vblank_timing" => return Judgement::Off("display off: no vblank timing"),
+                "no_vblank_timing" => return Judgement::NoClock,
                 "no_frame_statistics" => no_statistics = true,
                 _ => {}
             }
@@ -89,7 +114,12 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
     let fps = log.header.fps.max(1) as usize;
     let frames: Vec<_> = log.frames().filter(|f| f.frame >= 1).collect();
     if frames.len() < fps {
-        return Judgement::Off("display off: too few frames");
+        return Judgement::Unsteady(Unsteady {
+            reason: "display off: too few frames",
+            due: fps as u64,
+            missed: (fps - frames.len()) as u64,
+            shown: frames.iter().filter(|f| f.display_hns.is_some()).count() as u64,
+        });
     }
     let window = &frames[frames.len() - fps..];
     let (first, last) = (window[0].frame, window[window.len() - 1].frame);
@@ -98,8 +128,17 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
         .iter()
         .filter(|r| matches!(r, TestbedRecord::Miss(n, _) if (first..=last).contains(n)))
         .count();
+    let shown = window.iter().filter(|f| f.display_hns.is_some()).count();
+    let unsteady = |reason| {
+        Judgement::Unsteady(Unsteady {
+            reason,
+            due: last - first + 1,
+            missed: misses as u64,
+            shown: shown as u64,
+        })
+    };
     if misses as f64 > MISSED_MAX * window.len() as f64 {
-        return Judgement::Off("the testbed misses frames");
+        return unsteady("the testbed misses frames");
     }
     let step_hns = f64::from(k) * 1e10 / log.header.refresh_mhz.max(1) as f64;
     let off = |median: f64| (median - step_hns).abs() > STEP_TOLERANCE * step_hns;
@@ -116,9 +155,8 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
     let presents = steps(&|i| Some(window[i].present_hns));
     let present_median = median(presents);
     if off(present_median) {
-        return Judgement::Off("the testbed doesn't present at the frame rate");
+        return unsteady("the testbed doesn't present at the frame rate");
     }
-    let shown = window.iter().filter(|f| f.display_hns.is_some()).count();
     let display_share = shown as f64 / window.len() as f64;
     let mut steady = Steady {
         basis: Basis::Present,
@@ -132,19 +170,88 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
         return Judgement::Steady(steady);
     }
     if display_share < DISPLAY_SHARE_MIN {
-        return Judgement::Off("display off: too few display times");
+        return unsteady("display off: too few display times");
     }
     let displays = steps(&|i| window[i].display_hns);
     if displays.is_empty() {
-        return Judgement::Off("display off: too few display times");
+        return unsteady("display off: too few display times");
     }
     let display_median = median(displays);
     if off(display_median) {
-        return Judgement::Off("display off: display times don't advance at the refresh");
+        return unsteady("display off: display times don't advance at the refresh");
     }
     steady.basis = Basis::Display;
     steady.median_step_hns = display_median;
     Judgement::Steady(steady)
+}
+
+/// What the harness does next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next {
+    /// Look again shortly.
+    Wait,
+    /// Start the capture.
+    Capture(Steady),
+    /// Stop the run.
+    Stop(Outcome),
+}
+
+/// The warm-up so far: the seconds judged, none of them steady.
+#[derive(Debug, Default)]
+pub struct WarmUp {
+    /// How many judgements have been made, those of a log that didn't read included.
+    judged: u32,
+    unsteady: Vec<Unsteady>,
+}
+
+impl WarmUp {
+    /// What to do `elapsed` after the testbed was ready, its log judged as `judgement` (`None`:
+    /// it doesn't read). What ends the run ends it at once; the rest waits for the next second.
+    pub fn next(&mut self, elapsed: Duration, judgement: Option<Judgement>) -> Next {
+        let due = elapsed >= Duration::from_secs((SETTLE_S + self.judged).into());
+        let over = elapsed >= Duration::from_secs(Phase::Warmup.limit_s(0).into());
+        match judgement {
+            Some(Judgement::Ended(reason)) => return Next::Stop(outcome::testbed_ended(&reason)),
+            Some(Judgement::NoClock) => {
+                let reason = "display off: no vblank timing";
+                return Next::Stop(Outcome::new(exit::REFUSED, reason));
+            }
+            _ if !due => return Next::Wait,
+            Some(Judgement::Steady(steady)) => return Next::Capture(steady),
+            Some(Judgement::Unsteady(second)) => self.unsteady.push(second),
+            None => {}
+        }
+        self.judged += 1;
+        if over {
+            Next::Stop(self.refusal())
+        } else {
+            Next::Wait
+        }
+    }
+
+    /// Why no second was steady: the last one's reason, with its figures and the best one's.
+    fn refusal(&self) -> Outcome {
+        // The fewest missed, then the most shown.
+        let best = self
+            .unsteady
+            .iter()
+            .min_by_key(|s| (s.missed, Reverse(s.shown)));
+        let (Some(last), Some(best)) = (self.unsteady.last(), best) else {
+            return Outcome::new(exit::FAILED, "the testbed's log doesn't read");
+        };
+        let figures = |s: &Unsteady| {
+            format!(
+                "{} frames due, {} missed, {} displayed",
+                s.due, s.missed, s.shown
+            )
+        };
+        Outcome::new(exit::REFUSED, last.reason).with(format!(
+            "{} in the last second; {} in the best of {}",
+            figures(last),
+            figures(best),
+            self.unsteady.len()
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +288,15 @@ mod tests {
         }
     }
 
+    fn unsteady(reason: &'static str, due: u64, missed: u64, shown: u64) -> Judgement {
+        Judgement::Unsteady(Unsteady {
+            reason,
+            due,
+            missed,
+            shown,
+        })
+    }
+
     #[test]
     fn a_steady_run_is_judged_by_its_display_times() {
         for (fps, k) in [(180, 1), (90, 2), (60, 3)] {
@@ -198,10 +314,8 @@ mod tests {
             let display = 10_000_000 + (n as f64 * 1.02 * 1e10 / 179_960.0).round() as i64;
             Some(format!("f {n} {} {} {display}\n", words[2], words[3]))
         });
-        assert_eq!(
-            judge(&skewed, 1),
-            Judgement::Off("display off: display times don't advance at the refresh")
-        );
+        let reason = "display off: display times don't advance at the refresh";
+        assert_eq!(judge(&skewed, 1), unsteady(reason, 180, 0, 180));
     }
 
     #[test]
@@ -216,7 +330,7 @@ mod tests {
         let text = dark.to_text().replace("e no_frame_statistics\n", "");
         assert_eq!(
             judge(&TestbedLog::parse(&text).unwrap(), 1),
-            Judgement::Off("display off: too few display times")
+            unsteady("display off: too few display times", 180, 0, 0)
         );
         let clockless = log(
             180,
@@ -224,27 +338,25 @@ mod tests {
             "e no_frame_statistics\ne no_vblank_timing\n",
             |_, l| Some(l),
         );
-        assert_eq!(
-            judge(&clockless, 1),
-            Judgement::Off("display off: no vblank timing")
-        );
+        assert_eq!(judge(&clockless, 1), Judgement::NoClock);
     }
 
     #[test]
     fn misses_few_frames_and_an_end() {
-        // 3 of the last 180 frames missed (2%).
+        // 3 frames missed among the last 180 presented (2%).
         let missing = log(180, 540, "", |n, line| match n {
             500..=502 => Some(format!("m {n} vblank\n")),
             _ => Some(line),
         });
         assert_eq!(
             judge(&missing, 1),
-            Judgement::Off("the testbed misses frames")
+            unsteady("the testbed misses frames", 183, 3, 180)
         );
+        // Frame 0 isn't judged.
         let short = log(180, 100, "", |_, l| Some(l));
         assert_eq!(
             judge(&short, 1),
-            Judgement::Off("display off: too few frames")
+            unsteady("display off: too few frames", 180, 81, 99)
         );
         let ended = log(180, 540, "e end reason=hdr_changed\n", |_, l| Some(l));
         assert_eq!(judge(&ended, 1), Judgement::Ended("hdr_changed".to_owned()));
@@ -253,5 +365,94 @@ mod tests {
         let torn = TestbedLog::parse(&text).unwrap();
         assert!(torn.torn_tail());
         assert_eq!(steady(&judge(&torn, 1)).frames, 180);
+    }
+
+    /// Looks every 100 ms, as the harness does, until the warm-up is over: when that was, how
+    /// many judgements were made, and what came of it.
+    fn warm_up(judgement: impl Fn(u64) -> Option<Judgement>) -> (u64, u32, Next) {
+        let mut warm_up = WarmUp::default();
+        for ms in (0..60_000).step_by(100) {
+            let next = warm_up.next(Duration::from_millis(ms), judgement(ms));
+            if next != Next::Wait {
+                return (ms, warm_up.judged, next);
+            }
+        }
+        panic!("the warm-up never ended");
+    }
+
+    #[test]
+    fn the_capture_starts_at_the_first_steady_second() {
+        let good = judge(&log(180, 540, "", |_, l| Some(l)), 1);
+        let missing = || Some(unsteady("the testbed misses frames", 182, 2, 180));
+        // Steady from the start: after the settling time, and no later.
+        let (ms, judged, next) = warm_up(|_| Some(good.clone()));
+        assert_eq!((ms, judged), (3_000, 0));
+        assert_eq!(next, Next::Capture(steady(&good)));
+        // Two late frames in the third second cost one second, not the run.
+        let (ms, judged, next) = warm_up(|ms| {
+            if ms < 3_700 {
+                missing()
+            } else {
+                Some(good.clone())
+            }
+        });
+        assert_eq!((ms, judged), (4_000, 1));
+        assert_eq!(next, Next::Capture(steady(&good)));
+        // The last second allowed can still be the steady one.
+        let (ms, _, next) = warm_up(|ms| {
+            if ms < 9_100 {
+                missing()
+            } else {
+                Some(good.clone())
+            }
+        });
+        assert_eq!((ms, next), (10_000, Next::Capture(steady(&good))));
+    }
+
+    #[test]
+    fn a_refusal_carries_its_figures() {
+        // The fifth second judged is the best; the display then goes dark.
+        let (ms, judged, next) = warm_up(|ms| {
+            Some(match ms / 1_000 {
+                0..=6 => unsteady("the testbed misses frames", 185, 5, 180),
+                7 => unsteady("the testbed misses frames", 182, 2, 179),
+                _ => unsteady("display off: too few display times", 182, 2, 12),
+            })
+        });
+        assert_eq!((ms, judged), (10_000, 8));
+        let Next::Stop(o) = next else {
+            panic!("{next:?}")
+        };
+        assert_eq!(o.code, exit::REFUSED);
+        assert_eq!(
+            o.text(),
+            "display off: too few display times: 182 frames due, 2 missed, 12 displayed in the \
+             last second; 182 frames due, 2 missed, 179 displayed in the best of 8"
+        );
+    }
+
+    #[test]
+    fn what_ends_the_run_ends_it_at_once() {
+        let stop = |judgement: Option<Judgement>| match warm_up(|_| judgement.clone()) {
+            (ms, _, Next::Stop(o)) => (ms, o.code, o.text()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            stop(Some(Judgement::Ended("hdr_changed".to_owned()))),
+            (0, exit::REFUSED, "the monitor's HDR changed".to_owned())
+        );
+        assert_eq!(
+            stop(Some(Judgement::NoClock)),
+            (0, exit::REFUSED, "display off: no vblank timing".to_owned())
+        );
+        // A log that never reads isn't the PC refusing.
+        assert_eq!(
+            stop(None),
+            (
+                10_000,
+                exit::FAILED,
+                "the testbed's log doesn't read".to_owned()
+            )
+        );
     }
 }

@@ -9,6 +9,8 @@
 # A copy older than the job's start (from C:\kairo\logs\<Id>.result.json) is refused, so a failed
 # job never passes off an earlier run's file. Nothing in the logs folder is created, renamed or
 # deleted. Refuses while the PC is busy unless --force.
+# A fourth mode, Logs: the end of what a run's programs wrote, for a run that didn't pass. The
+# names are a fixed list too; each file is checked as a report is, and cut to its last 1 MiB.
 
 Assert-PcIdle 'harness fetch'
 
@@ -92,6 +94,34 @@ if ($Pc['Clip']) {
     } finally {
         if ($null -ne $stream) { $stream.Dispose() }
     }
+    Exit-Pc 0
+}
+
+if ($Pc['Logs']) {
+    # One that isn't there (the run didn't get that far) or can't be read doesn't stop the rest.
+    $fetched = 0
+    foreach ($name in @('testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')) {
+        $path = Join-Path $folder $name
+        if (-not (Assert-Fresh $path $name)) { continue }
+        try {
+            $tail = Get-TailText -Path $path -Lines 1000000 -MaxBytes 1048576
+        } catch {
+            Say ('not read: ' + $name + ' (' + $_.Exception.Message + ')')
+            continue
+        }
+        if ($tail.Shown -eq 0) { continue }
+        $text = $tail.Text + "`n"
+        $note = 'whole'
+        if ($tail.Cut) {
+            $note = 'cut to its last ' + $tail.Shown + ' lines, of ' + $tail.Bytes + ' bytes'
+            $text = '# ' + $name + ': ' + $note + "`n" + $text
+        }
+        $key = $name.Replace('.', '_')
+        Send-KV $key ([Convert]::ToBase64String($Utf8NoBom.GetBytes($text)))
+        Say ('fetched ' + $name + ' (' + $note + ')')
+        $fetched++
+    }
+    if ($fetched -eq 0) { Say ('no logs in ' + $id) }
     Exit-Pc 0
 }
 

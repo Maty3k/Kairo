@@ -220,7 +220,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
 | `kairo-verify` | lib + bin | forbidden | `serde`, `serde_json`, `kairo-core`; Windows only: `ffmpeg-next` =9.0.0 (`default-features = false`, `codec`, `format`) and `ffmpeg-sys-next` =9.0.1 (`default-features = false`, `avcodec`, `avformat`, as the M0 `ffcheck` prototype does: its defaults would add avdevice, avfilter, swresample and swscale through feature unification). Feature `dev-tools` (default) | `mp4/`, `h264.rs`, `aac.rs`, `decode/{linked,cli,synthetic}.rs`, `analyze/{barcode,flash,cadence,bars,levels,hdr,tones,av,routing,cue}.rs`, `checks/`, `profile.rs`, `report.rs`, `synth.rs` (incl. I_PCM), `mutate.rs`, `corpus.rs` |
 | `kairo-testbed` | bins `testbed`, `kairo-tone` | only in `gpu`, `audio`, `platform`, with `// SAFETY:` (CL:32) | `windows` =0.62.2, `wasapi` =0.26.0, `kairo-core`, `kairo-display`, `serde_json` | window, swap chain, pacing, renderer, beeps, logs |
 | `kairo-display` | lib | only in `platform` | `windows` =0.62.2 | QueryDisplayConfig: device path → GDI name → HMONITOR → rect, refresh, HDR state → adapter LUID → DXGI index and vendor:device (R08 §7.2–7.3) |
-| `kairo-harness` | bin | only in `platform`, with `// SAFETY:`: `GetDiskFreeSpaceExW`, `SetThreadExecutionState`, and a Toolhelp `TH32CS_SNAPPROCESS` snapshot matched by image name (allowed, ci:58). It opens no other process | `kairo-core`, `kairo-display`, `serde_json`, `windows` =0.62.2 | verbs `run`, `corpus`, `probe`, `displays` |
+| `kairo-harness` | bin | only in `platform`, with `// SAFETY:`: `GetDiskFreeSpaceExW`, `SetThreadExecutionState`, and a Toolhelp `TH32CS_SNAPPROCESS` snapshot matched by image name (allowed, ci:58). It opens no other process. For `ddagrab`, the place of the windows above the testbed's (§8.4) | `kairo-core`, `kairo-display`, `serde_json`, `windows` =0.62.2 | verbs `run`, `corpus`, `probe`, `displays` |
 
 - **Windows-only crates** build a stub `main` elsewhere, as devrun does.
 - **Linux CI** adds `-p kairo-verify` to its test step (ci:50).
@@ -268,7 +268,7 @@ kairo_core::testsig (pattern v1: Scene(N) = solid rects + 1-D bands + texture ba
 
 ### 4.1 Window modes
 
-- **Borderless (default).** A `WS_POPUP` window covering the monitor's rect, shown with `SW_SHOWNOACTIVATE`. Window capture needs no focus.
+- **Borderless (default).** A `WS_POPUP` window covering the monitor's rect, shown with `SW_SHOWNOACTIVATE`. Window capture needs no focus. With `--topmost`, as in every harness run, it is also on top of the other windows; a notification can still lie over it.
 - **Windowed.** A framed window of client `--size` (default 1280×720), centred on the monitor. The window, frame included, must fit on the monitor (else exit 2), so the pattern never spills onto a neighbouring screen.
 - **Exclusive.** It needs keyboard focus: `SetFullscreenState` fails with `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` when "the output window does not have keyboard focus" (MS). So exclusive implies `--activate`, then:
   1. `SetFullscreenState(TRUE, output)` on the `IDXGIOutput` whose `Monitor` equals the HMONITOR;
@@ -399,8 +399,8 @@ e <name> [k=v …]   (ready, activate result=ok|failed, fse result=ok|failed, fu
 ### 4.10 CLI, ready file and exit codes
 
 ```
-testbed.exe --monitor <monitorDevicePath> [--mode borderless|windowed|exclusive] [--size WxH] [--activate]
-            [--fps N] [--pace vsync|timer] [--seconds S] [--pattern full|motion] [--load scroll|churn|none]
+testbed.exe --monitor <monitorDevicePath> [--mode borderless|windowed|exclusive] [--size WxH] [--topmost]
+            [--activate] [--fps N] [--pace vsync|timer] [--seconds S] [--pattern full|motion] [--load scroll|churn|none]
             [--hdr auto|off] [--hdr-patches] [--beep on|off] [--run-tag 0..127] [--log FILE] [--ready FILE]
             [--stop-on-stdin-eof]
 ```
@@ -799,12 +799,12 @@ Structure checks without a real-file extra are covered by the in-code builder (�
 
 ```json
 {"id":"harness-<stamp>","cmd":["C:\\kairo\\bin\\current\\kairo-harness.exe","run","--run-id","harness-<stamp>",
- "--monitor","<180 Hz device path>","--testbed-fps","180","--mode","borderless","--output","1920x1080@60",
+ "--monitor","<180 Hz device path>","--mode","borderless","--output","1920x1080@60",
  "--seconds","30","--profile","capture","--capture","gfxcapture","--loglevel","debug"],
  "cwd":"C:\\kairo\\logs","max_seconds":240,"abort_on_input":true,"window":"hidden"}
 ```
 
-`<stamp>` is `yyyyMMdd-HHmmss` UTC, and `--run-id` repeats the job's id, which names the run folder: the harness refuses any other form, and a folder that exists already (exit 2). `--seconds` takes 5 to 60, and `max_seconds` is S + 210. This version runs `--mode borderless` only: exclusive needs `--activate`'s idle wait of at least 205 s, and a windowed capture of the window frame is unverified; gate 2 needs neither.
+`<stamp>` is `yyyyMMdd-HHmmss` UTC, and `--run-id` repeats the job's id, which names the run folder: the harness refuses any other form, and a folder that exists already (exit 2). `--seconds` takes 5 to 60, and `max_seconds` is S + 210. `--testbed-fps` is there only when it was asked for: without it the harness takes the monitor's own refresh rate, so one that runs at 170 or 175 Hz isn't refused. This version runs `--mode borderless` only: exclusive needs `--activate`'s idle wait of at least 205 s, and a windowed capture of the window frame is unverified; gate 2 needs neither.
 
 The schema is M0's (M0:72, core/job.rs:37). devrun stops the whole job tree on owner input or on time (devrun/run.rs:187–203). It waits for every process of the job to exit, so the harness kills any leftover child before it exits.
 
@@ -813,15 +813,15 @@ The schema is M0's (M0:72, core/job.rs:37). devrun stops the whole job tree on o
 | Phase | What | Limit | Typical [Estimate] |
 |---|---|---|---|
 | 0 setup | Run folder `harness-<stamp>\` first, so every later way out leaves `harness.json`; no error dialogs for the children (`SetErrorMode`); hold `ES_DISPLAY_REQUIRED`; prune to the newest 5; ≥2 GB free (`GetDiskFreeSpaceExW`); refuse if any process named `ffmpeg.exe` is running (a Toolhelp snapshot by name; one session at a time, M1:94); FFmpeg, its pin file, the testbed and kairo-verify present; resolve device path → rect, refresh, HDR (exit 3 if HDR), LUID → DXGI index and vendor:device (and, for `ddagrab`, the DXGI output index); pick a run tag; write `expect.json` | 5 s | <1 s |
-| 1 testbed | `testbed.exe --monitor … --mode borderless --fps 180 --seconds S+120 --stop-on-stdin-eof --run-tag T --log testbed.log --ready ready.json --beep off` (stdin piped; `--beep on` and `kairo-tone` beside it with `--voice`); wait for `ready.json`, check it (its pid, the LUID, BGRA, the refresh, the mode and rate) and the log's header. S + 120 s outlasts phases 1–4 | 15 s | 1–2 s |
-| 2 warm-up | A fixed 3 s, then one judgement from the log over the last second of frames: no `e no_vblank_timing`; ≤1% of them missed; presents a frame period apart ±1% (median); and, without `e no_frame_statistics`, display times on ≥90% of them a frame period apart ±1%. Else exit 3, "display off" | 3 s | 3 s |
+| 1 testbed | `testbed.exe --monitor … --mode borderless --topmost --fps 180 --seconds S+120 --stop-on-stdin-eof --run-tag T --log testbed.log --ready ready.json --beep off` (stdin piped; `--beep on` and `kairo-tone` beside it with `--voice`); wait for `ready.json`, check it (its pid, the LUID, BGRA, the refresh, the mode and rate) and the log's header. S + 120 s outlasts phases 1–4 | 15 s | 1–2 s |
+| 2 warm-up | A judgement from the log 3 s after the testbed was ready, then one every second until one is steady, each over the last second of frames: ≤1% of them missed; presents a frame period apart ±1% (median); and, without `e no_frame_statistics`, display times on ≥90% of them a frame period apart ±1%. So a few late frames while Windows settles the window cost a second, not the run. None steady by 10 s: exit 3 with the last second's reason ("display off" among them) and the frames due, missed and displayed, in it and in the best second. `e no_vblank_timing` ("display off") refuses at once | 10 s | 3 s |
 | 3 capture | §8.4, `-t S`, killed 30 s after the expected end | S + 30 s | 32 s |
 | 4 stop | Close the testbed's stdin, wait for `e end`, kill after 5 s | 5 s | <1 s |
 | 5 verify | `kairo-verify check capture.mp4 --profile capture\|smoke --expect expect.json --testbed-log testbed.log --json verify.json --summary verify.txt` | 120 s | 10–15 s |
 | 6 report | `harness.json`: phase times, exit codes, the adapter check, the read-back table (§8.5), the FFmpeg pin from `KAIRO-PIN.json` and its licence, verify's verdict; the summary on stdout (the job's `out.log`) | — | <1 s |
 
 - The harness exits **0 whenever a report exists**: gate 2's check is the report, not a pass (M1:27). kairo-verify's exit 3 with a report whose verdict is `error` is a report too.
-- **Other exit codes:** 1 a component failed or timed out · 2 usage · 3 environment refused (monitor not found, OLED, HDR, disk, another ffmpeg, display off) · 4 encoder read-back failed (adapter mismatch, a missing device, AMF or NV12 line, an unused option) · 5 internal.
+- **Other exit codes:** 1 a component failed or timed out · 2 usage · 3 environment refused (monitor not found, OLED, HDR, disk, another ffmpeg, display off, unsteady frames, a window over the testbed's with `ddagrab`) · 4 encoder read-back failed (adapter mismatch, a missing device, AMF or NV12 line, an unused option) · 5 internal.
 
 ### 8.4 Capture command
 
@@ -846,8 +846,12 @@ ffmpeg.exe -hide_banner -nostdin -loglevel debug -n
 | `setparams`, `-pix_fmt nv12` | §2 item 5: the only way the CLI tags primaries and transfer on 9.0.2; NV12 stated, not negotiated |
 | `-use_editlist 0 +faststart -bf 0 -g 60`, every AMF option listed | PLAN:166, PLAN:179, CB:483–488; peak 40 Mbps ≤ 50 (CL:31). The AMF options and the BT.709 tags come from `kairo_core::ffmpeg_cli`, which `corpus build` uses too, so the PC corpus and the capture give AMF the same; only the capture converts BGRA to NV12, so the corpus, whose NV12 comes from `synth`, doesn't test that step (§9 plans a Mac rehearsal of it, not built yet); `-n`, since the folder is new |
 | Video only | Stereo Mix stays off (M1:187) |
-| `ddagrab` fallback (risk 14) | `ddagrab=output_idx=<from kairo-display>:framerate=360:draw_mouse=0:offset_x=…:offset_y=…:video_size=<testbed client rect>`. Its defaults are 30 fps with the cursor drawn, its pts are arrival times (vsrc_ddagrab.c:112–117, :1161, :1232), and the crop keeps the rest of the owner's screen out of the clip (PLAN:154, CL:16). The harness refuses `ddagrab` without the crop |
+| `ddagrab` fallback (risk 14) | `ddagrab=output_idx=<from kairo-display>:framerate=360:draw_mouse=0:offset_x=…:offset_y=…:video_size=<testbed client rect>`. Its defaults are 30 fps with the cursor drawn, and its pts are arrival times (vsrc_ddagrab.c:112–117, :1161, :1232). The harness refuses it without the crop, but a borderless testbed's crop is the whole monitor, and `ddagrab` records whatever lies over it, notifications included (docs/research/01-video-capture.md:80): see below |
 
+- **`ddagrab` and other windows.** Before FFmpeg starts, every 250 ms while it records and once it has ended, the harness counts the windows that lie over the testbed's: above it in the z-order (`GetWindow`), shown (visible, and not cloaked as the shell's hidden windows are) and overlapping it. It asks each for its place, never its title, class or process. One at the start refuses the run before anything is recorded; one seen later deletes `capture.mp4`. Both exit 3, with the most seen at a time (`windows_over` in `harness.json`). If the test window itself went away, which bares the desktop, the clip goes too.
+  - A see-through overlay counts, since only its place is known.
+  - [Unverified] Whether the z-order shows notifications: before a `ddagrab` run, ask the owner to turn on Do not disturb (Kairo changes no Windows setting).
+  - A run that devrun stops can't delete its clip, which stays on the PC without a moov (§8.9).
 - **Expected result.** Content steps of 3 testbed frames, with a ±1 testbed-frame beat blip about every 25 s on a 179.96 Hz panel [Estimate]. That is ≪5 pp of judder and no drops, so the clip should pass `capture`.
 - **Optional, not a gate item.** `--capture-rate 90` sets `max_framerate=120` (8.33 ms, 1.5 refresh periods), which R08:415 says delivers 90/s at 180 Hz; the clip must fail `cadence.judder`. `max_framerate=90` would sit exactly on two refresh periods and undershoot like 180.
 
@@ -865,7 +869,7 @@ B-frame capability warnings are recorded but never fatal at `bf=0` (§7.2).
 
 ### 8.6 Outputs
 
-- `C:\kairo\logs\harness-<stamp>\` holds `harness.json`, `ready.json`, `testbed.log`, `expect.json`, `capture.mp4`, `ffmpeg.log`, `verify.json` and `verify.txt`.
+- `C:\kairo\logs\harness-<stamp>\` holds `harness.json`, `ready.json`, `testbed.log`, `expect.json`, `capture.mp4`, `ffmpeg.log`, `verify.json`, `verify.txt`, what the testbed and kairo-verify wrote to stderr (`testbed.err`, `verify.err`) and, with `--voice`, `tone.log` and `tone.err`.
 - devrun's `<id>.result.json` and the out/err logs sit beside the folder (M0:73).
 - `ffmpeg.log` (debug level) names the GPU model, a PC detail, and may carry paths, so it stays on the PC and in `.dogfood/`.
 - The gate report gets one line with the hardware class only (M1:209, PLAN:377), plus the read-back table.
@@ -873,7 +877,7 @@ B-frame capability warnings are recorded but never fatal at `bf=0` (§7.2).
 ### 8.7 `tools/mac/pc harness`
 
 ```
-pc harness capture [--monitor 180hz] [--seconds 30 | --smoke] [--testbed-fps 180] [--mode borderless]
+pc harness capture [--monitor 180hz] [--seconds 30 | --smoke] [--testbed-fps N] [--mode borderless]
                    [--capture gfxcapture|ddagrab] [--capture-rate 90] [--output 1080p60|1440p60]
                    [--loglevel debug|verbose] [--finishing] [--voice] [--fetch-clip] [--force]
 pc harness events
@@ -886,6 +890,7 @@ pc harness displays
 - **`probe`** writes one job of `kairo-harness probe --monitor <path> --pattern motion --seconds N -- <program args>`: start the testbed, wait for `ready.json`, run the probe from `C:\kairo\bin\current`, stop both (M1:28; a job holds one program, M0:72). Launcher work then never falls on counted `wgc-probe` days (M1:104).
 - It writes the job into `.dogfood/jobs/harness-<stamp>.json` and reuses `run`'s refusals and wait, plus one more: a fullscreen window in front refuses even with `--force`. The reports come back into `.dogfood/harness/<stamp>/`.
 - It fetches reports with a new read-only `remote/harness-fetch.ps1` (Base64 between markers); the clip only with `--fetch-clip`.
+- When a run didn't pass, or devrun stopped it, it then fetches the end of the programs' logs into the same folder: `testbed.log`, `ffmpeg.log`, `tone.log` and the `.err` files, at most 1 MiB each, and a file that was cut says so in its first line. That comes after the start → report time and changes no exit code. While the PC is busy, as after the owner's input, they stay there.
 - **Instant Replay.** Before each job it records, read-only: `encoder-usage.ps1 -Seconds 3` (once it exists, M1:17, M1:80) and CB:1066's registry hints, shown next to the verdict. It never toggles AMD's settings (CB:1066, M0:40, R08:776).
 - Right after the job it reads System events 4101 and 41 from the job's start to a minute after its end (read-only, `remote/harness-events.ps1`). Any of them is a P0: exit 7 before any report is fetched, stop and report (M1:204). The check never refuses. It is pending from before the job starts until it has covered the whole job (a job still running when the wait ends is checked by `pc harness events` once it has ended), and until then no capture starts. A job the PC refused before `\Kairo\Run` took it leaves nothing to check. Without a result, the check reads `kairo-devrun`'s log: a job it never started has nothing to check; one that ended without a result (a sign-out, a PC that went down) is covered up to its time limit and a minute after, plus the event 41 that Windows' next start logged, if the PC went down inside that window or up to 10 minutes after it, with no clean shutdown before (the 10 minutes cover a start time taken from the Mac's clock less a minute, after a lost SSH session). A P0 found also blocks every capture until the owner has seen it and said so; then `pc harness events --ack STAMP` clears it.
 - It prints the verdict, the failing checks and **start → report seconds**, gate 2's timing.
@@ -899,7 +904,7 @@ pc harness displays
 | Step | Time [Estimate] |
 |---|---|
 | `pc harness`: SSH, status, job file, start the task | 3–8 s |
-| Phases 0–2 | 5–6 s |
+| Phases 0–2 | 5–6 s, up to 7 s more while the testbed settles |
 | Capture with AMF open/close and the faststart rewrite | ≈32–33 s |
 | Testbed stop | <1 s |
 | `kairo-verify` (linked) | 10–15 s |
@@ -917,6 +922,7 @@ pc harness displays
 | AMF won't open | Exit 1, then `h264_mf`, checking which adapter it took (M1:205) |
 | Adapter mismatch, missing log line, unused option | Exit 4; nothing is verified |
 | Displays off (no display times) | Exit 3 "display off"; nothing wakes the screen |
+| No steady second within 10 s, or, with `ddagrab`, a window over the testbed's | Exit 3 with the counts behind it; no `ddagrab` clip is kept (§8.4) |
 | Focus refused (exclusive rows) | Testbed exit 5, reported as "not obtained"; then the one-click fallback (§4.1) |
 | Testbed missed >0.1% of vblanks | `source.stability` fails: rerun, and the capture isn't blamed |
 
@@ -1008,7 +1014,7 @@ Branches follow `m1/<slug>`; Conventional Commits with DCO; squash after CI (CL:
 | 11 | Beep scheduling through IAudioClock within ±1 ms [Estimate] | Every testbed log | Matters from M3 task 9 |
 | 12 | Audio leads of 1,025–2,047 samples, derived from source only (C6) | M3 task 9's real cuts (CB:1193) | Widen the window with evidence |
 | 13 | swscale's chroma vs the reference: 60.2 / 58.9 dB on the Mac with the §8.4 flags | The PC's first capture | Fit swscale's chroma response black-box from measured frames; never port swscale or OBS code |
-| 14 | `gfxcapture` window capture of a borderless flip-model window [Unverified] | The first harness run | `ddagrab`, cropped and without the cursor (§8.4) |
+| 14 | `gfxcapture` window capture of a borderless flip-model window [Unverified] | The first harness run | `ddagrab`, without the cursor, its clip kept only if no window lay over the testbed's (§8.4) |
 | 15 | Barcode at AMF low bitrates [Unverified; 24 u has ≥2× margin on VideoToolbox] | The PC corpus margins | Bigger cells (pattern v2) (M1:200) |
 | 16 | Real cue asset (M4), Reinhard variant (SP3) | Those milestones | The placeholder cue; Natural and Match only |
 | 17 | The M3 harness: game-root walk-up reaching `kairo-harness`, Voice chat by image list, the cue after a clip's end | M3 harness design | §5's three contract items |
@@ -1077,7 +1083,7 @@ Each critique issue, verified against the repo, the FFmpeg 9.0.2 and crate sourc
 | **R5** M1:104 misread; plumbing moved ahead of the clock silently | Fixed: corrected reading, PR 1 before the clock, edges listed for day 1's veto (§1, §2 item 1, §10) |
 | **R6** Same as F11 | Fixed with F11 |
 | **R7** devrun's NUL stdin makes "exit at EOF" quit at once | Fixed: `--stop-on-stdin-eof` (§4.10, §5, §8.3); confirmed devrun/run.rs:160 |
-| **R8** `ddagrab` fallback records the cursor and the whole screen | Fixed: `draw_mouse=0`, crop to the client rect, refused otherwise (§8.4) |
+| **R8** `ddagrab` fallback records the cursor and the whole screen | Fixed: `draw_mouse=0`, crop to the client rect, refused otherwise (§8.4). The crop alone wasn't enough: a borderless testbed's is the whole monitor, so the harness also looks for windows over it |
 | **R9** FFmpeg messages carry full paths; URLs open sockets | Fixed: quiet log level, whitelists, working directory + file name, `boxes` keys only (§3.1, §3.3, §6.1). Reproduced path leak in `critique-rules/exp/err.txt` |
 | **R10** 10 s smoke vs "1,800 ± 2 frames"; "green" undefined | Fixed with F7: duration from `expect.seconds`, green defined and recorded in M1's contract (§6.2, §8.7). **Rejected one piece:** "peak ≤50 Mbps required in the smoke". A conforming VBV stream (maxrate 40 Mbps, 40 Mbit buffer) may hold up to 80 Mbit in a 1 s window, so a measured peak above 50 doesn't prove a setting was ignored. It stays a printed warning |
 | **R11** Same as F13 | Fixed with F13 |

@@ -330,7 +330,12 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            Gate 2: one hidden job runs "kairo-harness run" on monitor ALIAS
                            (default 180hz; never the OLED), recording the testbed with FFmpeg into
                            AMF for N s (default 30; --smoke: 10 s, profile smoke) and judging it
-                           with kairo-verify. Refuses over a fullscreen window even with --force.
+                           with kairo-verify. The testbed runs at the monitor's refresh rate unless
+                           --testbed-fps says otherwise. --capture ddagrab, the fallback, records
+                           whatever lies over the testbed too: have the owner turn on Do not disturb
+                           first; a run that sees another window there keeps no clip. When a run
+                           doesn't pass, the end of its programs' logs is fetched too, at most 1 MiB
+                           each. Refuses over a fullscreen window even with --force.
                            Right after the job it checks the System log for display-driver resets
                            and unexpected reboots: on one it exits 7 before fetching any report
                            (pc logs ID shows the job's result). Otherwise it prints the verdict,
@@ -993,7 +998,7 @@ harness_events() {
 }
 
 harness_capture() {
-    local force=0 alias=180hz seconds='' smoke=0 fps=180 capture=gfxcapture rate='' output=1080p60
+    local force=0 alias=180hz seconds='' smoke=0 fps='' capture=gfxcapture rate='' output=1080p60
     local loglevel=debug finishing=0 voice=0 fetch_clip=0 profile size path stamp id dir job_tmp
     local encoded started final run_rc events_rc rc verdict share asset pinned bytes need free
     local job_exit job_reason
@@ -1103,8 +1108,9 @@ harness_capture() {
         --argjson finishing "$finishing_on" --argjson voice "$voice_on" \
         '{id: $id,
           cmd: (["C:\\kairo\\bin\\current\\kairo-harness.exe", "run", "--run-id", $id, "--monitor", $path,
-                 "--testbed-fps", $fps, "--mode", "borderless", "--output", $size, "--seconds", $s,
+                 "--mode", "borderless", "--output", $size, "--seconds", $s,
                  "--profile", $profile, "--capture", $capture, "--loglevel", $loglevel]
+                + (if $fps == "" then [] else ["--testbed-fps", $fps] end)
                 + (if $rate then ["--capture-rate", "90"] else [] end)
                 + (if $finishing then ["--finishing", "h264_metadata"] else [] end)
                 + (if $voice then ["--voice"] else [] end)),
@@ -1163,7 +1169,11 @@ harness_capture() {
     7) exit 7 ;;
     *) [ "$final" -ne 0 ] || final=1 ;;
     esac
-    case "$run_rc" in 0 | 1) ;; *) return "$run_rc" ;; esac
+    if [ "$run_rc" = 6 ]; then
+        # Stopped, so there are no reports; the logs say how far it got.
+        harness_keep_logs "$dir" "$id" "$force"
+        return "$run_rc"
+    fi
 
     pre_reset
     pre_bool Force "$force"
@@ -1221,6 +1231,9 @@ harness_capture() {
     if [ "$final" = 0 ] && [ "$smoke" = 1 ] && [ "$verdict" != pass ]; then
         final=1
     fi
+    if [ "$final" != 0 ] || [ "$verdict" != pass ]; then
+        harness_keep_logs "$dir" "$id" "$force"
+    fi
 
     if [ "$fetch_clip" = 1 ]; then
         bytes=$(/usr/bin/jq -r '.ffmpeg.bytes // 0' "$dir/harness.json" 2>/dev/null)
@@ -1259,6 +1272,24 @@ harness_keep() {
         /usr/bin/jq -e "$check" "$tmp" >/dev/null 2>&1 || die "harness capture: $name isn't the expected report"
     fi
     mv -f "$tmp" "$dir/$name" || die "cannot write $dir/$name"
+}
+
+# For a run that didn't pass: the end of each of its programs' logs, into $1. A second fetch, so
+# start -> report isn't about it, and a problem with it changes no exit code.
+harness_keep_logs() { # <dir> <id> <force>
+    local dir=$1 name
+    say "$2 didn't pass: fetching the end of its programs' logs into .dogfood/harness/${dir##*/}/"
+    pre_reset
+    pre_str Id "$2"
+    pre_bool Force "$3"
+    pre_bool Logs 1
+    run_ps harness-fetch || {
+        err "harness capture: the logs couldn't be fetched (exit $?), so they stay on the PC"
+        return 0
+    }
+    for name in testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err; do
+        harness_keep "$dir" "${name//./_}" "$name" ''
+    done
 }
 
 harness_keep_clip() {

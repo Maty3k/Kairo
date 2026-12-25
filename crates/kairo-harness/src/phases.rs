@@ -26,7 +26,7 @@ pub enum Phase {
     Setup,
     /// The testbed starts and writes its ready file.
     Testbed,
-    /// Steady presents and display times.
+    /// The testbed settles until a second of its frames is steady (`crate::warmup`).
     Warmup,
     /// FFmpeg records.
     Capture,
@@ -65,7 +65,7 @@ impl Phase {
         match self {
             Self::Setup => 5,
             Self::Testbed => 15,
-            Self::Warmup => 3,
+            Self::Warmup => 10,
             Self::Capture => capture_limit_s(seconds),
             Self::Stop => 5,
             Self::Verify => 120,
@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn the_limits_fit_the_job() {
-        assert_eq!(total_limit_s(30), 208);
+        assert_eq!(total_limit_s(30), 215);
         for seconds in 5..=60 {
             // Each kill waits up to 2 s more for the process to go, and three can happen.
             assert!(

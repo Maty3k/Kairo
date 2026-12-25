@@ -3,13 +3,16 @@
 //! error dialog from a child that can't load a DLL, the free space in the logs folder, and a
 //! count of running processes by image name, to refuse a second FFmpeg (one hardware encoder
 //! session at a time, M1:94). The snapshot lists processes only and reads their image names; no
-//! other process is ever opened (CLAUDE.md). The displays stay on through `kairo-window`'s
+//! other process is ever opened (CLAUDE.md). For `ddagrab`, a count of the windows that lie over
+//! the testbed's (§8.4), by place alone. The displays stay on through `kairo-window`'s
 //! `KeepDisplayOn`, which the testbed uses too (research 17 §3.1).
 
 use std::io;
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use kairo_display::Rect;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
@@ -17,7 +20,12 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    GW_HWNDPREV, GetWindow, GetWindowRect, IsWindow, IsWindowVisible,
+};
 use windows::core::HSTRING;
+
+use crate::capture::overlap;
 
 /// `CreateProcess`'s flag for a console program with no console window: FFmpeg, kairo-verify
 /// and kairo-tone, started from a hidden job, must never show one on the owner's screen.
@@ -82,9 +90,110 @@ pub fn count_processes_named(image: &str) -> io::Result<usize> {
     Ok(count)
 }
 
+/// The most windows a look goes through. The z-order can change under it, so it needs an end.
+const WALK_MAX: usize = 10_000;
+
+/// How many windows lie over `window`, a top-level window: above it in the z-order, shown, and
+/// sharing a pixel with it. Each is asked for its place and whether it is shown, never for its
+/// title, class or process. `None` if it can't be told: `window` has gone.
+pub fn windows_over(window: isize) -> Option<usize> {
+    // A window that goes while the walk stands on it breaks the walk, which then starts again.
+    (0..3).find_map(|_| walk(HWND(window as *mut _)))
+}
+
+fn walk(window: HWND) -> Option<usize> {
+    let own = place(window)?;
+    let mut count = 0;
+    let mut at = window;
+    for _ in 0..WALK_MAX {
+        // SAFETY: takes a handle, which may name a window that has gone: the call then fails.
+        let Ok(above) = (unsafe { GetWindow(at, GW_HWNDPREV) }) else {
+            // Nothing above it, unless it has just gone.
+            // SAFETY: asks whether the handle still names a window.
+            return unsafe { IsWindow(Some(at)) }.as_bool().then_some(count);
+        };
+        if shown(above) && place(above).is_some_and(|other| overlap(own, other)) {
+            count += 1;
+        }
+        at = above;
+    }
+    None
+}
+
+/// A window's rectangle in desktop pixels.
+fn place(window: HWND) -> Option<Rect> {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is ours; the call reads any window's place by its handle.
+    unsafe { GetWindowRect(window, &mut rect) }.ok()?;
+    Some(Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    })
+}
+
+/// Whether a window is shown: visible, and not cloaked, as Windows keeps the shell's own windows
+/// and suspended apps' while they're out of sight. One that won't say counts as shown.
+fn shown(window: HWND) -> bool {
+    // SAFETY: reads a flag of any window by its handle.
+    if !unsafe { IsWindowVisible(window) }.as_bool() {
+        return false;
+    }
+    let mut cloaked = 0_u32;
+    // SAFETY: the attribute is a u32; `cloaked` is ours, and its size is passed.
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    read.is_err() || cloaked == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kairo_window::platform::{CaptureExclusion, Cover, Frame, Window};
+
+    #[test]
+    fn only_shown_windows_above_and_over_it_count() {
+        kairo_display::make_dpi_aware();
+        let display = kairo_display::targets()
+            .ok()
+            .and_then(|t| Some(t.first()?.rect));
+        let Some(d) = display.filter(|r| r.width() >= 400 && r.height() >= 200) else {
+            // CI says it has a desktop (as kairo-window's tests): there this must run.
+            assert!(std::env::var_os("KAIRO_CI_DESKTOP").is_none());
+            return eprintln!("no usable desktop here: reported, not failed");
+        };
+        // 200 pixels square, `x` from the display's left edge.
+        let square = |x: i32| Rect {
+            left: d.left + x,
+            top: d.top,
+            right: d.left + x + 200,
+            bottom: d.top + 200,
+        };
+        let (class, title) = ("KairoHarnessTest", "Kairo harness test");
+        let window = Window::create(class, title, Frame::Popup, d.left, d.top, 200, 200).unwrap();
+        window.show(false);
+        assert!(window.keep_on_top());
+        let before = windows_over(window.hwnd()).unwrap();
+        // A topmost cover shown later lies over it only where they share pixels.
+        let beside = Cover::show(square(200), CaptureExclusion::Off).unwrap();
+        assert_eq!(windows_over(window.hwnd()), Some(before));
+        let over = Cover::show(square(199), CaptureExclusion::Off).unwrap();
+        assert_eq!(windows_over(window.hwnd()), Some(before + 1));
+        // Back above the cover, nothing lies over it.
+        assert!(window.keep_on_top());
+        assert_eq!(windows_over(window.hwnd()), Some(before));
+        drop((beside, over));
+        let hwnd = window.hwnd();
+        drop(window);
+        assert_eq!(windows_over(hwnd), None, "gone");
+    }
 
     #[test]
     fn the_temp_folder_has_free_space() {
