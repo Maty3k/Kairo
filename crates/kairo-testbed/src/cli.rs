@@ -9,7 +9,7 @@ use kairo_core::testsig::{Load, MAX_SIDE, Pattern};
 /// The usage text.
 pub const USAGE: &str =
     "usage: testbed --monitor <monitorDevicePath> [--mode borderless|windowed|exclusive]
-               [--size WxH] [--activate] [--fps N] [--pace vsync|timer] [--seconds S]
+               [--size WxH] [--topmost] [--activate] [--fps N] [--pace vsync|timer] [--seconds S]
                [--pattern full|motion] [--load scroll|churn|none] [--hdr auto|off] [--hdr-patches]
                [--beep on|off] [--run-tag 0..127] [--log FILE] [--ready FILE] [--stop-on-stdin-eof]
        testbed --version | --help
@@ -17,9 +17,10 @@ pub const USAGE: &str =
 default screen. --size is for windowed mode (default 1280x720), and the window, frame
 included, must fit on the monitor. --fps defaults to the monitor's rounded refresh rate. --seconds defaults to 60. Exclusive mode needs focus, so it
 implies --activate, which waits until the foreground lock time-out has passed since the last
-input. --beep (on by default) plays a 1 kHz beep at -30 dBFS, aimed at each flash after frame 0,
-on the default playback device. The log and the ready file must not exist yet; the ready file's
-folder must be on NTFS.
+input. --topmost keeps the window above the others without giving it focus; a notification can
+still cover it. --beep (on by default) plays a 1 kHz beep at -30 dBFS, aimed at each flash after
+frame 0, on the default playback device. The log and the ready file must not exist yet; the
+ready file's folder must be on NTFS.
 Exit codes: 0 ok, 2 usage, 3 monitor not found or rate refused, 4 device or swap chain,
 5 focus or exclusive fullscreen not obtained.";
 
@@ -55,6 +56,8 @@ pub struct Config {
     pub mode: Mode,
     /// The client size in windowed mode.
     pub size: (u32, u32),
+    /// Keep the window above the others.
+    pub topmost: bool,
     /// Take the foreground (exclusive mode always does).
     pub activate: bool,
     /// Frames per second; `None`: the monitor's rounded refresh rate.
@@ -104,6 +107,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut monitor = None;
     let mut mode = None;
     let mut size = None;
+    let mut topmost = false;
     let mut activate = false;
     let mut fps = None;
     let mut pace = None;
@@ -154,6 +158,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--size" => {
                 once(size.is_some(), flag)?;
                 size = Some(parse_size(&value(flag)?)?);
+            }
+            "--topmost" => {
+                once(topmost, flag)?;
+                topmost = true;
             }
             "--activate" => {
                 once(activate, flag)?;
@@ -257,6 +265,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         monitor,
         mode,
         size: size.unwrap_or((1_280, 720)),
+        topmost,
         activate: activate || mode == Mode::Exclusive,
         fps,
         pace,
@@ -467,7 +476,7 @@ mod tests {
         assert_eq!(c.monitor, "\\\\?\\DISPLAY#X#1");
         assert_eq!(c.mode, Mode::Borderless);
         assert_eq!(c.size, (1_280, 720));
-        assert!(!c.activate);
+        assert!(!c.topmost && !c.activate);
         assert_eq!(c.fps, None);
         assert_eq!(c.pace, Pace::Vsync);
         assert_eq!(c.seconds, 60);
@@ -477,6 +486,9 @@ mod tests {
         assert!(c.beep);
         assert_eq!(c.run_tag, None);
         assert!(!run("--monitor m --beep off").beep);
+        // On top is not in front.
+        let c = run("--monitor m --topmost");
+        assert!(c.topmost && !c.activate);
         let c = run(
             "--monitor m --mode windowed --size 640x360 --fps 90 --pace timer --seconds 20 \
              --pattern motion --load churn --hdr auto --hdr-patches --run-tag 127 --log a.log \
@@ -521,6 +533,7 @@ mod tests {
             "--monitor m --hdr off --hdr-patches",
             "--monitor m --log x --ready x",
             "--monitor m --beep loud",
+            "--monitor m --topmost --topmost",
             "--monitor m extra",
         ] {
             let message = parse(&args(line)).unwrap_err();

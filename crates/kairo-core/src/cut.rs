@@ -3,37 +3,37 @@
 //! 2 to 5; P8 in its §0.2 plan-impacts table): plan the cut, wait until the ring holds all of
 //! it, take a snapshot and rebase it so the clip starts at 0.
 //!
-//! A clip starts on a video keyframe K and never spans two encoder epochs. Each audio track
-//! starts with the AAC packet covering K's sample time plus one earlier packet, so the decoder's
-//! warm-up frame lands before the clip starts (research 10 §5.8); at the very start of a track,
-//! where there is no earlier packet, it starts with the covering packet. The packets keep their
-//! negative pts. With `use_editlist=0`, FFmpeg's MP4 muxer then holds video frame 0 for at most
-//! 42.7 ms instead of moving the audio (cookbook P8 and §5.3, to be confirmed by M3's
-//! flash-and-beep test).
+//! A press gives a clip whenever the ring holds a keyframe at or before it. The clip starts on a
+//! video keyframe K and stays inside K's segment (see [`crate::ring`]), so it spans neither two
+//! encoder epochs nor a pause. If the picture had already stopped when the key was pressed (the
+//! game closed), the clip is the footage up to its last picture. Nothing that is missing can hold
+//! a save back: [`Ring::ready`] gives up on a silent stream after [`STALL_SECONDS`], and sound
+//! the ring doesn't hold becomes silence.
+//!
+//! Each audio track starts with the AAC packet covering K's sample time plus the one before it,
+//! so the decoder's warm-up frame lands before the clip starts (research 10 §5.8). The packets
+//! keep their negative pts. With `use_editlist=0`, FFmpeg's MP4 muxer then holds video frame 0
+//! for at most 42.7 ms instead of moving the audio (cookbook P8 and §5.3, to be confirmed by
+//! M3's flash-and-beep test).
 
-use std::collections::VecDeque;
 use std::fmt;
+use std::ops::Range;
 
-use crate::ring::{AAC_FRAME, Pkt, Ring};
-use crate::timeline::FrameRate;
+use crate::ring::{AAC_FRAME, Pkt, Ring, STALL_SECONDS, Track, VideoPkt};
+use crate::timeline::{FrameRate, SAMPLE_RATE};
 
 /// Where a clip starts and ends.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutPlan {
-    /// The encoder epoch the clip comes from.
-    pub epoch: u32,
-    /// The first video packet's pts: keyframe K.
+    /// The ring segment the clip comes from.
+    pub segment: u64,
+    /// The first video packet's pts: keyframe K. The save pins it.
     pub start_pts: i64,
-    /// The last tick the clip asks for: the hotkey's tick plus the post-roll.
+    /// The last tick the clip asks for: the hotkey's tick, or the last picture's if the picture
+    /// had stopped by then, plus the post-roll.
     pub end_pts: i64,
-    /// K's sample time, `start_pts` × samples per tick; audio is rebased by it.
-    pub a0: i64,
-    /// Per audio track, the first packet's pts as planned: the packet before the one covering
-    /// `a0`, or the covering packet at the track's start. Audio reaches the ring about 250 ms
-    /// after video, so [`Ring::snapshot`] chooses again once it has arrived.
-    pub audio_first: Vec<i64>,
-    /// The clip starts later than asked: the ring or the epoch began after `t − pre`, or audio
-    /// began after the first keyframe.
+    /// The clip starts later than asked: its segment, or what the ring still holds of it, is
+    /// shorter than the length asked for.
     pub truncated: bool,
 }
 
@@ -47,15 +47,19 @@ pub struct Snapshot<P> {
     pub rate: FrameRate,
     /// Video packets, pts = dts from 0, each 1 tick long.
     pub video: Vec<Pkt<P>>,
-    /// Per audio track, its packets. The first has a pts from −2,047 to −1,024, or from −1,023
-    /// to 0 when it is the track's very first packet.
+    /// Per audio track, its packets, without a gap from the one before the packet covering K
+    /// (pts −2,047 to −1,024) to the end of the last picture.
     pub audio: Vec<Vec<Pkt<P>>>,
-    /// The epoch ended, or ticks were missing, before `end_pts`, so the clip ends sooner than
+    /// Per audio track, how many of its packets are the track's silent one, because the ring held
+    /// none for that place. With it the engine can tell the player that a sound was missing. The
+    /// packet before K counts too: a track that began at K lacks only that one.
+    pub filled: Vec<usize>,
+    /// The picture stopped, or ticks were missing, before `end_pts`, so the clip ends sooner than
     /// asked.
     pub end_truncated: bool,
 }
 
-/// Why no clip could be planned.
+/// Why there is no clip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CutError {
     /// The ring holds no video.
@@ -67,13 +71,10 @@ pub enum CutError {
         /// The post-roll.
         post_ticks: i64,
     },
-    /// The hotkey's tick is older than every retained video packet.
+    /// The hotkey's tick is older than every retained keyframe.
     BeforeBuffer(i64),
-    /// No keyframe at or before the hotkey has audio on every track.
-    NoAudio,
-    /// The epoch has no retained keyframe. The ring's own checks rule this out; it is reported
-    /// rather than assumed.
-    NoKeyframe(u32),
+    /// The ring no longer holds the clip's first keyframe, at this tick: the save didn't pin it.
+    StartGone(i64),
 }
 
 impl fmt::Display for CutError {
@@ -88,182 +89,167 @@ impl fmt::Display for CutError {
                 "the clip needs a positive length and no negative post-roll, not {pre_ticks} and {post_ticks}"
             ),
             Self::BeforeBuffer(tick) => write!(f, "tick {tick} is older than the replay ring"),
-            Self::NoAudio => f.write_str("no keyframe before the hotkey has audio on every track"),
-            Self::NoKeyframe(epoch) => write!(f, "epoch {epoch} has no keyframe in the ring"),
+            Self::StartGone(tick) => write!(
+                f,
+                "the replay ring no longer holds the clip's first keyframe, tick {tick}"
+            ),
         }
     }
 }
 
 impl std::error::Error for CutError {}
 
-/// The first audio packet to write for a clip starting at sample `a0`: the packet before the one
-/// covering `a0` (`pts ≤ a0 < pts + 1,024`; tracks are gapless, so the last packet starting at
-/// or before `a0` covers it unless the track ends sooner), or that packet itself when it is the
-/// track's first. `None` if every packet starts after `a0`.
-pub fn audio_start<P>(track: &VecDeque<Pkt<P>>, a0: i64) -> Option<i64> {
-    let covering = track.iter().rposition(|p| p.pts <= a0)?;
-    track.get(covering.saturating_sub(1)).map(|p| p.pts)
-}
-
 impl<P> Ring<P> {
-    /// Plans a clip of `pre_ticks` before the hotkey's tick `t` and `post_ticks` after it.
+    /// Plans a clip of `pre_ticks` before the hotkey's tick `t` and `post_ticks` after it. The
+    /// save pins the plan's `start_pts` in the same lock.
     ///
-    /// The epoch is the one holding tick `t` (the newest if `t` is ahead of the encoder), so an
-    /// encoder restart between the hotkey and the plan can't move the clip past its end. K is that
-    /// epoch's last keyframe at or before `t − pre_ticks`, or its first retained keyframe if none
-    /// is. If a track has no audio at K, K moves to the epoch's next keyframe at or before `t`
-    /// that has audio on every track. The save pins the plan's `start_pts` in the same lock.
+    /// The last retained keyframe at or before `t` says which segment the clip comes from, so an
+    /// encoder restart or a resume between the hotkey and the plan can't move the clip past its
+    /// end. If that segment's last picture is more than [`STALL_SECONDS`] before `t`, the picture
+    /// had stopped, and the clip counts back from that picture instead, at its full length. K is
+    /// the segment's last keyframe at or before `t − pre_ticks`, or its first retained keyframe
+    /// if none is.
     pub fn plan_cut(&self, t: i64, pre_ticks: i64, post_ticks: i64) -> Result<CutPlan, CutError> {
-        let (Some(front), Some(newest)) = (self.video().front(), self.video().back()) else {
+        if self.is_empty() {
             return Err(CutError::Empty);
-        };
+        }
         if pre_ticks <= 0 || post_ticks < 0 {
             return Err(CutError::BadLength {
                 pre_ticks,
                 post_ticks,
             });
         }
-        if t < front.pkt.pts {
+        let key_by = |tick: i64| self.keys().iter().rfind(|&&(pts, _)| pts <= tick);
+        let Some(&(key, segment)) = key_by(t) else {
             return Err(CutError::BeforeBuffer(t));
-        }
-        let epoch = if t >= newest.pkt.pts {
-            newest.epoch
-        } else {
-            let at = self.video().partition_point(|v| v.pkt.pts <= t);
-            self.video()
-                .get(at.saturating_sub(1))
-                .map_or(newest.epoch, |v| v.epoch)
         };
-        let keys: Vec<i64> = self
-            .keys()
-            .iter()
-            .filter(|&&(_, key_epoch)| key_epoch == epoch)
-            .map(|&(pts, _)| pts)
-            .collect();
+        let after = self.video().partition_point(|v| v.segment <= segment);
+        let last = self.video().get(after.saturating_sub(1));
+        let last = last.map_or(key, |v| v.pkt.pts);
+        let stopped = t.saturating_sub(last) > STALL_SECONDS * self.rate().hz();
+        let t = if stopped { last } else { t };
         let want = t.saturating_sub(pre_ticks);
-        let (mut start, mut truncated) = match keys.iter().rev().find(|&&k| k <= want) {
-            Some(&k) => (k, false),
-            None => (*keys.first().ok_or(CutError::NoKeyframe(epoch))?, true),
-        };
-        let spt = self.rate().samples_per_tick();
-        let has_audio = |k: i64| {
-            self.audio()
-                .iter()
-                .all(|track| audio_start(track, k * spt).is_some())
-        };
-        if !has_audio(start) {
-            start = *keys
-                .iter()
-                .find(|&&k| k > start && k <= t && has_audio(k))
-                .ok_or(CutError::NoAudio)?;
-            truncated = true;
-        }
-        let a0 = start * spt;
-        let audio_first = self
-            .audio()
-            .iter()
-            .map(|track| audio_start(track, a0).ok_or(CutError::NoAudio))
-            .collect::<Result<Vec<i64>, CutError>>()?;
+        let first = self.first_key(segment).unwrap_or(key);
+        let start_pts = key_by(want).map_or(first, |&(pts, _)| pts.max(first));
         Ok(CutPlan {
-            epoch,
-            start_pts: start,
+            segment,
+            start_pts,
             end_pts: t.saturating_add(post_ticks),
-            a0,
-            audio_first,
-            truncated,
+            truncated: start_pts > want,
         })
     }
 
-    /// True once the ring holds the whole clip: video has reached `end_pts` (a packet at or past
-    /// it, or a newer epoch), and every track has audio up to the end of the last video frame
-    /// taken.
+    /// True once the save can take its snapshot. `now` is the current tick, read from the clock
+    /// ([`crate::timeline::nearest_tick`]) rather than from the pacer, whose count stands still
+    /// while recording is paused.
+    ///
+    /// The picture is there when it has reached `end_pts`, when a newer segment has begun, or
+    /// when the newest picture is more than [`STALL_SECONDS`] old. A track is there when it
+    /// reaches the end of the last picture the clip takes, or when its last packet ended more
+    /// than [`STALL_SECONDS`] ago; one that never had a packet isn't waited for. So whatever
+    /// stops, this is true from 3 s and one tick after `end_pts` on. It is also true once K has
+    /// left the ring, which [`Ring::snapshot`] then reports.
     ///
     /// This checks the packets themselves. FFmpeg's native AAC encoder hands out a packet once
-    /// its input is 2,048 samples past the packet's end (measured with FFmpeg 8.0.1), so this
-    /// turns true about one video frame plus one to two AAC frames after cookbook §5.3 step 3's
-    /// rule on the mixer's position: 38 to 59 ms later at 60 fps, 55 to 75 ms at 30 fps.
-    pub fn ready(&self, plan: &CutPlan) -> bool {
-        let video_done = self
-            .video()
-            .back()
-            .is_some_and(|v| v.epoch > plan.epoch || v.pkt.pts >= plan.end_pts);
-        let Some(last) = self.last_video(plan) else {
-            return false;
+    /// its input is 2,048 samples past the packet's end (measured with FFmpeg 8.0.1), so in
+    /// normal running this turns true once the mixer is 2,048 to 3,071 samples (43 to 64 ms) past
+    /// the end of the clip's last picture.
+    pub fn ready(&self, plan: &CutPlan, now: i64) -> bool {
+        let (Some(newest), Some((_, last, _))) = (self.video().back(), self.pictures(plan)) else {
+            return true;
         };
-        if !video_done {
-            return false;
-        }
-        let audio_end = last
-            .saturating_add(1)
-            .saturating_mul(self.rate().samples_per_tick());
-        self.audio()
-            .iter()
-            .all(|track| track.back().is_some_and(|p| p.pts + p.dur >= audio_end))
+        let (hz, spt) = (self.rate().hz(), self.rate().samples_per_tick());
+        let picture = newest.segment > plan.segment
+            || newest.pkt.pts >= plan.end_pts
+            || now.saturating_sub(newest.pkt.pts) > STALL_SECONDS * hz;
+        let (audio_end, now) = ((last.pkt.pts + 1) * spt, now.saturating_mul(spt));
+        let there =
+            |end: i64| end >= audio_end || now.saturating_sub(end) > STALL_SECONDS * SAMPLE_RATE;
+        let mut tracks = self.audio().iter();
+        picture && tracks.all(|track| track.last.is_none_or(|last| there(last + AAC_FRAME)))
     }
 
     /// Takes the clip's packets and rebases them (cookbook §5.3, steps 4 and 5). Call it under
     /// the ring's lock once [`Ring::ready`] is true, then unpin. Video runs from K to `end_pts`
-    /// within the epoch. Each audio track runs from its first packet, chosen now that the audio
-    /// has arrived, to the end of the last video frame taken; a track with nothing at or before
-    /// K comes out empty. Every payload is cloned, so `P`'s `Clone` must only add a reference.
-    pub fn snapshot(&self, plan: &CutPlan) -> Snapshot<P>
+    /// within the segment. Each audio track runs from the packet before the one covering K to the
+    /// end of the last picture taken, with the track's silent packet in every place the ring
+    /// holds none for; those count 0 bytes, since they all share one packet. Every payload is
+    /// cloned, so `P`'s `Clone` must only add a reference.
+    ///
+    /// It fails only if K is no longer in the ring, because the save didn't pin it.
+    pub fn snapshot(&self, plan: &CutPlan) -> Result<Snapshot<P>, CutError>
     where
         P: Clone,
     {
-        let last = self.last_video(plan).unwrap_or(plan.start_pts);
-        let video = self
-            .video()
-            .iter()
-            .filter(|v| v.epoch == plan.epoch && (plan.start_pts..=last).contains(&v.pkt.pts))
-            .map(|v| Pkt {
-                pts: v.pkt.pts.saturating_sub(plan.start_pts),
-                dts: v.pkt.pts.saturating_sub(plan.start_pts),
+        let Some((k, last, range)) = self.pictures(plan) else {
+            return Err(CutError::StartGone(plan.start_pts));
+        };
+        let video = self.video().range(range).map(|v| {
+            let pts = v.pkt.pts - k.pkt.pts;
+            Pkt {
+                pts,
+                dts: pts,
                 dur: 1,
-                key: v.pkt.key,
-                bytes: v.pkt.bytes,
-                payload: v.pkt.payload.clone(),
-            })
-            .collect();
-        let audio_end = last
-            .saturating_add(1)
-            .saturating_mul(self.rate().samples_per_tick());
-        let audio = self
-            .audio()
-            .iter()
-            .map(|track| {
-                let Some(first) = audio_start(track, plan.a0) else {
-                    return Vec::new();
-                };
-                track
-                    .iter()
-                    .filter(|p| (first..audio_end).contains(&p.pts))
-                    .map(|p| Pkt {
-                        pts: p.pts.saturating_sub(plan.a0),
-                        dts: p.pts.saturating_sub(plan.a0),
-                        dur: AAC_FRAME,
-                        key: true,
-                        bytes: p.bytes,
-                        payload: p.payload.clone(),
-                    })
-                    .collect()
-            })
-            .collect();
-        Snapshot {
-            epoch: plan.epoch,
+                ..v.pkt.clone()
+            }
+        });
+        let spt = self.rate().samples_per_tick();
+        let (a0, audio_end) = (k.pkt.pts * spt, (last.pkt.pts + 1) * spt);
+        let tracks = self.audio().iter();
+        let (audio, filled) = tracks.map(|track| track.clip(a0, audio_end)).unzip();
+        Ok(Snapshot {
+            epoch: k.epoch,
             rate: self.rate(),
-            video,
+            video: video.collect(),
             audio,
-            end_truncated: last < plan.end_pts,
-        }
+            filled,
+            end_truncated: last.pkt.pts < plan.end_pts,
+        })
     }
 
-    /// The last video pts the clip takes: the epoch's last packet at or before `end_pts`.
-    fn last_video(&self, plan: &CutPlan) -> Option<i64> {
-        self.video()
-            .iter()
-            .rev()
-            .find(|v| v.epoch == plan.epoch && v.pkt.pts <= plan.end_pts)
-            .map(|v| v.pkt.pts)
+    /// The clip's pictures in the ring: K, the last one, and the range of indexes from one to the
+    /// other. `None` if K isn't there.
+    fn pictures(&self, plan: &CutPlan) -> Option<(&VideoPkt<P>, &VideoPkt<P>, Range<usize>)> {
+        let video = self.video();
+        let start = video.partition_point(|v| v.pkt.pts < plan.start_pts);
+        let end = video.partition_point(|v| v.segment <= plan.segment && v.pkt.pts <= plan.end_pts);
+        let k = video.get(start)?;
+        let is_k = k.pkt.key && (k.pkt.pts, k.segment) == (plan.start_pts, plan.segment);
+        let last = video.get(end.checked_sub(1)?)?;
+        (is_k && start < end).then_some((k, last, start..end))
+    }
+}
+
+impl<P: Clone> Track<P> {
+    /// The track's packets for a clip whose pictures run from sample `a0` to sample `end`, with
+    /// pts 0 at `a0`, and how many of them are the silent one.
+    fn clip(&self, a0: i64, end: i64) -> (Vec<Pkt<P>>, usize) {
+        // How far `a0` is into the packet covering it. A track that never had a packet uses the
+        // grid through sample 0.
+        let into = (a0 - self.last.unwrap_or(0)).rem_euclid(AAC_FRAME);
+        let first = a0 - into - AAC_FRAME;
+        let held = self.packets.partition_point(|p| p.pts < first);
+        let mut held = self.packets.range(held..).peekable();
+        let mut filled = 0;
+        let places = (first..end).step_by(AAC_FRAME as usize);
+        let packets = places.map(|place| {
+            let (bytes, payload) = match held.next_if(|p| p.pts == place) {
+                Some(p) => (p.bytes, &p.payload),
+                None => {
+                    filled += 1;
+                    (0, &self.silent)
+                }
+            };
+            Pkt {
+                pts: place - a0,
+                dts: place - a0,
+                dur: AAC_FRAME,
+                key: true,
+                bytes,
+                payload: payload.clone(),
+            }
+        });
+        (packets.collect(), filled)
     }
 }
 
@@ -302,58 +288,49 @@ impl<P> Snapshot<P> {
     }
 }
 
+/// Whole recordings: what a player can run into, a random test and timings.
+#[cfg(test)]
+mod recordings;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ring::fill::{audio, fill, video};
+    use crate::ring::fill::{Id, SILENT, audio, fill, ring, video};
+    use crate::ring::{MAX_AUDIO_PTS, MAX_VIDEO_PTS, RingError};
 
     // Expected values come from an independent Python model of the ring and the cut.
 
     /// corecheck's case: 2 minutes at 60 fps, 2 tracks, a 31-second ring.
-    fn two_minutes() -> Ring<()> {
-        let mut ring = Ring::new(FrameRate::Fps60, 2, 1_860, usize::MAX).unwrap();
+    fn two_minutes() -> Ring<Id> {
+        let mut ring = ring(FrameRate::Fps60, 2, 1_860, usize::MAX);
         fill(&mut ring, 0, 0, 7_200, 0);
         ring
     }
 
     /// Epoch 0 holds ticks 0 to 599 and epoch 1 starts at 600, one track.
-    fn two_epochs() -> Ring<()> {
-        let mut ring = Ring::new(FrameRate::Fps60, 1, 12_000, usize::MAX).unwrap();
+    fn two_epochs() -> Ring<Id> {
+        let mut ring = ring(FrameRate::Fps60, 1, 12_000, usize::MAX);
         fill(&mut ring, 0, 0, 600, 0);
         fill(&mut ring, 1, 600, 600, 0);
         ring
     }
 
-    /// Like `fill`, but each track's audio trails the video by `lag` ticks, as the mixer's
-    /// 200 ms delay makes it.
-    fn fill_lagging(ring: &mut Ring<()>, epoch: u32, from: i64, ticks: i64, lag: i64) {
-        for tick in from..from + ticks {
-            ring.push_video(epoch, video(tick)).unwrap();
-            for track in 0..ring.audio().len() {
-                let mut next = ring.audio()[track].back().map_or(0, |p| p.pts + AAC_FRAME);
-                while next + AAC_FRAME <= (tick - lag) * 800 {
-                    ring.push_audio(track, audio(next)).unwrap();
-                    next += AAC_FRAME;
-                }
-            }
-        }
+    /// Every packet's name and pts.
+    fn names(packets: &[Pkt<Id>]) -> Vec<(Id, i64)> {
+        packets.iter().map(|p| (p.payload, p.pts)).collect()
     }
 
     #[test]
     fn plans_a_thirty_second_clip_on_a_keyframe() {
         let ring = two_minutes();
-        let plan = ring.plan_cut(7_199, 1_800, 0).unwrap();
         assert_eq!(
-            plan,
-            CutPlan {
-                epoch: 0,
+            ring.plan_cut(7_199, 1_800, 0),
+            Ok(CutPlan {
+                segment: 0,
                 start_pts: 5_340,
                 end_pts: 7_199,
-                a0: 4_272_000,
-                // 1,920 samples before a0: the packet before the one covering it.
-                audio_first: vec![4_270_080, 4_270_080],
                 truncated: false,
-            }
+            })
         );
     }
 
@@ -363,23 +340,27 @@ mod tests {
         let plan = ring.plan_cut(7_199, 1_800, 0).unwrap();
         ring.pin(1, plan.start_pts);
         // Audio up to the end of tick 7,199 (sample 5,760,000) is complete only at tick 7,200.
-        assert!(!ring.ready(&plan));
+        assert!(!ring.ready(&plan, 7_199));
         fill(&mut ring, 0, 7_200, 1, 0);
-        assert!(ring.ready(&plan));
-        let snapshot = ring.snapshot(&plan);
+        assert!(ring.ready(&plan, 7_200));
+        let snapshot = ring.snapshot(&plan).unwrap();
         ring.unpin(1);
         assert_eq!(snapshot.epoch, 0);
         assert!(!snapshot.end_truncated);
-        let video: Vec<i64> = snapshot.video.iter().map(|p| p.pts).collect();
-        assert_eq!(video, (0..1_860).collect::<Vec<i64>>());
+        // Each packet is the right one and in its place, not just any packet with that pts.
+        let pictures: Vec<_> = (0..1_860).map(|i| ((0, 5_340 + i), i)).collect();
+        assert_eq!(names(&snapshot.video), pictures);
         assert!(snapshot.video.iter().all(|p| p.dts == p.pts && p.dur == 1));
-        assert!(snapshot.video[0].key);
-        for track in &snapshot.audio {
-            let pts: Vec<i64> = track.iter().map(|p| p.pts).collect();
-            assert_eq!(pts.len(), 1_455);
-            assert_eq!(pts[..2], [-1_920, -896]);
-            assert_eq!(pts.last(), Some(&1_486_976));
-            assert!(track.iter().all(|p| p.dts == p.pts && p.dur == 1_024));
+        assert!(snapshot.video.iter().all(|p| p.key == (p.pts % 60 == 0)));
+        assert_eq!(snapshot.filled, [0, 0]);
+        for (track, packets) in snapshot.audio.iter().enumerate() {
+            // 1,455 packets from the one before the packet covering K, which is 1,920 samples
+            // before K's own sample, 4,272,000.
+            let pts = (0..1_455).map(|i| i * 1_024 - 1_920);
+            let sound: Vec<_> = pts.map(|pts| ((track + 1, 4_272_000 + pts), pts)).collect();
+            assert_eq!(names(packets), sound);
+            assert!(packets.iter().all(|p| p.dts == p.pts && p.dur == 1_024));
+            assert!(packets.iter().all(|p| p.key && p.bytes == 400));
         }
     }
 
@@ -388,9 +369,12 @@ mod tests {
         let ring = two_epochs();
         let plan = ring.plan_cut(1_199, 1_800, 0).unwrap();
         assert_eq!(
-            (plan.epoch, plan.start_pts, plan.truncated, plan.audio_first),
-            (1, 600, true, vec![478_208])
+            (plan.segment, plan.start_pts, plan.truncated),
+            (1, 600, true)
         );
+        let snapshot = ring.snapshot(&plan).unwrap();
+        assert_eq!((snapshot.epoch, snapshot.video.len()), (1, 600));
+        assert_eq!(snapshot.audio[0][0].payload, (1, 478_208));
     }
 
     #[test]
@@ -399,15 +383,17 @@ mod tests {
         let ring = two_epochs();
         let plan = ring.plan_cut(590, 120, 0).unwrap();
         assert_eq!(
-            (
-                plan.epoch,
-                plan.start_pts,
-                plan.end_pts,
-                plan.audio_first,
-                plan.truncated
-            ),
-            (0, 420, 590, vec![334_848], false)
+            plan,
+            CutPlan {
+                segment: 0,
+                start_pts: 420,
+                end_pts: 590,
+                truncated: false
+            }
         );
+        let snapshot = ring.snapshot(&plan).unwrap();
+        assert_eq!((snapshot.epoch, snapshot.video.len()), (0, 171));
+        assert_eq!(snapshot.audio[0][0].payload, (1, 334_848));
     }
 
     #[test]
@@ -416,34 +402,13 @@ mod tests {
         let plan = ring.plan_cut(590, 120, 60).unwrap();
         assert_eq!(plan.end_pts, 650);
         // Epoch 0 has ended, so the ring will never hold ticks 600 to 650 of it.
-        assert!(ring.ready(&plan));
-        let snapshot = ring.snapshot(&plan);
+        assert!(ring.ready(&plan, 600));
+        let snapshot = ring.snapshot(&plan).unwrap();
         assert!(snapshot.end_truncated);
         assert_eq!(snapshot.video.len(), 180);
         assert_eq!(snapshot.video.last().map(|p| p.pts), Some(179));
         // Audio stops with the last frame taken (sample 480,000), not at the end asked for.
         assert_eq!(snapshot.audio[0].last().map(|p| p.pts), Some(143_232));
-    }
-
-    #[test]
-    fn late_audio_moves_the_start_to_a_keyframe_with_audio() {
-        let mut ring = Ring::new(FrameRate::Fps60, 1, 10_000, usize::MAX).unwrap();
-        fill(&mut ring, 0, 0, 251, 51_200);
-        let plan = ring.plan_cut(150, 150, 0).unwrap();
-        assert_eq!(
-            (plan.start_pts, plan.a0, plan.audio_first, plan.truncated),
-            (120, 96_000, vec![94_208], true)
-        );
-        // The next keyframe with audio, not a later one, and one that falls on `t` counts.
-        assert_eq!(
-            ring.plan_cut(250, 250, 0).map(|plan| plan.start_pts),
-            Ok(120)
-        );
-        assert_eq!(
-            ring.plan_cut(120, 120, 0).map(|plan| plan.start_pts),
-            Ok(120)
-        );
-        assert_eq!(ring.plan_cut(119, 119, 0), Err(CutError::NoAudio));
     }
 
     #[test]
@@ -453,37 +418,76 @@ mod tests {
         assert_eq!((plan.start_pts, plan.truncated), (180, false));
         // A hotkey on an epoch's first tick belongs to that epoch.
         let plan = ring.plan_cut(600, 60, 0).unwrap();
-        assert_eq!((plan.epoch, plan.start_pts, plan.truncated), (1, 600, true));
+        assert_eq!(
+            (plan.segment, plan.start_pts, plan.truncated),
+            (1, 600, true)
+        );
     }
 
     #[test]
     fn a_hotkey_in_a_stall_between_epochs_uses_the_earlier_epoch() {
         // Epoch 0 ends at tick 599; the encoder comes back as epoch 1 at tick 720.
-        let mut ring = Ring::new(FrameRate::Fps60, 1, 12_000, usize::MAX).unwrap();
+        let mut ring = ring(FrameRate::Fps60, 1, 12_000, usize::MAX);
         fill(&mut ring, 0, 0, 600, 0);
         fill(&mut ring, 1, 720, 600, 0);
         let plan = ring.plan_cut(650, 120, 0).unwrap();
         assert_eq!(
-            (plan.epoch, plan.start_pts, plan.truncated),
+            (plan.segment, plan.start_pts, plan.truncated),
             (0, 480, false)
         );
-        assert!(ring.ready(&plan));
-        let snapshot = ring.snapshot(&plan);
+        assert!(ring.ready(&plan, 720));
+        let snapshot = ring.snapshot(&plan).unwrap();
         assert_eq!((snapshot.video.len(), snapshot.end_truncated), (120, true));
     }
 
     #[test]
+    fn a_hotkey_over_3_s_after_the_last_picture_counts_back_from_that_picture() {
+        let mut ring = ring(FrameRate::Fps60, 0, 12_000, usize::MAX);
+        fill(&mut ring, 0, 0, 600, 0);
+        let plan = |t| {
+            let plan = ring.plan_cut(t, 120, 30).unwrap();
+            (plan.start_pts, plan.end_pts, plan.truncated)
+        };
+        // 3 s after tick 599 the encoder may still come back; one tick later it has stopped.
+        assert_eq!(plan(779), (540, 809, false));
+        assert_eq!(plan(780), (420, 629, false));
+        assert_eq!(plan(i64::MAX), (420, 629, false));
+    }
+
+    #[test]
+    fn a_resume_without_a_keyframe_leaves_the_clip_before_the_pause() {
+        let mut ring = ring(FrameRate::Fps60, 0, 12_000, usize::MAX);
+        fill(&mut ring, 0, 0, 600, 0);
+        // The same encoder goes on at tick 1,000, and its next keyframe is tick 1,020.
+        fill(&mut ring, 0, 1_000, 20, 0);
+        let plan = ring.plan_cut(1_019, 120, 0).unwrap();
+        assert_eq!((plan.segment, plan.start_pts, plan.end_pts), (0, 420, 599));
+        assert!(ring.ready(&plan, 1_019));
+        let snapshot = ring.snapshot(&plan).unwrap();
+        assert_eq!((snapshot.video.len(), snapshot.end_truncated), (180, false));
+        fill(&mut ring, 0, 1_020, 1, 0);
+        let plan = ring.plan_cut(1_020, 120, 0).unwrap();
+        assert_eq!(
+            (plan.segment, plan.start_pts, plan.truncated),
+            (1, 1_020, true)
+        );
+    }
+
+    #[test]
     fn a_video_only_clip_waits_for_its_post_roll() {
-        let mut ring = Ring::new(FrameRate::Fps60, 0, 12_000, usize::MAX).unwrap();
+        let mut ring = ring(FrameRate::Fps60, 0, 12_000, usize::MAX);
         fill(&mut ring, 0, 0, 600, 0);
         let plan = ring.plan_cut(590, 120, 60).unwrap();
         assert_eq!((plan.start_pts, plan.end_pts), (420, 650));
-        assert!(!ring.ready(&plan));
+        assert!(!ring.ready(&plan, 599));
+        // If the picture stops here, the save gives up on it after 3 s.
+        assert!(!ring.ready(&plan, 779));
+        assert!(ring.ready(&plan, 780));
         fill(&mut ring, 0, 600, 50, 0);
-        assert!(!ring.ready(&plan));
+        assert!(!ring.ready(&plan, 649));
         fill(&mut ring, 0, 650, 1, 0);
-        assert!(ring.ready(&plan));
-        let snapshot = ring.snapshot(&plan);
+        assert!(ring.ready(&plan, 650));
+        let snapshot = ring.snapshot(&plan).unwrap();
         assert_eq!((snapshot.video.len(), snapshot.end_truncated), (231, false));
         assert!(snapshot.audio.is_empty());
     }
@@ -491,103 +495,155 @@ mod tests {
     #[test]
     fn missing_ticks_at_the_end_dont_stall_the_save() {
         // The encoder lost ticks 100 to 104 inside one epoch, and the clip asks for tick 102.
-        let mut ring = Ring::new(FrameRate::Fps60, 1, 600, usize::MAX).unwrap();
+        let mut ring = ring(FrameRate::Fps60, 1, 600, usize::MAX);
         fill(&mut ring, 0, 0, 100, 0);
         let plan = ring.plan_cut(90, 60, 12).unwrap();
-        assert_eq!((plan.epoch, plan.start_pts, plan.end_pts), (0, 0, 102));
-        assert!(!ring.ready(&plan));
+        assert_eq!((plan.segment, plan.start_pts, plan.end_pts), (0, 0, 102));
+        assert!(!ring.ready(&plan, 99));
         fill(&mut ring, 0, 105, 100, 0);
-        assert!(ring.ready(&plan));
-        let snapshot = ring.snapshot(&plan);
+        assert!(ring.ready(&plan, 204));
+        let snapshot = ring.snapshot(&plan).unwrap();
         assert_eq!((snapshot.video.len(), snapshot.end_truncated), (100, true));
-        // Audio ends with frame 99, the last one taken, and starts on the track's first packet.
-        let audio: Vec<i64> = snapshot.audio[0].iter().map(|p| p.pts).collect();
-        assert_eq!((audio.first(), audio.last()), (Some(&0), Some(&79_872)));
+        // Audio ends with frame 99, the last one taken. The recording has no sound before K, so
+        // the packet before the one covering K is silence.
+        let audio = names(&snapshot.audio[0]);
+        assert_eq!(audio.first(), Some(&((1, SILENT), -1_024)));
+        assert_eq!(audio.last(), Some(&((1, 79_872), 79_872)));
+        assert_eq!(snapshot.filled, [1]);
     }
 
     #[test]
-    fn the_audio_start_is_chosen_once_the_audio_has_arrived() {
-        // Audio trails video by 200 ms; the encoder restarts at tick 600 and the hotkey comes
-        // 5 ticks later, so K = 600 before any audio covering it has reached the ring.
-        let mut ring = Ring::new(FrameRate::Fps60, 1, 12_000, usize::MAX).unwrap();
-        fill_lagging(&mut ring, 0, 0, 600, 12);
-        fill_lagging(&mut ring, 1, 600, 6, 12);
-        let plan = ring.plan_cut(605, 1_800, 0).unwrap();
-        assert_eq!((plan.start_pts, plan.truncated), (600, true));
-        assert_eq!(plan.audio_first, [472_064]);
-        let mut tick = 606;
-        while !ring.ready(&plan) {
-            fill_lagging(&mut ring, 1, tick, 1, 12);
-            tick += 1;
+    fn sound_the_ring_lacks_is_silence_and_not_waited_for() {
+        // Pictures 0 to 63 end at sample 51,200, right where packet 50 starts.
+        let mut ring = ring(FrameRate::Fps60, 3, 600, usize::MAX);
+        for tick in 0..64 {
+            ring.push_video(0, video(tick)).unwrap();
         }
-        assert_eq!(tick, 620);
-        // The packet covering K and the one before, as P8 asks, not the plan-time guess.
-        let audio: Vec<i64> = ring.snapshot(&plan).audio[0]
-            .iter()
-            .map(|p| p.pts)
-            .collect();
-        assert_eq!(audio[..2], [-1_792, -768]);
+        let push = |ring: &mut Ring<Id>, track, packets: Range<i64>| {
+            for packet in packets {
+                ring.push_audio(track, audio(track, packet * 1_024))
+                    .unwrap();
+            }
+        };
+        let plan = ring.plan_cut(63, 60, 0).unwrap();
+        // Track 0 is on time. It is there with packet 49, which ends with the last picture.
+        push(&mut ring, 0, 0..49);
+        assert!(!ring.ready(&plan, 63));
+        push(&mut ring, 0, 49..51);
+        assert!(ring.ready(&plan, 63));
+        // Track 1 loses 3 packets and dies: its last one ends at tick 32, 3 s before tick 212.
+        push(&mut ring, 1, 0..10);
+        push(&mut ring, 1, 13..25);
+        assert!(!ring.ready(&plan, 212));
+        assert!(ring.ready(&plan, 213));
+        // Track 2 never had a packet.
+        let snapshot = ring.snapshot(&plan).unwrap();
+        assert_eq!(snapshot.filled, [1, 1 + 3 + 25, 51]);
+        let held = [0..50, 0..25, 0..0];
+        for (track, packets) in snapshot.audio.iter().enumerate() {
+            let expected: Vec<_> = (-1..50)
+                .map(|n| {
+                    let lost = track == 1 && (10..13).contains(&n);
+                    let sound = held[track].contains(&n) && !lost;
+                    let pts = n * 1_024;
+                    ((track + 1, if sound { pts } else { SILENT }), pts)
+                })
+                .collect();
+            assert_eq!(names(packets), expected);
+            // Silence is one packet shared by every place, so it counts no bytes of its own.
+            let bytes = 400 * (packets.len() - snapshot.filled[track]);
+            assert_eq!(packets.iter().map(|p| p.bytes).sum::<usize>(), bytes);
+        }
     }
 
     #[test]
     fn hand_made_plans_cannot_overflow() {
         let ring = two_epochs();
-        let wild = CutPlan {
-            epoch: 0,
-            start_pts: i64::MIN,
-            end_pts: i64::MAX,
-            a0: i64::MIN,
-            audio_first: Vec::new(),
+        let plan = |segment, start_pts, end_pts| CutPlan {
+            segment,
+            start_pts,
+            end_pts,
             truncated: false,
         };
-        let snapshot = ring.snapshot(&wild);
-        assert_eq!(snapshot.video.len(), 600);
-        assert!(snapshot.audio[0].is_empty());
-        let absent = CutPlan {
-            epoch: 9,
-            start_pts: i64::MAX,
-            ..wild
-        };
-        assert!(!ring.ready(&absent));
-        assert!(ring.snapshot(&absent).video.is_empty());
+        let whole = plan(0, 0, i64::MAX);
+        assert_eq!(ring.snapshot(&whole).map(|s| s.video.len()), Ok(600));
+        for now in [i64::MIN, i64::MAX] {
+            assert!(ring.ready(&whole, now));
+        }
+        let newest = plan(1, 600, i64::MAX);
+        assert!(!ring.ready(&newest, i64::MIN));
+        assert!(ring.ready(&newest, i64::MAX));
+        // No keyframe K there: before the ring, after it, in another segment, no keyframe, and an
+        // end before K. A save that waits for one of these must not wait for ever.
+        for plan in [
+            plan(0, i64::MIN, i64::MAX),
+            plan(1, i64::MAX, i64::MAX),
+            plan(1, 60, 600),
+            plan(0, 61, 600),
+            plan(0, 60, 59),
+        ] {
+            assert!(ring.ready(&plan, 0));
+            let gone = CutError::StartGone(plan.start_pts);
+            assert_eq!(ring.snapshot(&plan), Err(gone));
+        }
     }
 
     #[test]
-    fn audio_starting_after_the_hotkey_is_no_audio() {
-        let mut ring = Ring::new(FrameRate::Fps60, 1, 10_000, usize::MAX).unwrap();
-        fill(&mut ring, 0, 0, 130, 94_208);
-        // Keyframe 120 is the first with audio but comes after tick 100, so it can't start the
-        // clip; for a hotkey at 125 it can.
-        assert_eq!(ring.plan_cut(100, 100, 0), Err(CutError::NoAudio));
-        let plan = ring.plan_cut(125, 100, 0).unwrap();
-        assert_eq!(
-            (plan.start_pts, plan.audio_first, plan.truncated),
-            (120, vec![94_208], true)
-        );
+    fn the_largest_pts_cannot_overflow() {
+        let mut ring = ring(FrameRate::Fps30, 1, 600, usize::MAX);
+        let key = |tick| Pkt {
+            key: true,
+            ..video(tick)
+        };
+        for sign in [-1, 1] {
+            let (tick, sample) = (sign * MAX_VIDEO_PTS, sign * MAX_AUDIO_PTS);
+            let refused = |pts, max| Err(RingError::OutOfRange { pts, max });
+            let further = tick + sign;
+            let result = ring.push_video(0, key(further));
+            assert_eq!(result, refused(further, MAX_VIDEO_PTS));
+            let further = sample + sign;
+            let result = ring.push_audio(0, audio(0, further));
+            assert_eq!(result, refused(further, MAX_AUDIO_PTS));
+
+            ring.push_video(0, key(tick)).unwrap();
+            ring.push_audio(0, audio(0, sample)).unwrap();
+            let plan = ring.plan_cut(tick, i64::MAX, i64::MAX).unwrap();
+            assert!(ring.ready(&plan, i64::MAX));
+            let snapshot = ring.snapshot(&plan).unwrap();
+            assert_eq!(names(&snapshot.video), [((0, tick), 0)]);
+        }
     }
 
     #[test]
     fn the_first_aac_packet_for_every_offset() {
         // Research 10 §8.4: for each offset of the keyframe inside a packet, the first packet
         // written starts 1,024 to 2,047 samples early and the second 0 to 1,023.
-        for origin in [0, 3_072] {
-            let track: VecDeque<Pkt<()>> = (0..20).map(|j| audio(origin + 1_024 * j)).collect();
+        for origin in [0, 3_072, -300] {
+            let track = Track {
+                silent: (1, SILENT),
+                last: Some(origin + 19 * 1_024),
+                packets: (0..20).map(|j| audio(0, origin + 1_024 * j)).collect(),
+            };
             for offset in 0..1_024 {
-                let a0 = 8 * 1_024 + offset;
-                assert_eq!(audio_start(&track, a0), Some(7 * 1_024), "offset {offset}");
-                let first = 7 * 1_024 - a0;
-                assert!((-2_047..=-1_024).contains(&first));
-                assert!((-1_023..=0).contains(&(first + 1_024)));
+                let a0 = origin + 8 * 1_024 + offset;
+                let (packets, filled) = track.clip(a0, a0 + 1);
+                let first = -1_024 - offset;
+                assert_eq!(
+                    names(&packets),
+                    [
+                        ((1, a0 + first), first),
+                        ((1, a0 + first + 1_024), first + 1_024)
+                    ],
+                    "offset {offset}"
+                );
+                assert_eq!(filled, 0);
             }
         }
-        let start: VecDeque<Pkt<()>> = [0, 1_024].into_iter().map(audio).collect();
-        assert_eq!(audio_start(&start, 500), Some(0));
-        assert_eq!(audio_start(&start, -1), None);
     }
 
     #[test]
     fn bad_requests() {
-        let empty = Ring::<()>::new(FrameRate::Fps60, 1, 600, usize::MAX).unwrap();
+        let empty = ring(FrameRate::Fps60, 1, 600, usize::MAX);
         assert_eq!(empty.plan_cut(10, 10, 0), Err(CutError::Empty));
         let ring = two_epochs();
         assert_eq!(
@@ -604,9 +660,21 @@ mod tests {
                 post_ticks: -1
             })
         );
-        assert_eq!(ring.plan_cut(-1, 10, 0), Err(CutError::BeforeBuffer(-1)));
+        for t in [-1, i64::MIN] {
+            assert_eq!(ring.plan_cut(t, 10, 0), Err(CutError::BeforeBuffer(t)));
+        }
         // A hotkey ahead of the encoder uses the newest epoch.
-        assert_eq!(ring.plan_cut(5_000, 60, 0).map(|plan| plan.epoch), Ok(1));
+        assert_eq!(ring.plan_cut(5_000, 60, 0).map(|plan| plan.segment), Ok(1));
+        // The longest request there is gets all of it.
+        assert_eq!(
+            ring.plan_cut(i64::MAX, i64::MAX, i64::MAX),
+            Ok(CutPlan {
+                segment: 1,
+                start_pts: 600,
+                end_pts: i64::MAX,
+                truncated: true
+            })
+        );
     }
 
     #[test]
@@ -627,6 +695,7 @@ mod tests {
                 vec![packet(-1_920), packet(-896), packet(128), packet(1_152)],
                 vec![packet(-1_920), packet(800)],
             ],
+            filled: vec![0, 0],
             end_truncated: false,
         };
         let order: Vec<(usize, i64)> = snapshot

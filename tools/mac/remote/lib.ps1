@@ -3,9 +3,9 @@
 #
 # How they run: tools/mac/pc pipes "<prelude> + lib.ps1 + <verb>.ps1" over SSH into
 #   "C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass
-#       -OutputFormat Text -EncodedCommand <stub.ps1>
-# which the PC's SSH shell, cmd.exe /d /c, starts. stub.ps1 resets the environment to the machine's,
-# then reads that text from stdin and runs it as one script block. The prelude defines $Pc,
+#       -OutputFormat Text -EncodedCommand <reset.ps1 + stub.ps1>
+# which the PC's SSH shell, cmd.exe /d /c, starts. reset.ps1 makes the environment the machine's,
+# then stub.ps1 reads that text from stdin and runs it as one script block. The prelude defines $Pc,
 # a hashtable of arguments the Mac has already validated (plain ASCII, no quotes).
 # Output goes to stdout. "@@KV key=value" lines are data for the Mac and are not shown.
 # The last line is always "@@KAIRO-EXIT <code>": the Mac turns it back into its exit code (the last
@@ -60,7 +60,7 @@ $Utf8NoBom = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = $Utf8NoBom
 
 # --- Environment ---------------------------------------------------------------------------
-# This session is elevated. stub.ps1 has already reset the environment to the machine's values;
+# This session is elevated. reset.ps1 has already made the environment the machine's;
 # PATH stays the machine's alone (never your user PATH or ~\.cargo\bin, folders any program
 # running as you can write), and the programs below are called by absolute path.
 $UserHome = [Environment]::GetEnvironmentVariable('USERPROFILE')
@@ -356,10 +356,10 @@ function Get-KairoWatch {
 function Assert-PcIdle([string]$Verb, [bool]$FullscreenRefuses = $false) {
     # Stops the script unless the owner is away, or --force was given (the owner said it is OK).
     # With $FullscreenRefuses, a fullscreen window in front refuses even with --force: a harness
-    # capture never starts over a game.
+    # capture or an AMD settings diff never runs over a game.
     $watch = Get-KairoWatch
     if ($FullscreenRefuses -and ($watch.Fullscreen -eq $true)) {
-        Say ('refused: a fullscreen window is in front, so "' + $Verb + '" did not run; --force does not override that for a harness capture.')
+        Say ('refused: a fullscreen window is in front, so "' + $Verb + '" did not run; --force does not override that.')
         Exit-Pc 3
     }
     if ($watch.State -eq 'idle') { return }

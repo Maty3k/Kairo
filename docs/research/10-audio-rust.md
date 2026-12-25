@@ -362,7 +362,7 @@ fn mic_no_ducking(client: &wasapi::AudioClient) {
 - open with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)`;
 - if you can't read it, stop walking.
 
-**Pin the target:** holding a process handle keeps the PID from being reused. Open `PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION` (the flags implement `BitOr`) and poll `WaitForSingleObject(h, 0) == WAIT_OBJECT_0` to detect exit. Whether these minimal rights are granted for elevated or anti-cheat-protected games is **[Unverified]**. On failure, fall back to polling the Toolhelp snapshot every 2 s.
+**Pin the target:** holding a process handle keeps the PID from being reused. Open `PROCESS_QUERY_LIMITED_INFORMATION` only (house rule 3) and poll `GetExitCodeProcess` until it isn't `STILL_ACTIVE` to detect exit. (Corrected on 2026-12-25: this also asked for `PROCESS_SYNCHRONIZE`.) Whether this minimal right is granted for elevated or anti-cheat-protected games is **[Unverified]**. On failure, fall back to polling the Toolhelp snapshot every 2 s.
 
 **Full path:** `QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)`.
 

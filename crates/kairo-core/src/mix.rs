@@ -335,8 +335,8 @@ impl Mixer {
 /// more than a second it skips ahead and runs only the last second, so it doesn't spend a burst
 /// mixing audio its sources have long dropped.
 ///
-/// The skipped frames still reach every track, as silence: each track is gapless, with its
-/// timestamps on the timeline, and the ring refuses a gap. To keep the mix in step with the
+/// The skipped frames still reach every track, as silence: a skip is seldom a whole number of AAC
+/// packets, and the ring refuses a packet off its track's grid. To keep the mix in step with the
 /// stems, a skip goes like this:
 /// 1. Run one block of silent stems at `next_pos` and pass on its tracks as usual. This brings
 ///    the limiter's last 240 frames of audio out where they belong.
@@ -345,7 +345,9 @@ impl Mixer {
 /// 3. Carry on at `next_pos + skip_frames`, adding [`BLOCK_FRAMES`] per block run.
 ///
 /// The skip saves only the mixing: the encoders still encode the silence, a few milliseconds per
-/// track for each second skipped.
+/// track for each second skipped. After an hour's pause that takes about a minute, and until it
+/// is done clips have no sound. So after a long skip leave most of step 2's silence out, in whole
+/// AAC packets: the ring puts silence in their place.
 pub fn blocks_due(next_pos: i64, now_sample: i64, delay_frames: i64) -> Due {
     let behind = i128::from(now_sample) - i128::from(delay_frames) - i128::from(next_pos);
     let block = i128::from(BLOCK_FRAMES as u32);

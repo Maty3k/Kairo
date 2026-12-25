@@ -11,3 +11,93 @@
 # fingerprint files hold absolute paths with the Mac's account name, and "pc sync" must neither ship
 # it nor make "git clean" on the PC delete the PC's build cache. Cargo.lock stays tracked.
 target/
+
+# Python's cache of tools/ci
+__pycache__/
+
+# Never public (CLAUDE.md, Privacy): what the PC and a play session leave behind. Kairo's tools keep
+# these in .dogfood/; the patterns are for a copy that strays. CI fails on a tracked file that
+# matches anything in this file. If the repository needs such a file (a test's fixture, the app's
+# own sound), name that one file at the end of this list: !/path/to/file, and why.
+
+# Clips, audio and raw video
+*.mp4
+*.m4v
+*.mov
+*.mkv
+*.webm
+*.avi
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.ac3
+*.flac
+*.ogg
+*.opus
+*.pcm
+*.h264
+*.h265
+*.hevc
+*.av1
+*.ivf
+*.yuv
+*.nv12
+*.y4m
+
+# Raw measurements, logs, crash dumps and traces; databases and archives
+*.csv
+*.jsonl
+*.log
+*.err
+*.out
+*.dmp
+*.mdmp
+*.etl
+*.evtx
+*.pcap
+*.pcapng
+*.db
+*.zip
+
+# Keys, certificates and secrets
+*.key
+*.pem
+*.pfx
+*.p12
+*.p8
+*.snk
+*.ppk
+*.cer
+*.crt
+id_rsa*
+id_ecdsa*
+id_ed25519*
+kairo_pc*
+.env
+.env.*
+
+# Reports the PC's tools write (screens, graphics card, driver, what was running, paths)
+bootstrap-report.json
+watch.json
+displays.json
+monitors.json
+env.json
+bench.json
+harness*.json
+corpus-*.json
+verify.json
+verify.txt
+pre.json
+ready.json
+expect.json
+last-build.json
+next.json
+*.result.json
+*.report.json
+*.decision.json
+*.expect.json
+amd-diff/
+before.json
+after-*.json
+diff-*.txt
