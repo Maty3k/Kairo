@@ -12,8 +12,9 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11RenderTargetView, ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11DeviceContext1,
+    ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 use windows::Win32::Graphics::Dxgi::{
@@ -179,12 +180,16 @@ impl HdrWatch {
         if unsafe { self.factory.IsCurrent() }.as_bool() {
             return None;
         }
-        let factory = new_factory()?;
-        let pq = output_of(&factory, self.luid, self.hmonitor)
+        self.factory = new_factory()?;
+        Some(self.hdr())
+    }
+
+    /// Whether the monitor's output is in HDR (PQ), as of the last change seen (no, if it can't
+    /// be read).
+    pub fn hdr(&self) -> bool {
+        output_of(&self.factory, self.luid, self.hmonitor)
             .and_then(|output| read_hdr(&output))
-            .is_some_and(|o| o.pq);
-        self.factory = factory;
-        Some(pq)
+            .is_some_and(|o| o.pq)
     }
 }
 
@@ -192,6 +197,15 @@ impl HdrWatch {
 pub fn create_device(
     adapter: Option<&IDXGIAdapter>,
     driver: D3D_DRIVER_TYPE,
+) -> Result<(ID3D11Device, ID3D11DeviceContext1), String> {
+    create_device_with(adapter, driver, D3D11_CREATE_DEVICE_BGRA_SUPPORT)
+}
+
+/// [`create_device`] with the flags given (`kairo-capture` asks for video support too).
+pub fn create_device_with(
+    adapter: Option<&IDXGIAdapter>,
+    driver: D3D_DRIVER_TYPE,
+    flags: D3D11_CREATE_DEVICE_FLAG,
 ) -> Result<(ID3D11Device, ID3D11DeviceContext1), String> {
     let mut device = None;
     let mut context: Option<ID3D11DeviceContext> = None;
@@ -201,7 +215,7 @@ pub fn create_device(
             adapter,
             driver,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            flags,
             Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
             D3D11_SDK_VERSION,
             Some(&mut device),
