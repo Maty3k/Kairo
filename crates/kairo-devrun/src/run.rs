@@ -368,22 +368,6 @@ fn supervise(
     // The program's exit code, and when it ended.
     let mut ended: Option<(u32, Instant)> = None;
     loop {
-        if ended.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => ended = Some((exit_code(status), Instant::now())),
-                Ok(None) => {}
-                Err(error) => {
-                    let _ = processes.terminate(ABORT_EXIT_CODE);
-                    return Err(internal(format!("cannot check the program: {error}")));
-                }
-            }
-        }
-        let left = processes.active_processes().unwrap_or(0);
-        if let Some((code, _)) = ended
-            && left == 0
-        {
-            return Ok((EndReason::Exited, Some(code)));
-        }
         let mut stop = None;
         let mut why = None;
         if Instant::now() >= deadline {
@@ -401,17 +385,31 @@ fn supervise(
                 why = Some(found);
             }
         }
-        // The program has ended, so a stop only cuts the grace short.
-        if let Some((code, since)) = ended
-            && (stop.is_some() || since.elapsed() >= GRACE)
-        {
-            let _ = processes.terminate(ABORT_EXIT_CODE);
-            drop(stage);
-            wait_until_gone(&processes);
-            extras.leftovers_ended = Some(left);
-            return Ok((EndReason::Exited, Some(code)));
+        // After the look, which takes a moment: a program that ended meanwhile wasn't stopped.
+        if ended.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => ended = Some((exit_code(status), Instant::now())),
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = processes.terminate(ABORT_EXIT_CODE);
+                    return Err(internal(format!("cannot check the program: {error}")));
+                }
+            }
         }
-        if let Some(reason) = stop {
+        if let Some((code, since)) = ended {
+            let left = processes.active_processes().unwrap_or(0);
+            if left == 0 {
+                return Ok((EndReason::Exited, Some(code)));
+            }
+            // A stop only cuts the grace short.
+            if stop.is_some() || since.elapsed() >= GRACE {
+                let _ = processes.terminate(ABORT_EXIT_CODE);
+                drop(stage);
+                wait_until_gone(&processes);
+                extras.leftovers_ended = Some(left);
+                return Ok((EndReason::Exited, Some(code)));
+            }
+        } else if let Some(reason) = stop {
             let _ = processes.terminate(ABORT_EXIT_CODE);
             // Before the wait: a program that is stuck in a driver can take long to end.
             drop(stage);
@@ -910,6 +908,26 @@ mod tests {
         }
         // The job wasn't stopped, so nothing says that it was.
         assert_eq!(errors(&layout, "game"), "");
+    }
+
+    #[test]
+    fn a_program_that_ends_during_a_look_was_not_stopped() {
+        let layout = layout("ends-in-look");
+        let quick = job("quick", &["cmd", "/c", "exit 5"], 60);
+        // The look lasts until the program has ended, and then finds a game.
+        let result = execute(&layout, &quick, &mut |job| {
+            let Some(processes) = job else {
+                return clear(job);
+            };
+            while processes.active_processes().unwrap() > 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            game("cs2.exe")
+        });
+        assert_eq!(result.reason, EndReason::Exited);
+        assert_eq!(result.exit_code, Some(5));
+        assert_eq!(result.leftovers_ended, None);
+        assert_eq!(errors(&layout, "quick"), "");
     }
 
     #[test]
