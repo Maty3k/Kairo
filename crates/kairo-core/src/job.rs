@@ -2,8 +2,9 @@
 //! Job files and job results of the M0 contract (docs/PLAN.md §3.1).
 //!
 //! `\Kairo\Run` starts `kairo-devrun run --job C:\kairo\jobs\next.json` in the owner's session.
-//! The job runs with a time limit and, if asked, stops at the owner's first input. Its result
-//! goes to `C:\kairo\logs\<id>.result.json` and its output to `<id>.out.log` and `<id>.err.log`.
+//! The job runs with a time limit, stops when a game or another program's fullscreen window comes
+//! up ([`crate::stops`]) and, if asked, at the owner's first input. Its result goes to
+//! `C:\kairo\logs\<id>.result.json` and its output to `<id>.out.log` and `<id>.err.log`.
 
 use std::fmt;
 
@@ -42,8 +43,9 @@ pub enum Priority {
 /// A job file, e.g. `C:\kairo\jobs\next.json`.
 ///
 /// `id`, `cmd` and `max_seconds` are required. Missing optional fields take the safe choice:
-/// `cwd` null (the layout root), `abort_on_input` true, `window` hidden, `priority` normal.
-/// Unknown fields are rejected, so a misspelt field fails loudly instead of being ignored.
+/// `cwd` null (the layout root), `abort_on_input` true, `window` hidden, `priority` normal, the
+/// screens left alone, and a stop for games. Unknown fields are rejected, so a misspelt field fails
+/// loudly instead of being ignored; so does a field that is newer than the `kairo-devrun` it meets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobFile {
@@ -65,6 +67,17 @@ pub struct JobFile {
     /// CPU priority of the job's processes.
     #[serde(default)]
     pub priority: Priority,
+    /// The job needs the screens, so they stay on while it runs. (The PC stays awake for every job.)
+    #[serde(default)]
+    pub keep_screens_on: bool,
+    /// Displays to cover in black while the job runs, by `monitorDevicePath`: the OLED, while the
+    /// screens stay on. Only with `abort_on_input`, so the owner's first touch uncovers them.
+    #[serde(default)]
+    pub cover_displays: Vec<String>,
+    /// Turns off the stops for a game and for another program's fullscreen window. Only for a test
+    /// that needs a game in front, with the owner at the PC.
+    #[serde(default)]
+    pub game_stops_off_owner_present: bool,
 }
 
 fn default_abort_on_input() -> bool {
@@ -86,6 +99,10 @@ pub enum JobError {
     BadMaxSeconds(u64),
     /// `cwd` is an empty string.
     EmptyCwd,
+    /// `cover_displays` holds something other than device paths.
+    BadCoverDisplay,
+    /// `cover_displays` without `abort_on_input`: nothing would uncover the screen for the owner.
+    CoverWithoutInputStop,
 }
 
 impl fmt::Display for JobError {
@@ -102,6 +119,13 @@ impl fmt::Display for JobError {
                 )
             }
             Self::EmptyCwd => f.write_str("`cwd` must be null or a folder"),
+            // A device path is a detail of the PC: it isn't repeated here.
+            Self::BadCoverDisplay => {
+                f.write_str(r"`cover_displays` takes monitorDevicePaths, which start with \\?\")
+            }
+            Self::CoverWithoutInputStop => {
+                f.write_str("`cover_displays` needs `abort_on_input`: true")
+            }
         }
     }
 }
@@ -122,6 +146,16 @@ impl JobFile {
         }
         if self.cwd.as_deref() == Some("") {
             return Err(JobError::EmptyCwd);
+        }
+        if self
+            .cover_displays
+            .iter()
+            .any(|path| !path.starts_with(r"\\?\"))
+        {
+            return Err(JobError::BadCoverDisplay);
+        }
+        if !self.cover_displays.is_empty() && !self.abort_on_input {
+            return Err(JobError::CoverWithoutInputStop);
         }
         Ok(())
     }
@@ -202,6 +236,15 @@ pub enum EndReason {
     Timeout,
     /// Stopped because the owner used the keyboard or mouse.
     Input,
+    /// Stopped, or never started, because a game runs ([`crate::stops`]); `<id>.err.log` names it.
+    Game,
+    /// Stopped, or never started, because another program's fullscreen window is in front.
+    Fullscreen,
+    /// Stopped, or never started, because `kairo-devrun` couldn't tell whether a game runs or a
+    /// fullscreen window is in front; details in `<id>.err.log`.
+    Blind,
+    /// A display couldn't be covered, so the program wasn't started; details in `<id>.err.log`.
+    CoverFailed,
     /// The job file was invalid; details in `<id>.err.log`.
     InvalidJob,
     /// `kairo-devrun` was not running in the owner's interactive session (e.g. it ran from SSH).
@@ -213,10 +256,23 @@ pub enum EndReason {
 }
 
 impl EndReason {
-    /// True when `kairo-devrun` stopped the job's processes.
+    /// True for the stops: the job may have run or not, but nothing is wrong with it.
     pub fn is_abort(self) -> bool {
-        matches!(self, Self::Timeout | Self::Input)
+        matches!(
+            self,
+            Self::Timeout | Self::Input | Self::Game | Self::Fullscreen | Self::Blind
+        )
     }
+}
+
+/// What became of a job's `cover_displays`: numbers only, since a device path is a detail of the PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Covers {
+    /// Displays that were covered while the job ran.
+    pub shown: u32,
+    /// Displays that weren't active, so there was nothing to cover.
+    pub inactive: u32,
 }
 
 /// A job result: `C:\kairo\logs\<id>.result.json`.
@@ -228,7 +284,8 @@ pub struct JobResult {
     /// The first program's exit code as an unsigned 32-bit Windows code (3221225477 is an
     /// access violation); null if it never started. Stopped jobs exit with [`ABORT_EXIT_CODE`].
     pub exit_code: Option<u32>,
-    /// True when `kairo-devrun` stopped the job (time limit or owner input).
+    /// True when one of `kairo-devrun`'s stops ended the job or kept it from starting: the time
+    /// limit, owner input, a game, another program's fullscreen window, or a check gone blind.
     pub aborted: bool,
     /// Why the job ended.
     pub reason: EndReason,
@@ -236,10 +293,13 @@ pub struct JobResult {
     pub started_utc: String,
     /// When the job ended, RFC 3339 UTC.
     pub ended_utc: String,
+    /// Only for a job that named displays to cover and got as far as covering them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covers: Option<Covers>,
 }
 
 impl JobResult {
-    /// A result; `aborted` follows from `reason`.
+    /// A result without covers; `aborted` follows from `reason`.
     pub fn new(
         id: &str,
         exit_code: Option<u32>,
@@ -254,6 +314,7 @@ impl JobResult {
             reason,
             started_utc,
             ended_utc,
+            covers: None,
         }
     }
 }
@@ -289,6 +350,48 @@ mod tests {
         assert!(job.abort_on_input);
         assert_eq!(job.window, WindowMode::Hidden);
         assert_eq!(job.priority, Priority::Normal);
+        assert!(!job.keep_screens_on);
+        assert!(job.cover_displays.is_empty());
+        assert!(!job.game_stops_off_owner_present);
+    }
+
+    #[test]
+    fn covers_need_device_paths_and_the_input_stop() {
+        let parse = |rest: &str| {
+            let text = format!(r#"{{"id":"a","cmd":["x"],"max_seconds":1,{rest}}}"#);
+            parse_job(text.as_bytes())
+        };
+        let path = r"\\?\DISPLAY#ABC1234#5&1&0&UID1#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        let quoted = serde_json::json!(path).to_string();
+        let job = parse(&format!(
+            r#""keep_screens_on":true,"cover_displays":[{quoted}]"#
+        ))
+        .unwrap();
+        assert!(job.keep_screens_on);
+        assert_eq!(job.cover_displays, [path]);
+        assert_eq!(
+            parse(&format!(
+                r#""abort_on_input":false,"cover_displays":[{quoted}]"#
+            )),
+            Err(JobError::CoverWithoutInputStop)
+        );
+        for entry in [r#""oled""#, r#""""#, r#""\\\\.\\DISPLAY1""#] {
+            let error = parse(&format!(r#""cover_displays":[{quoted},{entry}]"#)).unwrap_err();
+            assert_eq!(error, JobError::BadCoverDisplay, "{entry}");
+            assert!(!error.to_string().contains("DISPLAY"), "{error}");
+        }
+        // Nothing to cover needs no input stop, and each field takes its own type only.
+        assert!(parse(r#""abort_on_input":false,"cover_displays":[]"#).is_ok());
+        for bad in [
+            r#""cover_displays":"oled""#,
+            r#""cover_displays":null"#,
+            r#""keep_screens_on":1"#,
+            r#""game_stops_off_owner_present":"yes""#,
+        ] {
+            assert!(matches!(parse(bad), Err(JobError::Json(_))), "{bad}");
+        }
+        let off = parse(r#""game_stops_off_owner_present":true"#).unwrap();
+        assert!(off.game_stops_off_owner_present);
     }
 
     #[test]
@@ -421,6 +524,17 @@ mod tests {
             ]
         );
         assert_eq!(value["reason"], "timeout");
+        let mut covered = result;
+        covered.covers = Some(Covers {
+            shown: 1,
+            inactive: 0,
+        });
+        let text = serde_json::to_string(&covered).unwrap();
+        assert!(
+            text.ends_with(r#""covers":{"shown":1,"inactive":0}}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<JobResult>(&text).unwrap(), covered);
         let never_started = JobResult::new(
             "m0-2",
             None,
@@ -440,6 +554,10 @@ mod tests {
             EndReason::Exited,
             EndReason::Timeout,
             EndReason::Input,
+            EndReason::Game,
+            EndReason::Fullscreen,
+            EndReason::Blind,
+            EndReason::CoverFailed,
             EndReason::InvalidJob,
             EndReason::NotInteractive,
             EndReason::SpawnFailed,
@@ -460,6 +578,10 @@ mod tests {
                 "exited",
                 "timeout",
                 "input",
+                "game",
+                "fullscreen",
+                "blind",
+                "cover_failed",
                 "invalid_job",
                 "not_interactive",
                 "spawn_failed",
