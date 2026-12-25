@@ -227,7 +227,13 @@ mod tests {
 
     #[test]
     fn a_strip_along_any_edge_is_off_black() {
-        for size in [(320, 180), (1_280, 720), (1_920, 1_080), (2_560, 1_440)] {
+        for size in [
+            (320, 180),
+            (480, 270),
+            (1_280, 720),
+            (1_920, 1_080),
+            (2_560, 1_440),
+        ] {
             let good = picture(size, 1_234, Load::Scroll, Damage::default());
             assert_eq!(sums(&good).1.black.codes, 0.0, "{size:?}");
             let (w, h) = (good.width, good.height);

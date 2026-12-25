@@ -1520,8 +1520,18 @@ fn aac_clips_from_synth_behave() {
             None,
             &["audio.routing"],
         ),
-        ("cue", Some(Defect::Cue), None, &["audio.cue"]),
-        ("leak", Some(Defect::Leak), None, &["audio.routing"]),
+        (
+            "cue",
+            Some(Defect::Cue),
+            None,
+            &["audio.tone_snr", "audio.cue"],
+        ),
+        (
+            "leak",
+            Some(Defect::Leak),
+            None,
+            &["audio.tone_snr", "audio.routing"],
+        ),
         ("noisy", Some(Defect::Noisy), None, &["audio.tone_snr"]),
         (
             "game-late",
@@ -1549,7 +1559,8 @@ fn aac_clips_from_synth_behave() {
             }
             let file = std::fs::File::create(folder.join(track.file())).unwrap();
             let mut file = std::io::BufWriter::new(file);
-            crate::wav::write_float(&mut file, 48_000, track.channels(), &audio.render()).unwrap();
+            let gains = &[1.0; 2][..usize::from(track.channels())];
+            crate::wav::write_float(&mut file, 48_000, gains, &audio.render()).unwrap();
             file.flush().unwrap();
         }
         let mut mux = Command::new(&ffmpeg);
@@ -1639,7 +1650,8 @@ fn three_khz_markers_keep_their_cycle_through_aac() {
     .render();
     for (channels, kbps) in [(2_u16, "96k"), (2, "160k"), (1, "128k")] {
         let mut wav = Vec::new();
-        crate::wav::write_float(&mut wav, 48_000, channels, &mono).unwrap();
+        let gains = &[1.0; 2][..usize::from(channels)];
+        crate::wav::write_float(&mut wav, 48_000, gains, &mono).unwrap();
         std::fs::write(dir.0.join("m.wav"), wav).unwrap();
         let encoded = Command::new(&ffmpeg)
             .current_dir(&dir.0)

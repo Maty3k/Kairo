@@ -20,9 +20,9 @@ const FPS: u32 = 10;
 /// The titles of research 16 §7.1's four tracks, with their channels.
 const TRACKS: [(&str, u16); 4] = [("Mix", 2), ("Game", 2), ("Mic", 1), ("Voice chat", 2)];
 
-/// The clip's container.
-fn long_spec() -> Spec {
-    let mut spec = spec(FPS, SECONDS);
+/// The container of a clip of `seconds` with the four tracks.
+fn four_tracks(seconds: u32) -> Spec {
+    let mut spec = spec(FPS, seconds);
     let packets = spec.audio[0].deltas.len();
     spec.audio = TRACKS
         .iter()
@@ -69,7 +69,7 @@ fn beeps(tone: Tone) -> impl Iterator<Item = f64> {
 
 /// The four tracks' sound: every beep the schedule plays, on its own track and on the Mix.
 fn long_audio() -> Vec<SyntheticAudio> {
-    let spec = long_spec();
+    let spec = four_tracks(SECONDS);
     spec.audio
         .iter()
         .map(|track| {
@@ -161,7 +161,8 @@ fn judge(
 
 /// The 10 s clip's report under `plan`, with `tracks` as its sound.
 fn check(plan: &Plan, tracks: Vec<SyntheticAudio>, hear: Hear<'_>) -> Report {
-    judge(&long_spec(), plan, tracks, hear, &|i| pictures()[i].clone())
+    let spec = four_tracks(SECONDS);
+    judge(&spec, plan, tracks, hear, &|i| pictures()[i].clone())
 }
 
 /// The clip's plan: under `test`, with the tones each track carries; under `engine` without, as
@@ -535,6 +536,72 @@ fn sound_whole_seconds_off_fails() {
             r#""verdict":"pass""#,
         ),
     ]);
+}
+
+/// The clips of CI's corpus that differ in their sound, and the one with a bad edge (README
+/// §7.3): `synth`'s own pictures and WAVs, the WAVs behind AAC's priming, judged by the clip's
+/// manifest entry.
+#[test]
+fn the_corpus_clips_fail_their_own_checks() {
+    use crate::corpus::{Encoder, Make, Video, recipes};
+    use crate::synth::{AudioTrack, Codec, Defect, Synth};
+
+    let good = Synth {
+        format: "480x270@10".parse().unwrap(),
+        source_hz: 180,
+        seconds: Encoder::Ipcm.seconds(),
+        defect: None,
+        hdr: None,
+        codec: Codec::Nv12,
+    };
+    let plan = Plan::new(Profile::Test, false, Some(good.expect(true))).unwrap();
+    let mut spec = four_tracks(good.seconds);
+    (spec.width, spec.height) = (480, 270);
+    (spec.sps.width, spec.sps.height) = (480, 270);
+    let pictures = |defect: Option<Defect>| -> Vec<Picture> {
+        let source = Synth { defect, ..good }.source().unwrap();
+        (0..spec.deltas.len())
+            .map(|i| source.frame(i).unwrap())
+            .collect()
+    };
+    let (whole, cut) = (pictures(None), pictures(Some(Defect::BottomEdge)));
+    let mut judged = 0;
+    for recipe in recipes(Encoder::Ipcm) {
+        let (shown, defect) = match recipe.make {
+            Make::Mux {
+                video: Video::Good,
+                audio,
+            } => (&whole, audio),
+            Make::Mux {
+                video: Video::Defect(Defect::BottomEdge),
+                audio,
+            } => (&cut, audio),
+            _ => continue,
+        };
+        let wavs = AudioTrack::ALL.map(|track| {
+            let mut wav = Vec::new();
+            let synth = Synth { defect, ..good };
+            synth.write_wav(track, &mut wav).unwrap();
+            crate::wav::read(&wav).unwrap().samples
+        });
+        let silence = spec.audio.iter().map(|track| SyntheticAudio {
+            frames: track.deltas.len() * 1_024,
+            ..SyntheticAudio::default()
+        });
+        let play = |title: &str, channels: usize, x: &mut [f32]| {
+            let wav = &wavs[TRACKS.iter().position(|t| t.0 == title).unwrap()];
+            x[1_024 * channels..][..wav.len()].copy_from_slice(wav);
+        };
+        let see = |i: usize| shown[i].clone();
+        let report = judge(&spec, &plan, silence.collect(), &play, &see);
+        let entry = recipe.entry(Encoder::Ipcm);
+        let result = crate::corpus::judge(&entry, report.verdict, &report.checks);
+        let text = report.to_text();
+        assert!(result.problems.is_empty(), "{:?}\n{text}", result.problems);
+        judged += 1;
+    }
+    // The good clip, eight bad sounds and the edge.
+    assert_eq!(judged, 10);
 }
 
 /// The testbed's log and `kairo-tone`'s of the clip's run, where flash s shows, and voice second s

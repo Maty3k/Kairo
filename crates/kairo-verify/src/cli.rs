@@ -55,8 +55,9 @@ pub const USAGE: &str =
        kairo-verify corpus check DIR [--ffmpeg PATH]
        kairo-verify --version | --help
 profiles: test capture smoke engine share discord whatsapp reels original
-defects: drop[@K] dup[@K] judder corrupt-bars bars-sparse unreadable (video);
-         av50 swap-game-voice cue leak noisy (audio, with --wav-dir)
+defects: drop[@K] dup[@K] judder corrupt-bars bars-sparse unreadable bottom-edge (video);
+         av50 av1000 swap-game-voice cue leak noisy voice-stops dead-right
+         (audio, with --wav-dir)
 The content checks decode with the cli decoder when --ffmpeg PATH is given, else with the
 linked LGPL FFmpeg on Windows; elsewhere, without --ffmpeg, only the structure is checked.";
 
