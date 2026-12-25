@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The replay buffer always gives a clip when it holds footage from before the key press: after a pause, a closed game, lost sound or a stopped encoder. Missing sound becomes silence, a save waits at most 3 s for a stream that has stopped, and clips can be 5 minutes long (#49).
 - `serde` =1.0.230 and `serde_json` =1.0.157: 1.0.229 was withdrawn from crates.io over a packaging mistake, and `serde_json` before 1.0.157 has three advisories, none in code Kairo uses today (#47).
 - The plan pins Tauri 2.12.5 with `tauri-build` 2.7.4 and drops the updater and process plugins (#3).
 - The PC's FFmpeg pin moves to BtbN's 2026-09-30 month-end build of 9.0.2 (`n9.0.2-17-g2a571b6068`), which BtbN keeps for two years, and the bootstrap's CI job fails if the pinned build lacks an encoder or filter (#14).
