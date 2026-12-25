@@ -14,6 +14,7 @@ use std::ops::ControlFlow;
 
 use serde_json::json;
 
+use super::look::{self, Watch};
 use super::source::{Excuses, Source};
 use super::{Ctx, Finding, Outcome, Status, audio, skipped, weigh};
 use crate::analyze::bars::{self, BandSums, Bands, FrameBars};
@@ -47,6 +48,8 @@ pub struct Decoded {
     bands: Option<Bands>,
     /// Each picture's whole patches, measured when its barcode read.
     patches: Vec<Vec<Patch>>,
+    /// The black and the still stretches of a clip that needn't show the pattern.
+    watch: Watch,
     /// Each audio track as decoded, in file order.
     pub audio: Vec<DecodedAudio>,
 }
@@ -66,11 +69,11 @@ pub struct DecodedAudio {
 
 /// How many unreadable pictures' band sums may wait for the barcode line. A picture is scored as
 /// soon as the next readable one shows its neighbours at most 64 frames apart, so only long or
-/// out-of-order unreadable runs wait: about 169 KB each at 1440p, 20 MB at most.
+/// out-of-order unreadable runs wait: about 215 KB each at 1440p, 26 MB at most.
 const PENDING_MAX: usize = 120;
 
 /// The checks this build runs.
-pub(crate) const RUNS: [&str; 17] = [
+pub(crate) const RUNS: [&str; 19] = [
     "decode.clean",
     "content.barcode",
     "cadence.drops_dups",
@@ -88,6 +91,8 @@ pub(crate) const RUNS: [&str; 17] = [
     "audio.tone_snr",
     "audio.routing",
     "audio.cue",
+    "content.picture",
+    "content.look",
 ];
 
 /// The audio checks.
@@ -200,6 +205,7 @@ fn decode_capped(
         pending_dropped: 0,
         bands: None,
         patches: Vec::new(),
+        watch: Watch::default(),
         audio: Vec::new(),
     };
     let mut geometry: Option<(usize, usize, Option<Geometry>)> = None;
@@ -228,6 +234,9 @@ fn decode_capped(
             previous = Some(n);
             n
         });
+        if plan.content == Content::IfPattern {
+            decoded.watch.see(index, planes);
+        }
         let sums = decoded.bands.as_ref().and_then(|b| b.sums(planes));
         let (frame_bars, patches) = match (number.and_then(|n| u64::try_from(n).ok()), sums) {
             (Some(n), Some(sums)) => (
@@ -630,7 +639,16 @@ pub(crate) fn findings(
             ));
             continue;
         }
-        if plan.content == Content::IfPattern && !shows_pattern {
+        let real = plan.content == Content::IfPattern && !shows_pattern;
+        if id == "content.look" {
+            let outcome = match real {
+                true => needs_look(ctx, decoded, &analysis),
+                false => Outcome::skip("the clip shows the testbed pattern, which says more"),
+            };
+            out.push(weigh(id, outcome, mode));
+            continue;
+        }
+        if real {
             out.push(skipped(
                 id,
                 required,
@@ -664,6 +682,22 @@ pub(crate) fn findings(
     out
 }
 
+/// `content.look` on the clip's pictures and on its Mix and Game tracks, or an export's one track.
+fn needs_look(ctx: &Ctx<'_>, decoded: &Decoded, a: &Analysis) -> Outcome {
+    let seconds = |ticks: i64| ticks as f64 / a.timescale.max(1) as f64;
+    let last = ctx.samples.last().map_or(0, |s| i64::from(s.duration));
+    let end = a.pts.last().map(|t| t + last);
+    let times: Vec<f64> = a.pts.iter().copied().chain(end).map(seconds).collect();
+    let tracks: Vec<(&str, &[f32], &[f32])> = ctx
+        .audio()
+        .zip(&decoded.audio)
+        .map(|((_, t), a)| (super::tracks::title(t).unwrap_or("the sound"), a))
+        .filter(|(title, _)| decoded.audio.len() == 1 || matches!(*title, "Mix" | "Game"))
+        .map(|(title, a)| (title, a.samples.as_slice(), a.side.as_slice()))
+        .collect();
+    look::look(&decoded.watch, &times, &tracks)
+}
+
 /// A video content check.
 fn video_check(
     id: &str,
@@ -689,6 +723,7 @@ fn video_check(
             Outcome::skip("the patches are HDR: hdr.curve_levels judges them")
         }
         "content.levels" | "hdr.curve_levels" => patch_levels(decoded, hdr),
+        "content.picture" => look::picture(&decoded.readings, &analysis.bars),
         _ => Outcome::skip("unknown check"),
     }
 }

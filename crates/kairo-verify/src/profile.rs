@@ -120,7 +120,7 @@ pub const EXPORT_CHECKS: [&str; 3] = ["export.size", "export.shape", "export.tag
 
 /// The checks that need decoded pictures or audio (README §6.3), which come with research 16's
 /// PRs 4 and 5. This build lists them so a profile that needs them can't pass without them.
-pub const CONTENT_CHECKS: [&str; 19] = [
+pub const CONTENT_CHECKS: [&str; 21] = [
     "decode.clean",
     "content.barcode",
     "cadence.drops_dups",
@@ -140,6 +140,8 @@ pub const CONTENT_CHECKS: [&str; 19] = [
     "audio.cue",
     "build.lgpl",
     "export.trim",
+    "content.picture",
+    "content.look",
 ];
 
 /// The checks `--gate m3` lets decide the verdict (README §6.5, PLAN:446).
@@ -216,6 +218,15 @@ pub const CUE_MIN_DB: f64 = -70.0;
 /// (L−R)/2 is 230 MB a stereo track, about 1 GB for a clip with five tracks, held while its audio
 /// is judged; longer clips are judged on their start (M13's hour-long files need streaming).
 pub const AUDIO_MAX_SECONDS: u64 = 600;
+/// `content.picture`: how far the background may be from black and the load texture from its own,
+/// in codes, both proposed (README §2 item 14).
+pub const PICTURE_BLACK_MAX_CODES: f64 = 24.0;
+pub const PICTURE_TEXTURE_MAX_CODES: f64 = 25.0;
+/// `content.look`: this many seconds of black pictures, or of the same picture or digital silence
+/// (every sample under [`LOOK_SILENCE_DB`]), need a person's look, both proposed (README §6.3).
+pub const LOOK_BLACK_SECONDS: f64 = 5.0;
+pub const LOOK_SAME_SECONDS: f64 = 10.0;
+pub const LOOK_SILENCE_DB: f64 = -90.0;
 /// The AAC lead the cut gives a clip, in samples: one priming packet plus up to one more
 /// (PLAN:179, cookbook P8, core/cut.rs).
 pub const LEAD_SAMPLES: (u64, u64) = (1024, 2047);
@@ -315,6 +326,12 @@ pub fn content_mode(profile: Profile, id: &str, expect: Option<&Expect>) -> Mode
         },
         "export.trim" if share && expect.is_some_and(|e| e.trim.is_some()) => Required,
         "export.trim" => Off,
+        // No AMD encoder's error is measured yet, so its captures only warn (README §2 item 14).
+        "content.picture" if hdr || share || matches!(profile, Capture | Smoke) => Warning,
+        // Only for a clip that needn't show the pattern, which says more than a look.
+        "content.look" if profile.needs_expect() || expect.is_some_and(|e| e.pattern.is_some()) => {
+            Off
+        }
         _ => Required,
     }
 }
@@ -656,6 +673,24 @@ mod tests {
             for id in STRUCTURE_CHECKS.iter().chain(&EXPORT_CHECKS) {
                 let _ = mode(p, id);
             }
+        }
+        // The rest of the picture fails synthetic clips and saves; captures and copies only warn.
+        let pattern = expect(r#"{"kairo_expect":1,"pattern":1,"fps":60,"seconds":30,"tracks":[]}"#);
+        for (p, picture, look) in [
+            (Profile::Test, Mode::Required, Mode::Off),
+            (Profile::Capture, Mode::Warning, Mode::Off),
+            (Profile::Smoke, Mode::Warning, Mode::Off),
+            (Profile::Engine, Mode::Required, Mode::Required),
+            (Profile::Original, Mode::Required, Mode::Required),
+            (Profile::Share, Mode::Warning, Mode::Required),
+        ] {
+            assert_eq!(content_mode(p, "content.picture", None), picture, "{p}");
+            assert_eq!(content_mode(p, "content.look", None), look, "{p}");
+            assert_eq!(
+                content_mode(p, "content.look", Some(&pattern)),
+                Mode::Off,
+                "{p}"
+            );
         }
     }
 }

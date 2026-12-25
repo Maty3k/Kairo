@@ -43,7 +43,7 @@ pub const USAGE: &str =
        kairo-verify boxes <clip.mp4>
        kairo-verify log <testbed.log|tone.log> [--json FILE|-]
        kairo-verify mutate undo-faststart|add-elst|set-colr P T M R|remove-colr
-                           |set-default TRACK|perturb-stts S D  IN OUT
+                           |set-default TRACK|perturb-stts S D|rotate  IN OUT
        kairo-verify synth --preset 1080p60|1440p60|WxH@fps [--source-hz 180] [--seconds 30]
                           [--defect D] [--hdr natural|match --lw NITS --sdr-white NITS]
                           [--codec nv12|ipcm [--gop N]] [--wav-dir DIR] --expect FILE
@@ -69,7 +69,7 @@ pub const USAGE: &str =
        kairo-verify boxes <clip.mp4>
        kairo-verify log <testbed.log|tone.log> [--json FILE|-]
        kairo-verify mutate undo-faststart|add-elst|set-colr P T M R|remove-colr
-                           |set-default TRACK|perturb-stts S D  IN OUT
+                           |set-default TRACK|perturb-stts S D|rotate  IN OUT
        kairo-verify --version | --help
 profiles: test capture smoke engine share discord whatsapp reels original
 On Windows the linked LGPL FFmpeg decodes for the content checks; elsewhere this build, which
@@ -343,7 +343,7 @@ fn parse_mutate(rest: &[OsString]) -> Result<Command, String> {
     };
     // How many values each change takes before IN and OUT.
     let count = match name.to_str() {
-        Some("undo-faststart" | "add-elst" | "remove-colr") => 0,
+        Some("undo-faststart" | "add-elst" | "remove-colr" | "rotate") => 0,
         Some("set-default") => 1,
         Some("perturb-stts") => 2,
         Some("set-colr") => 4,
@@ -392,6 +392,7 @@ fn parse_mutate(rest: &[OsString]) -> Result<Command, String> {
         }
         (Some("undo-faststart"), []) => Op::UndoFaststart,
         (Some("add-elst"), []) => Op::AddElst,
+        (Some("rotate"), []) => Op::Rotate,
         _ => Op::RemoveColr,
     };
     Ok(Command::Mutate {
@@ -1364,6 +1365,7 @@ mod tests {
         mutate("mutate undo-faststart in.mp4 out.mp4", Op::UndoFaststart);
         mutate("mutate add-elst in.mp4 out.mp4", Op::AddElst);
         mutate("mutate remove-colr in.mp4 out.mp4", Op::RemoveColr);
+        mutate("mutate rotate in.mp4 out.mp4", Op::Rotate);
         mutate(
             "mutate set-colr 6 6 6 1 in.mp4 out.mp4",
             Op::SetColr {

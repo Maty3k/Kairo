@@ -28,6 +28,8 @@ pub struct Tkhd {
     pub duration: u64,
     /// The alternate group: tracks in one group are alternatives.
     pub alternate_group: i16,
+    /// How a player places the picture: [`UPRIGHT`], or turned, flipped, scaled or moved.
+    pub matrix: [u32; 9],
     /// Width, 16.16 fixed point.
     pub width: u32,
     /// Height, 16.16 fixed point.
@@ -293,6 +295,9 @@ fn read_mvhd(bytes: &Bytes<'_>, node: &BoxNode) -> Option<Mvhd> {
     })
 }
 
+/// The `tkhd` matrix of a picture shown as it is coded: 1 in 16.16, and in 2.30 in the last place.
+pub const UPRIGHT: [u32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
+
 fn read_tkhd(bytes: &Bytes<'_>, node: &BoxNode) -> Option<Tkhd> {
     let (version, flags, p) = full(bytes, node)?;
     // Version 1 has 64-bit times, so everything after them moves 12 bytes.
@@ -301,11 +306,16 @@ fn read_tkhd(bytes: &Bytes<'_>, node: &BoxNode) -> Option<Tkhd> {
     } else {
         (p.u32(8)?, u64::from(p.u32(16)?), 0)
     };
+    let mut matrix = [0; 9];
+    for (i, v) in matrix.iter_mut().enumerate() {
+        *v = p.u32(36 + shift + 4 * i)?;
+    }
     Some(Tkhd {
         flags,
         track_id,
         duration,
         alternate_group: p.u16(30 + shift)? as i16,
+        matrix,
         width: p.u32(72 + shift)?,
         height: p.u32(76 + shift)?,
     })

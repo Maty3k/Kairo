@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the checks hear and see over a clip's whole length (README §6.3): a 10 s clip at 30 fps
-//! of a 180 fps testbed, from its frame 1,000 on, so the game's silent second (flash 13) and the
-//! voice's (12) are both in it. Each fault here passed when only the beeps that were there, and
-//! only the bars and patches, were judged.
+//! What the checks hear and see over a clip's whole length and its whole picture (README §6.3).
+//! The sound: a 10 s clip at 10 fps of a 180 fps testbed, from its frame 1,000 on, so the game's
+//! silent second (flash 13) and the voice's (12) are both in it. The picture: a few at 1080p. And
+//! 30 s of a real game, which the pattern's scrolling layout stands in for. Each fault here passed
+//! when only the beeps that were there, and only the bars and patches, were judged.
 
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 
 use kairo_core::testsig::Tone;
@@ -14,7 +15,7 @@ use crate::decode::{DecodeError, DecodeStats, Decoder, Picture, Planes};
 use crate::testkit::AudioSpec;
 
 const SECONDS: u32 = 10;
-const FPS: u32 = 30;
+const FPS: u32 = 10;
 
 /// The titles of research 16 §7.1's four tracks, with their channels.
 const TRACKS: [(&str, u16); 4] = [("Mix", 2), ("Game", 2), ("Mic", 1), ("Voice chat", 2)];
@@ -33,7 +34,7 @@ fn long_spec() -> Spec {
 /// The testbed frame each picture shows.
 fn long_content() -> Vec<u64> {
     (0..u64::from(FPS * SECONDS))
-        .map(|k| 1_000 + 6 * k)
+        .map(|k| 1_000 + 18 * k)
         .collect()
 }
 
@@ -92,17 +93,18 @@ fn long_audio() -> Vec<SyntheticAudio> {
 
 /// What a case does to a track's interleaved samples, given its title and channel count.
 type Hear<'a> = &'a dyn Fn(&str, usize, &mut [f32]);
-/// What a case does to picture `i`.
-type See<'a> = &'a dyn Fn(usize, &mut Picture);
+/// Picture `i` of a clip.
+type See<'a> = &'a dyn Fn(usize) -> Picture;
 
-/// A decoder that gives the clip's pictures and `sound`, spoiled by `see` and `hear`.
-struct Spoiled<'a> {
+/// A decoder that gives `frames` pictures from `see`, and `sound` as `hear` leaves it.
+struct Made<'a> {
+    frames: usize,
+    see: See<'a>,
     sound: Synthetic,
     hear: Hear<'a>,
-    see: See<'a>,
 }
 
-impl Decoder for Spoiled<'_> {
+impl Decoder for Made<'_> {
     fn kind(&self) -> &'static str {
         "synthetic"
     }
@@ -112,11 +114,9 @@ impl Decoder for Spoiled<'_> {
         each: &mut dyn FnMut(usize, &Planes<'_>) -> ControlFlow<()>,
     ) -> Result<DecodeStats, DecodeError> {
         let mut stats = DecodeStats::default();
-        for (i, picture) in pictures().iter().enumerate() {
-            let mut picture = picture.clone();
-            (self.see)(i, &mut picture);
+        for i in 0..self.frames {
             stats.frames += 1;
-            if each(i, &picture.planes()?).is_break() {
+            if each(i, &(self.see)(i).planes()?).is_break() {
                 break;
             }
         }
@@ -140,21 +140,28 @@ impl Decoder for Spoiled<'_> {
     }
 }
 
-/// The clip's report under `plan`, with `tracks` as its sound.
-fn check(plan: &Plan, tracks: Vec<SyntheticAudio>, hear: Hear<'_>, see: See<'_>) -> Report {
-    let bytes = long_spec().build();
-    let mut decoder = Spoiled {
-        sound: Synthetic::new(
-            Size::new(320, 180).unwrap(),
-            options(),
-            Vec::new(),
-            Damage::default(),
-        )
-        .with_audio(tracks),
-        hear,
+/// The report of `spec`'s clip under `plan`.
+fn judge(
+    spec: &Spec,
+    plan: &Plan,
+    tracks: Vec<SyntheticAudio>,
+    hear: Hear<'_>,
+    see: See<'_>,
+) -> Report {
+    let size = Size::new(320, 180).unwrap();
+    let mut decoder = Made {
+        frames: spec.deltas.len(),
         see,
+        sound: Synthetic::new(size, options(), Vec::new(), Damage::default()).with_audio(tracks),
+        hear,
     };
+    let bytes = spec.build();
     check_with(&mut bytes.as_slice(), "clip.mp4", plan, Some(&mut decoder))
+}
+
+/// The 10 s clip's report under `plan`, with `tracks` as its sound.
+fn check(plan: &Plan, tracks: Vec<SyntheticAudio>, hear: Hear<'_>) -> Report {
+    judge(&long_spec(), plan, tracks, hear, &|i| pictures()[i].clone())
 }
 
 /// The clip's plan: under `test`, with the tones each track carries; under `engine` without, as
@@ -217,9 +224,10 @@ type Case<'a> = (
     &'a str,
 );
 
+/// Each case fails exactly its checks and says its words.
 fn hold(cases: &[Case<'_>]) {
     for (name, profile, tracks, hear, fails, says) in cases {
-        let report = check(&long_plan(*profile), tracks.clone(), hear, &|_, _| {});
+        let report = check(&long_plan(*profile), tracks.clone(), hear);
         let json = report.to_json();
         assert_eq!(&failing(&report), fails, "{name}: {}", report.to_text());
         assert!(json.contains(says), "{name}: {json}");
@@ -610,7 +618,7 @@ fn the_logs_say_which_beeps_a_save_should_have() {
         ("an older log", logged_plan(|_, _| Some(true)), every, &[]),
     ];
     for (name, plan, tracks, fails) in cases {
-        let report = check(&plan, tracks, AS_IS, &|_, _| {});
+        let report = check(&plan, tracks, AS_IS);
         assert_eq!(failing(&report), fails, "{name}: {}", report.to_text());
         if fails.is_empty() {
             assert_eq!(
@@ -621,4 +629,311 @@ fn the_logs_say_which_beeps_a_save_should_have() {
             );
         }
     }
+}
+
+/// Eight pictures a second for 1 s at 1080p, with nothing but video.
+#[test]
+fn the_rest_of_the_picture_is_judged() {
+    const W: usize = 1_920;
+    let mut spec = spec(8, 1);
+    spec.deltas[0] = spec.deltas[1];
+    spec.audio.clear();
+    (spec.width, spec.height) = (1_920, 1_080);
+    (spec.sps.width, spec.sps.height) = (1_920, 1_080);
+    spec.sps.level = 42;
+    let plan = |profile| {
+        let text = r#"{"kairo_expect":1,"pattern":1,"size":[1920,1080],"fps":8,"source_hz":180,
+            "seconds":1,"run_tag":5,"tracks":[]}"#;
+        Plan::new(profile, false, Some(Expect::parse(text).unwrap())).unwrap()
+    };
+    let good: Vec<Picture> = {
+        let content = (0..8).map(|k| 1_000 + 45 * k / 2).collect();
+        let size = Size::new(1_920, 1_080).unwrap();
+        let decoder = Synthetic::new(size, options(), content, Damage::default());
+        (0..8).map(|i| decoder.frame(i).unwrap()).collect()
+    };
+    // What an unwritten 4:2:0 buffer decodes to, over these columns and rows.
+    let green = |p: &mut Picture, xs: Range<usize>, ys: Range<usize>| {
+        for y in ys.clone() {
+            p.y[y * W..][xs.clone()].fill(0);
+        }
+        for y in ys.start / 2..ys.end / 2 {
+            let half = xs.start / 2..xs.end / 2;
+            p.cb[y * W / 2..][half.clone()].fill(0);
+            p.cr[y * W / 2..][half].fill(0);
+        }
+    };
+    // Luma `by` codes up over these rows.
+    let lift = |p: &mut Picture, ys: Range<usize>, by: u8| {
+        for v in &mut p.y[ys.start * W..ys.end * W] {
+            *v = v.saturating_add(by);
+        }
+    };
+    type Edit<'a> = &'a dyn Fn(usize, &mut Picture);
+    let cases: [(&str, Edit, &str); 11] = [
+        ("a good clip", &|_, _| {}, ""),
+        (
+            "8 wrong rows at the bottom, in one picture",
+            &|i, p| {
+                if i == 5 {
+                    green(p, 0..W, 1_072..1_080);
+                }
+            },
+            "frame 5: the background at 0,1076 is 128 codes off black",
+        ),
+        (
+            "2 wrong rows at the bottom",
+            &|_, p| green(p, 0..W, 1_078..1_080),
+            "is 64 codes off black",
+        ),
+        (
+            "2 wrong rows at the top",
+            &|_, p| green(p, 0..W, 0..2),
+            "the background at 0,0",
+        ),
+        (
+            "2 wrong columns on the left",
+            &|_, p| green(p, 0..2, 448..640),
+            "the background at 0,",
+        ),
+        (
+            "2 wrong columns on the right",
+            &|_, p| green(p, W - 2..W, 448..640),
+            "the background at 1916,",
+        ),
+        (
+            "a green texture band",
+            &|_, p| green(p, 0..W, 834..926),
+            "the texture band is",
+        ),
+        (
+            "a texture band left from the picture before",
+            &|i, p| {
+                let rows = 832 * W..928 * W;
+                p.y[rows.clone()].copy_from_slice(&good[i.saturating_sub(1)].y[rows]);
+            },
+            "frame 1: the texture band is",
+        ),
+        // Near the limits of 24 and 25 codes.
+        (
+            "a background 23 codes up",
+            &|_, p| lift(p, 640..672, 23),
+            "",
+        ),
+        (
+            "a texture band 24 codes up",
+            &|_, p| lift(p, 832..928, 24),
+            "",
+        ),
+        (
+            "a texture band 26 codes up",
+            &|_, p| lift(p, 832..928, 26),
+            "the texture band is 26 codes off its own",
+        ),
+    ];
+    for (name, edit, says) in cases {
+        let see = |i: usize| {
+            let mut p = good[i].clone();
+            edit(i, &mut p);
+            p
+        };
+        for profile in [Profile::Test, Profile::Engine, Profile::Capture] {
+            let report = judge(&spec, &plan(profile), Vec::new(), AS_IS, &see);
+            let text = report.to_text();
+            let bad = !says.is_empty();
+            let fails: &[&str] = match bad && profile != Profile::Capture {
+                true => &["content.picture"],
+                false => &[],
+            };
+            assert_eq!(failing(&report), fails, "{name}, {profile}: {text}");
+            let warns = status(&report, "content.picture") == Status::Warn;
+            assert_eq!(warns, bad && profile == Profile::Capture, "{name}: {text}");
+            assert!(text.contains(says), "{name}: {text}");
+        }
+    }
+}
+
+/// How a real game's clip looks and sounds, 10 pictures a second.
+#[derive(Clone)]
+struct Game {
+    seconds: u32,
+    /// The black pictures.
+    black: Range<usize>,
+    /// The pictures that show what the one before them all did.
+    still: Range<usize>,
+    /// Whether a cursor moves over them.
+    cursor: bool,
+    /// The track that is silent from 2 s on, and for how many seconds.
+    silent: (&'static str, usize),
+}
+
+/// 30 s that move and sound throughout.
+const GAME: Game = Game {
+    seconds: 30,
+    black: 0..0,
+    still: 0..0,
+    cursor: false,
+    silent: ("", 0),
+};
+
+/// The clip's report under `profile`.
+fn play(profile: Profile, game: &Game) -> Report {
+    static MOVING: OnceLock<Vec<Picture>> = OnceLock::new();
+    // The layout scrolled by some rows, so no barcode is where it belongs, and never the same in
+    // two pictures running.
+    let moving = MOVING.get_or_init(|| {
+        let motion = Options {
+            pattern: Pattern::Motion,
+            ..options()
+        };
+        let content = (0..8).map(|k| 1_000 + 18 * k).collect();
+        let size = Size::new(320, 180).unwrap();
+        let decoder = Synthetic::new(size, motion, content, Damage::default());
+        (0..8).map(|i| decoder.frame(i).unwrap()).collect()
+    });
+    let see = |i: usize| {
+        let still = game.still.contains(&i);
+        let shown = if still { game.still.start - 1 } else { i };
+        let mut p = moving[shown % 8].clone();
+        if still && game.cursor {
+            for row in 88..91 {
+                p.y[row * 320 + i..][..2].fill(235);
+            }
+        }
+        if game.black.contains(&i) {
+            p.y.fill(16);
+            p.cb.fill(128);
+            p.cr.fill(128);
+        }
+        p
+    };
+    let mut spec = spec(10, game.seconds);
+    let plan = if profile.is_share_export() {
+        spec.audio.truncate(1);
+        Plan::new(profile, false, None)
+    } else {
+        let text = format!(
+            r#"{{"kairo_expect":1,"size":[320,180],"fps":10,"seconds":{},"tracks":[
+            {{"title":"Mix","channels":2,"default":true}},
+            {{"title":"Game","channels":2,"default":false}},
+            {{"title":"Mic","channels":1,"default":false}}]}}"#,
+            game.seconds
+        );
+        Plan::new(profile, false, Some(Expect::parse(&text).unwrap()))
+    };
+    // A sound a second on every track.
+    let track = |t: &AudioSpec| SyntheticAudio {
+        frames: t.deltas.len() * 1_024,
+        sounds: (0..game.seconds)
+            .map(|s| (Sound::Beep(700.0), f64::from(s), 0.0))
+            .collect(),
+        noise_db: None,
+    };
+    let tracks = spec.audio.iter().map(track).collect();
+    let hush = |title: &str, channels: usize, x: &mut [f32]| {
+        if title == game.silent.0 {
+            x[2 * 48_000 * channels..][..game.silent.1 * 48_000 * channels].fill(0.0);
+        }
+    };
+    judge(&spec, &plan.unwrap(), tracks, &hush, &see)
+}
+
+#[test]
+fn a_real_game_black_still_or_silent_for_long_needs_a_look() {
+    let (engine, share) = (Profile::Engine, Profile::Share);
+    let black = |black| Game { black, ..GAME };
+    let still = |still| Game { still, ..GAME };
+    let silent = |on, seconds| Game {
+        silent: (on, seconds),
+        ..GAME
+    };
+    let cases = [
+        ("moving and heard", engine, GAME, ""),
+        (
+            "black after 1 s",
+            engine,
+            black(10..300),
+            "black pictures for 29.0 s from 1.0 s on",
+        ),
+        ("4.9 s of a black loading screen", engine, black(30..79), ""),
+        (
+            "black for 5 s",
+            engine,
+            black(30..80),
+            "black pictures for 5.0 s from 3.0 s on",
+        ),
+        // The picture that is repeated counts too.
+        (
+            "frozen after 12 s",
+            engine,
+            still(121..300),
+            "the same picture for 18.0 s from 12.0 s on",
+        ),
+        (
+            "a menu that stands still for 9.9 s",
+            engine,
+            still(31..129),
+            "",
+        ),
+        (
+            "still for 10 s",
+            engine,
+            still(31..130),
+            "the same picture for 10.0 s from 3.0 s on",
+        ),
+        (
+            "a still menu with a moving cursor",
+            engine,
+            Game {
+                cursor: true,
+                ..still(31..230)
+            },
+            "",
+        ),
+        ("8.9 s without game sound", engine, silent("Game", 8), ""),
+        (
+            "20 s without game sound, though the Mix has some",
+            engine,
+            silent("Game", 20),
+            "Game: digital silence for 20.9 s from 1.1 s on",
+        ),
+        (
+            "a silent Mix",
+            engine,
+            silent("Mix", 20),
+            "Mix: digital silence for 20.9 s",
+        ),
+        ("nobody speaks", engine, silent("Mic", 20), ""),
+        // A clip under twice a limit is judged on half its length.
+        (
+            "half of a 6 s clip black",
+            engine,
+            Game {
+                seconds: 6,
+                ..black(29..60)
+            },
+            "black pictures for 3.1 s from 2.9 s on",
+        ),
+        ("a good share copy", share, GAME, ""),
+        (
+            "a share copy whose one track is silent",
+            share,
+            silent("Mix", 20),
+            "Mix: digital silence for 20.9 s",
+        ),
+    ];
+    for (name, profile, game, says) in cases {
+        let report = play(profile, &game);
+        let text = report.to_text();
+        assert!(failing(&report).is_empty(), "{name}: {text}");
+        // Neither the verdict nor the exit code lets a clip that needs a look count as good.
+        let code = report.verdict.exit_code();
+        assert_eq!(code, if says.is_empty() { 0 } else { 3 }, "{name}: {text}");
+        let line = "  LOOK      content.look: needs a person's look: ";
+        assert_eq!(text.contains(line), !says.is_empty(), "{name}: {text}");
+        assert!(text.contains(says), "{name}: {text}");
+    }
+    // The testbed's own pattern says more than a look could.
+    let report = check(&long_plan(Profile::Engine), long_audio(), AS_IS);
+    assert_eq!(status(&report, "content.look"), Status::Skip);
 }
