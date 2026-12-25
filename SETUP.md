@@ -32,7 +32,7 @@ The Mac can only reach the PC on a Private network. The setup never changes this
 
 1. Claude sends you the exact command in chat. It contains nothing secret (a version number of the script and your Mac's *public* key), so messaging it to yourself is fine. Only a command from Claude in your own chat counts: never run one that anybody else sends you (see [The setup command](#the-setup-command)).
 2. On the PC, press **Win+R**, type `cmd /d` and press **Ctrl+Shift+Enter**. Windows asks about *Windows Command Processor*, publisher *Microsoft Windows*: click **Yes**. (`/d` skips start-up commands, which any program running as you could set.)
-3. Paste the command (Ctrl+V) and press Enter.
+3. Paste the command (Ctrl+V) and press Enter. If it starts as soon as you paste it, don't press Enter.
 4. The script shows what it found and lists everything it will install or change. Read it, then type **Y** and press Enter. Anything else stops it without changing anything.
 5. Wait 20 to 40 minutes. The longest part is Visual Studio Build Tools; a *Visual Studio Installer* window shows its progress. If Windows asks *"Do you want to allow this app to make changes?"*, choose **Yes**.
 6. It ends with **DONE** and four lines: **PC name**, **IP**, **User** and **Host key**. **DONE** is green when every step worked; if a step had a problem, it is yellow and lists those steps.
@@ -97,13 +97,13 @@ set COR_ENABLE_PROFILING=& C:\Windows\System32\WindowsPowerShell\v1.0\powershell
 When Claude moves to another Mac, or the old one was reset or lost, the PC has to be told the new Mac's key. That takes about a minute; the full setup isn't needed again.
 
 1. On the PC, press **Win+R**, type `cmd /d`, press **Ctrl+Shift+Enter** and click **Yes** (*Windows Command Processor*, publisher *Microsoft Windows*).
-2. Paste the command Claude sends you in your own chat and press Enter. It is the setup command above with **`-SshOnly`** before the last quotation mark.
+2. Paste the command Claude sends you in your own chat and press Enter (if it starts as soon as you paste it, don't press Enter). It is the setup command above with **`-SshOnly`** before the last quotation mark. Its question comes after about half a minute.
 3. It lists what it will change. Type **Y** and press Enter.
 4. When it says **DONE**, send Claude the four lines below it: **PC name**, **IP**, **User** and **Host key**. A new Mac needs the host key to check that it really reached your PC. If it says **NOT FINISHED**, do what the screen says; if it shows a problem, send Claude a photo before you close the window, because this command saves no log.
 
 It changes only the *OpenSSH Server* and *Windows Firewall* rows of the table below, and the new key **replaces** the old Mac's, so the old Mac can no longer log in. It installs no programs and runs nothing from your folders. If you think there is a harmful program on the PC, tell Claude before you run it: a program that already runs as you can get into any administrator window, for example by changing what you paste.
 
-If you lost a Mac or gave it away, tell Claude, even if there is no new one yet: the [undo script](#how-to-undo) removes its key. It also removes Kairo's scheduled tasks; Claude puts those back once a new Mac is connected.
+If you lost a Mac or gave it away, tell Claude, even if there is no new one yet: the [undo script](#how-to-undo) removes its key. It also removes Kairo's scheduled tasks; the full setup command brings those back.
 
 ## What the setup changes
 

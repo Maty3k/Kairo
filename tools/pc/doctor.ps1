@@ -983,8 +983,7 @@ function Invoke-Doctor {
                 tracked_files_clean       = ($dirty.ExitCode -eq 0 -and -not $dirty.Text)
             }
             if ($branch -ne 'refs/heads/snapshot') { Add-Problem ('C:\kairo\src is on "{0}", not snapshot' -f $branch) }
-            if ($deny -ne 'updateInstead') { Add-Problem ('receive.denyCurrentBranch is "{0}", not updateInstead' -f $deny) }
-            if ($dirty.ExitCode -eq 0 -and $dirty.Text) { Add-Concern 'C:\kairo\src has modified tracked files, so the next push will be refused' }
+            if ($dirty.ExitCode -eq 0 -and $dirty.Text) { Add-Concern 'C:\kairo\src has modified tracked files; the next pc sync discards the changes' }
         } else {
             Add-Problem 'C:\kairo\src is not a Git repository'
         }

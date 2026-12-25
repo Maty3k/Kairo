@@ -2164,14 +2164,17 @@ function Read-Consent {
     return ([string] $answer).Trim().ToUpperInvariant() -eq 'Y'
 }
 
-function Show-Result([string[]] $Ips, [string] $HostKey) {
-    # The top of the DONE screen: what went wrong, if anything, and the lines the Mac needs to connect.
+function Show-Result([string] $HostKey) {
+    # The top of the DONE screen: what went wrong, if anything, and the lines the Mac needs to connect. It shows only
+    # addresses that SSH opens on: a VPN adapter set to Private has one too, but the Mac can't use it.
+    $ips = @(Get-SshInterface | Where-Object { $_.qualifies } | ForEach-Object { $_.ipv4 })
     $ip = '(none on a Private network yet)'
-    if ($Ips.Count -gt 0) { $ip = $Ips -join ', ' }
+    if ($ips.Count -gt 0) { $ip = $ips -join ', ' }
     $failed = @($Ctx.Steps | Where-Object { -not $_.ok })
     Write-Line ''
     Write-Host '==============================================================================' -ForegroundColor Green
-    if ($SshOnly -and ($failed.Count -gt 0 -or $Ctx.SshClosed)) {
+    $unfinished = $SshOnly -and ($failed.Count -gt 0 -or $Ctx.SshClosed)
+    if ($unfinished) {
         Write-Host ' NOT FINISHED: the Mac can''t connect yet.' -ForegroundColor Yellow
     } elseif ($failed.Count -eq 0) {
         Write-Host ' DONE' -ForegroundColor Green
@@ -2195,7 +2198,7 @@ function Show-Result([string[]] $Ips, [string] $HostKey) {
     Write-Line ('   User    : {0}' -f $env:USERNAME)
     Write-Line ('   Host key: {0}' -f $HostKey)
     Write-Line ''
-    Write-Line ' Send Claude these four lines. The host key lets the Mac check that it really talks to this PC.'
+    if (-not $unfinished) { Write-Line ' Send Claude these four lines. The host key lets the Mac check that it really talks to this PC.' }
     if ($Ctx.SshLeftOff) {
         Write-Host ' SSH was switched OFF again because its step had a problem, so nothing can log in. Tell Claude.' -ForegroundColor Yellow
     }
@@ -2207,7 +2210,7 @@ function Show-Result([string[]] $Ips, [string] $HostKey) {
 }
 
 function Show-Done($Report) {
-    Show-Result @($Report.network.private_ipv4) ([string] $Report.ssh.host_key_fingerprint)
+    Show-Result ([string] $Report.ssh.host_key_fingerprint)
     $sacState = [string] $Report.smart_app_control.state
     if (-not $sacState) { $sacState = 'unknown' }
     Write-Line (' Smart App Control is: {0}. Tell Claude what Start > "Smart App Control" shows too (SETUP.md step 6).' -f $sacState)
@@ -2235,7 +2238,7 @@ function Invoke-SshOnly($KeyInfo) {
     Write-Line ''
     if (-not (Read-Consent)) { Write-Line 'Stopped. Nothing was changed.'; return }
     Invoke-Step 'Set up the OpenSSH server (keys only, Private network only)' { Install-SshServer $KeyInfo }
-    Show-Result @((Get-NetworkFacts).private_ipv4) (Get-HostKeyFingerprint)
+    Show-Result (Get-HostKeyFingerprint)
     Write-Line ''
     if (@($Ctx.Steps | Where-Object { -not $_.ok }).Count -gt 0) {
         Write-Host ' Keep this window open and send Claude a photo of it: there is no log.' -ForegroundColor Cyan

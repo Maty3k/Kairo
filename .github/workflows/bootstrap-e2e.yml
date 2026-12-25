@@ -17,6 +17,7 @@ on:
       - 'tools/pc/**'
       - 'tools/mac/pc'
       - 'tools/mac/remote/**'
+      - 'SETUP.md' # CI pastes its commands
       - '.github/workflows/bootstrap-e2e.yml'
   push:
     branches: [main]
@@ -24,6 +25,7 @@ on:
       - 'tools/pc/**'
       - 'tools/mac/pc'
       - 'tools/mac/remote/**'
+      - 'SETUP.md' # CI pastes its commands
       - '.github/workflows/bootstrap-e2e.yml'
   workflow_dispatch:
 
@@ -318,7 +320,9 @@ jobs:
           want=$(git rev-parse 'HEAD^{tree}')
           got=$(git -c safe.directory='*' -C /c/kairo/src rev-parse 'snapshot^{tree}')
           [ "$got" = "$want" ] || { echo "::error::C:\\kairo\\src has tree $got, not $want"; exit 1; }
-          # A changed file, and an untracked one in the way of a new one, must not stop the next sync.
+          # A changed file, an untracked one in the way of a new one, and the lock of a checkout that was cut
+          # off must not stop the next sync.
+          touch -d '1 hour ago' /c/kairo/src/.git/index.lock
           echo changed >>/c/kairo/src/README.md; echo old >/c/kairo/src/sync-test.txt; echo new >sync-test.txt
           tools/mac/pc sync --force | tee "$RUNNER_TEMP/sync.log"
           grep -q ' via push$' "$RUNNER_TEMP/sync.log" || { echo '::error::pc sync over a changed tree failed'; exit 1; }
@@ -341,7 +345,7 @@ jobs:
           Write-Host "doctor exit code: $LASTEXITCODE (1 is expected here: no build is deployed yet)"
           $out
           $doc = ($out -join "`n") | ConvertFrom-Json
-          $open = @($doc.problems | Where-Object { $_ -match 'differs from sshd\.exe|Firewall rule .* is missing|still open SSH|sshd allows' })
+          $open = @($doc.problems | Where-Object { $_ -match 'differs from sshd\.exe|Firewall rule .* is missing|still open SSH|sshd allows|^sshd: the check itself failed' })
           foreach ($p in $open) { Write-Host "::error::$p" }
           if ($open.Count -gt 0) { exit 1 }
           $ff = $doc.ffmpeg
@@ -405,7 +409,7 @@ jobs:
 
           # The runner's network is Public, so SSH stays closed, and the screen has to say so.
           $screen = Invoke-Paste old Y
-          Assert-That ($screen -match '(?m)^ NOT FINISHED' -and $screen -match 'Set your connection to Private' -and $screen -notmatch 'That is all|PROBLEM') 'on a Public network the screen says what to do'
+          Assert-That ($screen -match '(?m)^ NOT FINISHED' -and $screen -match 'Set your connection to Private' -and $screen -notmatch 'Send Claude|That is all|PROBLEM') 'on a Public network the screen says what to do'
           Assert-That ((Test-MacKey) -and $screen -notmatch 'Mac you used before') 'the first key is in, and no other Mac is mentioned'
           Assert-That ([string] (Get-NetFirewallRule -Name 'Kairo-SSH-In-TCP').Enabled -eq 'False') 'the firewall rule is off'
 
@@ -545,7 +549,8 @@ jobs:
           $screen = @(cmd.exe /d /c "C:\Windows\System32\cmd.exe /d <$env:RUNNER_TEMP\paste.txt 2>&1")
           $screen
           if (($screen -join "`n") -notmatch '(?m)^Finished\.$') { Write-Host '::error::the undo command did not finish well'; exit 1 }
-          if (Select-String -LiteralPath 'C:\ProgramData\ssh\administrators_authorized_keys' -Pattern 'kairo-mac' -Quiet) { Write-Host '::error::the key is still there'; exit 1 }
+          $keys = 'C:\ProgramData\ssh\administrators_authorized_keys' # gone, if the Mac's key was the only one
+          if ((Test-Path -LiteralPath $keys) -and (Select-String -LiteralPath $keys -Pattern 'kairo-mac' -Quiet)) { Write-Host '::error::the key is still there'; exit 1 }
           if (Get-NetFirewallRule -Name 'Kairo-SSH-In-TCP' -ErrorAction SilentlyContinue) { Write-Host '::error::the firewall rule is still there'; exit 1 }
           $env:KAIRO_PC = "$env:USERNAME@127.0.0.1"
           $env:KAIRO_PC_KEY = "$env:USERPROFILE\.ssh\new" -replace '\\', '/'

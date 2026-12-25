@@ -11,6 +11,14 @@ if (-not $GitExe) { Fail 'git is not installed on the PC' }
 $present = Invoke-Git @('-C', $repo, 'cat-file', '-e', ($sha + '^{commit}'))
 if ($present.Code -ne 0) { Fail ('commit ' + $sha + ' is not in ' + $repo + ' after the transfer') }
 
+# A checkout that was cut off leaves its lock behind, and git would refuse every later one. Only pc works
+# in this clone, one sync at a time, so an old lock belongs to nobody.
+$lock = Join-Path $repo '.git\index.lock'
+if ([IO.File]::Exists($lock) -and [IO.File]::GetLastWriteTimeUtc($lock) -lt [DateTime]::UtcNow.AddMinutes(-2)) {
+    Remove-Item -LiteralPath $lock -Force
+    Say 'removed the lock an interrupted sync had left behind'
+}
+
 function Get-CloneState {
     $status = Invoke-Git @('-C', $repo, 'status', '--porcelain', '--untracked-files=normal')
     if ($status.Code -ne 0) { Fail ('git status failed in ' + $repo + ': ' + $status.Text) }
