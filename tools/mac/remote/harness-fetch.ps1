@@ -9,17 +9,23 @@
 # A copy older than the job's start (from C:\kairo\logs\<Id>.result.json) is refused, so a failed
 # job never passes off an earlier run's file. Nothing in the logs folder is created, renamed or
 # deleted. Refuses while the PC is busy unless --force.
+# A fourth mode, Logs: a run's reports and what its programs wrote, for a run that didn't pass and
+# for pc logs. The names are a fixed list too, and each file is checked as a report is; one over
+# 1 MiB loses its middle.
 
 Assert-PcIdle 'harness fetch'
 
 $id = [string]$Pc['Id']
 if ($id -cnotmatch $JobIdRegex) { Fail 'the id must match ^[A-Za-z0-9_-]{1,64}$' 2 }
 $result = Read-JsonFile (Join-Path $Kairo.Logs ($id + '.result.json'))
-if ($null -eq $result) { Fail ('the job ' + $id + ' has no result') }
+# Logs are fetched without a result too: they are all a run leaves when the PC goes down. None can
+# be an earlier run's, since the harness makes its folder new and refuses one that exists.
+$needsResult = -not $Pc['Logs']
+if ($needsResult -and $null -eq $result) { Fail ('the job ' + $id + ' has no result') }
 $started = [DateTime]::MinValue
 $startedText = [string](Get-Field $result 'started_utc')
 $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
-if (-not [DateTime]::TryParse($startedText, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$started)) {
+if (-not [DateTime]::TryParse($startedText, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$started) -and $needsResult) {
     Fail ('the job ' + $id + ' has no start time')
 }
 
@@ -92,6 +98,55 @@ if ($Pc['Clip']) {
     } finally {
         if ($null -ne $stream) { $stream.Dispose() }
     }
+    Exit-Pc 0
+}
+
+function Read-Part($Stream, [long]$From, [int]$Count) {
+    # Up to $Count bytes of an open file from $From on, as text.
+    [void]$Stream.Seek($From, [IO.SeekOrigin]::Begin)
+    $buffer = [byte[]]::new($Count)
+    $read = 0
+    while ($read -lt $Count) {
+        $n = $Stream.Read($buffer, $read, $Count - $read)
+        if ($n -le 0) { break }
+        $read += $n
+    }
+    return $Utf8NoBom.GetString($buffer, 0, $read)
+}
+
+if ($Pc['Logs']) {
+    # One that isn't there (the run didn't get that far) or can't be read doesn't stop the rest.
+    # A long log keeps both ends: FFmpeg names its device and encoder at the start and what went
+    # wrong at the end. In between, its fps filter prints each frame at debug level.
+    $fetched = 0
+    foreach ($name in @('harness.json', 'verify.json', 'verify.txt', 'testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')) {
+        $path = Join-Path $folder $name
+        if (-not (Assert-Fresh $path $name)) { continue }
+        $stream = $null
+        try {
+            $stream = Open-ReadFile $path
+            $size = $stream.Length
+            $note = 'whole'
+            if ($size -le 1048576) {
+                $text = Read-Part $stream 0 1048576
+            } else {
+                $note = 'its first 256 KiB and its last 768 KiB, of ' + $size + ' bytes'
+                $text = '# ' + $name + ': ' + $note + "`n" + (Read-Part $stream 0 262144)
+                $text += "`n# ... the middle is left out here ...`n" + (Read-Part $stream ($size - 786432) 786432)
+            }
+        } catch {
+            Say ('not read: ' + $name + ' (' + $_.Exception.Message + ')')
+            continue
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        if ($text.Length -eq 0) { continue }
+        $key = $name.Replace('.', '_')
+        Send-KV $key ([Convert]::ToBase64String($Utf8NoBom.GetBytes($text)))
+        Say ('fetched ' + $name + ' (' + $note + ')')
+        $fetched++
+    }
+    if ($fetched -eq 0) { Say ('no reports or logs in ' + $id) }
     Exit-Pc 0
 }
 

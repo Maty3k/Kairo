@@ -36,8 +36,10 @@ publish = false
 kairo-core = { path = "crates/kairo-core" }
 kairo-display = { path = "crates/kairo-display" }
 kairo-window = { path = "crates/kairo-window" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+# serde and serde_json: moved on 2026-12-25, when 1.0.229 was yanked and serde_json below 1.0.157 had
+# three advisories (RUSTSEC-2026-0649, -0650 and -0659).
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 # Each crate enables only the Win32 features it uses.
 windows = "=0.62.2"
 # WASAPI for the testbed's beeps and kairo-tone (research 16 §4.7, §5), on windows =0.62.2.

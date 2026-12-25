@@ -1,6 +1,6 @@
 # ADR-0001: Architecture and stack
 
-- **Status:** Accepted
+- **Status:** Accepted; [ADR-0003](0003-five-minute-clips-recorder-first-exit-rule-asks.md) supersedes item 5's length and the exit rule's last step
 - **Date:** 2026-10-21
 - **Decided by:** the owner (decisions 5, 9, 13, 14, 26, 27, 29, 32 and 35 in [PLAN §8](../PLAN.md#8-decision-log-and-open-questions)); written up by Claude Code
 - **Sources:** [PLAN §2](../PLAN.md#2-architecture-and-technical-design), research [00](../research/00-brief.md) §3, [05](../research/05-stack-workflow.md), [08](../research/08-capture-rust.md), [09](../research/09-encode-mux-rust.md), [10](../research/10-audio-rust.md), [11](../research/11-engine-shell-rust.md), [12](../research/12-tauri-ui.md), [13](../research/13-amd-performance.md) and the [implementation cookbook](../research/15-implementation-cookbook.md)
