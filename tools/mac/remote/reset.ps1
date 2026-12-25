@@ -17,15 +17,18 @@
 # then only .NET runs (CI checks this), and the system folders come from Windows, not from
 # variables. They come first, because the machine's own values are written with them (%SystemRoot%).
 $ErrorActionPreference = 'Stop'
+# First: Windows works out ProgramData from it.
+$env:SystemDrive = [IO.Path]::GetPathRoot([Environment]::GetFolderPath('Windows')).TrimEnd('\')
 $folders = @{
     SystemRoot = 'Windows'; ProgramData = 'CommonApplicationData'; ALLUSERSPROFILE = 'CommonApplicationData'
     ProgramFiles = 'ProgramFiles'; ProgramW6432 = 'ProgramFiles'; 'ProgramFiles(x86)' = 'ProgramFilesX86'
     CommonProgramFiles = 'CommonProgramFiles'; CommonProgramW6432 = 'CommonProgramFiles'; 'CommonProgramFiles(x86)' = 'CommonProgramFilesX86'
 }
 foreach ($name in $folders.Keys) { [Environment]::SetEnvironmentVariable($name, [Environment]::GetFolderPath($folders[$name])) }
-$env:SystemDrive = [IO.Path]::GetPathRoot($env:SystemRoot).TrimEnd('\')
 $env:COMPUTERNAME = [Environment]::MachineName
 $keep = @($folders.Keys) + @('SystemDrive', 'COMPUTERNAME', 'SSH_CLIENT', 'SSH_CONNECTION', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN')
+# pwsh has just set this one from its own command line (-ExecutionPolicy).
+$keep += 'PSExecutionPolicyPreference'
 foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
     if ($keep -contains $name) { continue }
     $value = [Environment]::GetEnvironmentVariable($name, 'Machine')

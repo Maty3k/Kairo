@@ -93,6 +93,13 @@ jobs:
           pwsh -NoProfile -NonInteractive -File tools/pc/bench/tests/run-all.ps1
           exit $LASTEXITCODE
 
+      # sshd would start scp's or sftp's server from the user's home folder, outside CLEAN_START.
+      - name: pc connects only through its clean start (no scp or sftp)
+        run: |
+          if grep -v '^[[:space:]]*#' tools/mac/pc | grep -nwE 'scp|sftp'; then
+            echo '::error::tools/mac/pc uses scp or sftp'; exit 1
+          fi
+
       - name: shellcheck (tools/mac)
         run: shellcheck tools/mac/pc tools/mac/keychain-askpass tools/mac/*.sh
 
@@ -265,7 +272,7 @@ jobs:
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in 'tools/mac/remote/reset.ps1', 'tools/pc/bootstrap.ps1') {
+          foreach ($f in 'tools/mac/remote/reset.ps1', 'tools/pc/bootstrap.ps1', 'tools/pc/uninstall-dev.ps1') {
             $t = $null; $e = $null
             $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$t, [ref]$e)
             $set = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:PSModulePath' }, $true)

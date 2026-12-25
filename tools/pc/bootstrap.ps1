@@ -3,17 +3,20 @@
 # tools/pc/bootstrap.ps1 - Kairo dev-PC setup for milestone M0 (docs/PLAN.md section 4, docs/milestones/M0.md).
 # Project and contact: https://github.com/Maty3k/Kairo
 #
-# Run it on the gaming PC in an elevated Windows PowerShell 5.1 window without your profile (Win+R,
-# "powershell -NoProfile", Ctrl+Shift+Enter), with the one-liner from SETUP.md. Claude fills in the commit and the Mac's public key in chat; neither is ever committed:
+# Run it on the gaming PC with the one-liner from SETUP.md, pasted into a Command Prompt that runs as administrator
+# (Win+R, "cmd /d", Ctrl+Shift+Enter). Claude fills in the commit and the Mac's public key in chat; neither is ever
+# committed:
 #
-#   & ([scriptblock]::Create([Net.WebClient]::new().DownloadString('https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/bootstrap.ps1'))) -MacKey '<public key>'
+#   set COR_ENABLE_PROFILING=& C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "& ([scriptblock]::Create([Net.WebClient]::new().DownloadString('https://raw.githubusercontent.com/Maty3k/Kairo/<COMMIT-SHA>/tools/pc/bootstrap.ps1'))) -MacKey '<public key>'"
 #
-# It downloads with .NET, because irm would load a module, and PowerShell looks in your Documents for one first.
+# Why not a PowerShell window: even with -NoProfile it loads the module PSReadLine as it opens, and PowerShell looks
+# in your Documents for a module first. With -Command it doesn't (never add -NoExit). irm would load a module too, so
+# .NET downloads the script. COR_ENABLE_PROFILING would make .NET load a library before the first line runs.
 #
 # Claude only hands out a <COMMIT-SHA> that is in main's history with a green CI run (docs/milestones/M0.md):
 # raw.githubusercontent.com also serves commits that exist only in a fork of the repository.
 #
-# With -SshOnly at the end it only lets a new Mac log in (SETUP.md, "A new Mac"): the SSH step alone.
+# With -SshOnly after the key it only lets a new Mac log in (SETUP.md, "A new Mac"): the SSH step alone.
 #
 # It prints what it found, lists everything it will install or change, and waits until you type Y.
 # Running it again is safe: every step first checks what is already there. Undo: tools/pc/uninstall-dev.ps1.
@@ -25,7 +28,7 @@
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\pc\bootstrap.ps1 -ReportOnly
 #
 # Editing rules: Windows PowerShell 5.1 syntax only (no PowerShell 7 features), ASCII only, and never 'exit'
-# (the script runs as a scriptblock inside the owner's own window, which 'exit' would close).
+# (the script runs as a scriptblock, so 'exit' would end whatever runs it).
 
 [CmdletBinding(DefaultParameterSetName = 'Full')]
 param(
@@ -37,7 +40,8 @@ param(
     [Parameter(ParameterSetName = 'Full')]
     [switch] $Yes,
 
-    # Only the SSH step, for a new Mac: its key replaces the old Mac's, and nothing else changes.
+    # Only the SSH step, for a new Mac: its key replaces the old Mac's, and the SSH server and firewall settings are
+    # set again.
     [Parameter(ParameterSetName = 'Full')]
     [switch] $SshOnly,
 
@@ -58,14 +62,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# This window has your user variables, which any program running as you can change. So before the first command (CI
-# checks the order), modules load only from Windows' own folder, not from your Documents, where PowerShell looks first,
-# and the system folders come from Windows, not from variables.
+# This starts with your user variables, which any program running as you can change. So from here on (CI checks that no
+# command runs earlier), modules load only from Windows' own folder, not from your Documents, where PowerShell looks
+# first, and the system folders come from Windows, not from variables. It can't undo what happened before this line.
 $env:PSModulePath = [System.IO.Path]::Combine($PSHOME, 'Modules')
 $env:SystemRoot   = [Environment]::GetFolderPath('Windows')
 $env:SystemDrive  = [System.IO.Path]::GetPathRoot($env:SystemRoot).TrimEnd('\')
 $env:ProgramData  = [Environment]::GetFolderPath('CommonApplicationData')
 $env:ProgramFiles = [Environment]::GetFolderPath('ProgramFiles')
+${env:ProgramFiles(x86)} = [Environment]::GetFolderPath('ProgramFilesX86')
 
 # =============================================================================================================
 # Names from the M0 contract (docs/milestones/M0.md). Change them there first, then everywhere.
@@ -208,7 +213,7 @@ $WingetRebootCodes = @(
     -1978334965    # 0x8A15010B INSTALL_REBOOT_INITIATED
 )
 
-$HowToOpen = 'Press Win+R, type  powershell -NoProfile  and press Ctrl+Shift+Enter; click Yes, then paste the command again.'
+$HowToOpen = 'Press Win+R, type  cmd /d  and press Ctrl+Shift+Enter; click Yes, then paste the command again.'
 
 # Shared state for this run (a hashtable, so nested scopes can update it without scope modifiers).
 $Ctx = @{
@@ -219,6 +224,7 @@ $Ctx = @{
     RebootNeeded       = $false
     SshdRestartPending = $false
     SshLeftOff         = $false   # a failed SSH step stopped sshd and set it to Manual (fail closed)
+    SshClosed          = $false   # no adapter qualifies, so the firewall rule is off and the Mac can't connect yet
     TreeOk             = $false   # C:\kairo has the permissions of the M0 contract; later steps write into it only then
     VsUsageOff         = $false   # Visual Studio's optional usage data is off; the Build Tools install waits for it
     DisabledRules      = @()
@@ -293,7 +299,10 @@ function Invoke-Download([string] $Url, [string] $OutFile) {
 
 function Get-UtcStamp { return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
 
-function Test-InSsh { return [bool] ($env:SSH_CONNECTION -or $env:SSH_CLIENT) }
+function Test-InSsh {
+    # sshd's sessions run in Windows session 0 and your own window never does, so a variable alone can't claim to be one.
+    return [bool] (($env:SSH_CONNECTION -or $env:SSH_CLIENT) -and ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0))
+}
 
 function Test-IsElevated {
     $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -1666,6 +1675,16 @@ function Set-AdminKey($KeyInfo) {
     return ('key {0} ({1})' -f $KeyInfo.Fingerprint, $KeyTag)
 }
 
+function Test-OtherMacKey($KeyInfo) {
+    # Read-only: is another Mac's key there, which Set-AdminKey would replace?
+    if (-not (Test-Path -LiteralPath $AdminKeysPath)) { return $false }
+    foreach ($line in @(Get-Content -LiteralPath $AdminKeysPath)) {
+        $t = ([string] $line).Trim()
+        if ($t -match ('\s' + [regex]::Escape($KeyTag) + '$') -and -not $t.Contains($KeyInfo.Blob)) { return $true }
+    }
+    return $false
+}
+
 function Get-SshOpenRule {
     # Read-only: every enabled inbound rule other than Kairo's that opens TCP 22 or sshd.exe (OpenSSH's own rule
     # allows every network profile). Set-SshFirewall switches these off; the consent screen lists them first.
@@ -1700,7 +1719,8 @@ function Set-SshFirewall {
     $enabled = 'True'
     if ($aliases.Count -eq 0) {
         $enabled = 'False'
-        Write-Attention 'No wired or Wi-Fi adapter is on a Private network with a home-network address, so the SSH rule stays switched off. Set your network to Private (SETUP.md step 2), then run the command again.'
+        $Ctx.SshClosed = $true
+        Write-Attention 'No wired or Wi-Fi adapter is on a Private network with a home-network address, so the SSH rule stays switched off. Set your network to Private (Settings > Network & internet > your connection), then run the command again.'
     }
     $ruleArgs = @{
         Direction     = 'Inbound'
@@ -2059,6 +2079,7 @@ function Show-SshPlan($Interfaces, $OpenRules, [string] $FeatureState, $KeyInfo)
     Write-Note '- OpenSSH Server: key logins only (passwords and keyboard-interactive off) before it first starts;'
     Write-Note '  it starts with Windows only once that is proven, and is switched off again if a step fails.'
     Write-Note ('  Allow the Mac''s key {0}.' -f $KeyInfo.Fingerprint)
+    if (Test-OtherMacKey $KeyInfo) { Write-Note '  It replaces the key of the Mac you used before, which can then no longer log in.' }
     Write-Note '- SSH sessions start in cmd.exe with AutoRun off; Claude''s tools start PowerShell 7 without profiles.'
     $aliases = @($Interfaces | Where-Object { $_.qualifies } | ForEach-Object { $_.alias })
     if ($aliases.Count -gt 0) {
@@ -2066,7 +2087,8 @@ function Show-SshPlan($Interfaces, $OpenRules, [string] $FeatureState, $KeyInfo)
         Write-Note '  (Private network, home-network address) and only from that local network.'
     } else {
         Write-Note '- Firewall: an SSH rule is created but stays OFF: no wired or Wi-Fi adapter is on a Private network'
-        Write-Note '  with a home-network address yet (SETUP.md step 2). Run the command again after fixing that.'
+        Write-Note '  with a home-network address yet. Set yours to Private (Settings > Network & internet > your'
+        Write-Note '  connection), then run the command again.'
     }
     foreach ($i in @($Interfaces | Where-Object { -not $_.qualifies -and $_.category -eq 'Private' })) {
         Write-Note ('  Not opened on "{0}": {1}.' -f $i.alias, $i.reason)
@@ -2149,11 +2171,15 @@ function Show-Result([string[]] $Ips, [string] $HostKey) {
     $failed = @($Ctx.Steps | Where-Object { -not $_.ok })
     Write-Line ''
     Write-Host '==============================================================================' -ForegroundColor Green
-    if ($failed.Count -eq 0) {
+    if ($SshOnly -and ($failed.Count -gt 0 -or $Ctx.SshClosed)) {
+        Write-Host ' NOT FINISHED: the Mac can''t connect yet.' -ForegroundColor Yellow
+    } elseif ($failed.Count -eq 0) {
         Write-Host ' DONE' -ForegroundColor Green
     } else {
         Write-Host (' DONE, but {0} step(s) had a problem:' -f $failed.Count) -ForegroundColor Yellow
-        foreach ($f in $failed) { Write-Host ('   - {0}: {1}' -f $f.step, $f.detail) -ForegroundColor Yellow }
+    }
+    foreach ($f in $failed) { Write-Host ('   - {0}: {1}' -f $f.step, $f.detail) -ForegroundColor Yellow }
+    if ($failed.Count -gt 0 -and -not $SshOnly) {
         Write-Host ' Tell Claude; most problems can be fixed over SSH. Running the same command again is safe.' -ForegroundColor Yellow
     }
     # The ATTENTION lines scrolled away during the installs; some need action even when every step passed.
@@ -2173,9 +2199,10 @@ function Show-Result([string[]] $Ips, [string] $HostKey) {
     if ($Ctx.SshLeftOff) {
         Write-Host ' SSH was switched OFF again because its step had a problem, so nothing can log in. Tell Claude.' -ForegroundColor Yellow
     }
-    if ($Ips.Count -eq 0) {
-        Write-Line ' No Private network was found: set your connection to Private (SETUP.md step 2), then run the'
-        Write-Line ' same command again. SSH only opens on networks that were Private when the setup ran.'
+    if ($Ctx.SshClosed) {
+        Write-Line ' SSH only opens on a wired or Wi-Fi network that was Private when this ran, and there was none.'
+        Write-Line ' Set your connection to Private (Settings > Network & internet > your connection), then paste the'
+        Write-Line ' same command again.'
     }
 }
 
@@ -2203,7 +2230,6 @@ function Invoke-SshOnly($KeyInfo) {
     Write-Line ''
     Write-Line 'This lets a new Mac log in to this PC. It will change:'
     Show-SshPlan @(Get-SshInterface) @(Get-SshOpenRule) (Get-SshCapabilityState) $KeyInfo
-    Write-Note '- The Mac you used before can no longer log in: the new key replaces its key.'
     Write-Line ''
     Write-Line 'It changes nothing else.'
     Write-Line ''
@@ -2211,7 +2237,11 @@ function Invoke-SshOnly($KeyInfo) {
     Invoke-Step 'Set up the OpenSSH server (keys only, Private network only)' { Install-SshServer $KeyInfo }
     Show-Result @((Get-NetworkFacts).private_ipv4) (Get-HostKeyFingerprint)
     Write-Line ''
-    Write-Host ' That is all: tell Claude it is done. You can close this window.' -ForegroundColor Cyan
+    if (@($Ctx.Steps | Where-Object { -not $_.ok }).Count -gt 0) {
+        Write-Host ' Keep this window open and send Claude a photo of it: there is no log.' -ForegroundColor Cyan
+    } elseif (-not $Ctx.SshClosed) {
+        Write-Host ' That is all. Once Claude has the four lines, you can close this window.' -ForegroundColor Cyan
+    }
     Write-Host '==============================================================================' -ForegroundColor Green
 }
 
@@ -2237,6 +2267,8 @@ function Invoke-Bootstrap {
     if ($consoleSid -and $consoleSid -ne $ownerInfo.Sid) {
         Write-Problem ('This window runs as {0}, but someone else is signed in at the screen.' -f $ownerInfo.Name)
         Write-Note 'Run the command from your own Windows account (your account must be an administrator). Nothing was changed.'
+        Write-Note 'If this is your own account, Administrator protection may be on (Windows Security > Account protection):'
+        Write-Note 'send Claude a photo of this window.'
         return
     }
     if ($SshOnly) { Invoke-SshOnly $keyInfo; return }

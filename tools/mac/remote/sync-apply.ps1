@@ -1,23 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # pc sync, step 2: make C:\kairo\src match the snapshot exactly: branch 'snapshot' checked out
-# at $Pc['Sha'] with a clean working tree. After a push into the updateInstead clone this is only a
-# check. After the fallback (a git bundle copied with scp) it fetches the bundle first.
+# at $Pc['Sha'], which the Mac pushed to refs/kairo/incoming, with a clean working tree.
 # The clone is Claude's workspace: anything changed there by hand is discarded (the Mac has it).
 
 $repo = $Kairo.Src
 $sha = [string]$Pc['Sha']
 if ($sha -cnotmatch '^[0-9a-f]{40}\z') { Fail 'internal: the snapshot id is not a full commit id' 2 }
 if (-not $GitExe) { Fail 'git is not installed on the PC' }
-
-if ($Pc['Bundle']) {
-    $bundle = [string]$Pc['Bundle']
-    if (-not [IO.File]::Exists($bundle)) { Fail ('the bundle did not arrive at ' + $bundle) }
-    $verify = Invoke-Git @('-C', $repo, 'bundle', 'verify', '--quiet', $bundle)
-    if ($verify.Code -ne 0) { Fail ('the bundle does not fit ' + $repo + ': ' + $verify.Text) }
-    $fetch = Invoke-Git @('-C', $repo, 'fetch', '--quiet', '--no-tags', $bundle, 'refs/heads/snapshot')
-    Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue
-    if ($fetch.Code -ne 0) { Fail ('git fetch from the bundle failed: ' + $fetch.Text) }
-}
 
 $present = Invoke-Git @('-C', $repo, 'cat-file', '-e', ($sha + '^{commit}'))
 if ($present.Code -ne 0) { Fail ('commit ' + $sha + ' is not in ' + $repo + ' after the transfer') }
