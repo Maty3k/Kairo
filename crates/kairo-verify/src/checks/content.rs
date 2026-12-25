@@ -1028,7 +1028,10 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
     let ideal = a.ideal.map_or(0.0, |i| i.0);
     let share = counts.drop_dup_share();
     let excess = share - ideal;
-    let test = plan.profile == Profile::Test;
+    let (test, smoke) = (
+        plan.profile == Profile::Test,
+        plan.profile == Profile::Smoke,
+    );
     let mut outcome = Outcome {
         value: json!({"steps": counts.steps, "repeats": counts.repeats, "skipped": counts.skipped,
                       "backwards": counts.backwards, "share": share, "ideal_share": ideal,
@@ -1051,23 +1054,44 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
         ..Outcome::default()
     };
     if let Some((rate, hz)) = a.too_fast {
-        outcome.fails.push(format!(
-            "the barcodes show a {rate:.2} fps testbed, faster than the expect file's {hz} Hz"
-        ));
+        outcome.violation(
+            !smoke,
+            format!(
+                "the barcodes show a {rate:.2} fps testbed, faster than the expect file's {hz} Hz"
+            ),
+        );
     }
     let events = || counts.events.iter().map(describe);
     if test {
         // Gate 1's synthetic clips: not one event (M1:188).
         outcome.fails.extend(events());
     } else {
-        outcome.require(excess <= profile::DROPS_DUPS_MAX_EXCESS, || {
-            format!(
-                "{:.2}% repeated or skipped, {:.2}% above the ideal's {:.2}%",
-                100.0 * share,
-                100.0 * excess,
-                100.0 * ideal
-            )
-        });
+        if smoke {
+            // Whoever held the picture, the testbed's own stalls included: one that stands still
+            // says nothing about the capture.
+            let seen = cadence::count(&a.numbers, fs, fps).unwrap_or_default();
+            let held = seen.repeats as f64 / seen.steps.max(1) as f64;
+            let slower = (1.0 - f64::from(fs) / f64::from(fps)).max(0.0);
+            outcome.value["still_share"] = json!(held);
+            outcome.limit["max_still"] = json!(profile::SMOKE_MAX_REPEATS + slower);
+            outcome.require(held - slower <= profile::SMOKE_MAX_REPEATS, || {
+                format!(
+                    "the picture stands still in {:.1}% of the frames",
+                    100.0 * held
+                )
+            });
+        }
+        if excess > profile::DROPS_DUPS_MAX_EXCESS {
+            outcome.violation(
+                !smoke,
+                format!(
+                    "{:.2}% repeated or skipped, {:.2}% above the ideal's {:.2}%",
+                    100.0 * share,
+                    100.0 * excess,
+                    100.0 * ideal
+                ),
+            );
+        }
         outcome.require(counts.backwards == 0, || {
             format!("{} steps go back in time", counts.backwards)
         });
@@ -1082,6 +1106,8 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
         }
         if !outcome.fails.is_empty() {
             outcome.fails.extend(events());
+        } else if !outcome.warns.is_empty() {
+            outcome.warns.extend(events());
         }
     }
     outcome

@@ -14,7 +14,7 @@ pub enum Profile {
     Test,
     /// FFmpeg CLI captures of the testbed: gate 2, later SP2.
     Capture,
-    /// `capture` with cadence as warnings: the media-PR smoke.
+    /// `capture` that forgives small stalls: the media-PR smoke.
     Smoke,
     /// The engine's saves (M3 on).
     Engine,
@@ -172,6 +172,10 @@ pub const BARCODE_MARGIN_WARN: f64 = 0.5;
 /// `cadence.drops_dups`: the most (repeats + skipped) / steps above the ideal delivery's,
 /// outside `test`, which allows none (PLAN:351, README §2 item 11, proposed).
 pub const DROPS_DUPS_MAX_EXCESS: f64 = 0.005;
+/// `smoke`: the most output frames that may show the picture before them again, as a share,
+/// besides those a testbed slower than the clip explains: a second of its ten (README §6.5,
+/// proposed). FFmpeg's capture stalls for 50 ms now and then (README §8.7), never for that long.
+pub const SMOKE_MAX_REPEATS: f64 = 0.10;
 /// `engine`'s longest hold and largest step, in ticks (M3 task 4, core/cadence.rs).
 pub const ENGINE_MAX_HOLD: (usize, i128) = (2, 2);
 /// `cadence.judder`: the most judder steps above the ideal delivery's, as a share, outside
@@ -291,7 +295,7 @@ pub fn content_mode(profile: Profile, id: &str, expect: Option<&Expect>) -> Mode
         }
         "decode.clean" | "content.bars" | "content.colour_matrix" | "build.lgpl" => Required,
         "content.barcode" | "content.levels" if share => Warning,
-        "cadence.drops_dups" | "cadence.judder" | "source.stability" if profile == Smoke => Warning,
+        "cadence.judder" | "source.stability" if profile == Smoke => Warning,
         "cadence.judder" if share => Warning,
         "content.flash" if profile == Test => Required,
         "content.flash" => Warning,

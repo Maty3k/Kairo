@@ -124,7 +124,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
 
 ### Checks
 
-10. **Profiles.** Thresholds live per profile (M1:189): `test` (gate 1's synthetic clips), `capture` (CLI captures of the testbed: gate 2, later SP2), `smoke` (`capture` with cadence as warnings: the media-PR smoke, §8.7), `engine` (M3+ saves; structure only when a clip has no testbed pattern), and the exports `share`, `discord`, `whatsapp`, `reels`, `original`.
+10. **Profiles.** Thresholds live per profile (M1:189): `test` (gate 1's synthetic clips), `capture` (CLI captures of the testbed: gate 2, later SP2), `smoke` (`capture` that forgives small stalls: the media-PR smoke, §8.7), `engine` (M3+ saves; structure only when a clip has no testbed pattern), and the exports `share`, `discord`, `whatsapp`, `reels`, `original`.
     - `selftest` (M6) is `engine` with a 5 s length; M6 completes it.
     - `--gate m3` narrows `engine`'s verdict to §6.5's list: PLAN:446's, and what makes a save worthless whatever its container says.
     - **Conflict:** the four notes used four naming schemes; these names say what the clip is.
@@ -603,7 +603,7 @@ R = required (a violation fails the clip); W = warning only; – = not run.
 | build.lgpl | R (linked code only) | R | R | R |
 | export.trim | – | – | – | R with `expect.trim` |
 
-- **`smoke`** (§8.7) is `capture` with drops_dups, judder and source.stability as W, and the length from `expect.seconds`.
+- **`smoke`** (§8.7) is `capture` with judder and source.stability as W, and the length from `expect.seconds`. Its drops_dups warns above 0.5%, and fails when the picture never advances, goes back, or stands still in more than 10% of the frames [proposed], whoever held it, less what a testbed slower than the clip explains.
 - **`--gate m3`** (M3's timed gate, PLAN:446) lets only this list decide the verdict, each check with `engine`'s limit:
   - **The plan's:** `container.structure` (the precondition), `duration` (30 s ± 1 GOP), `video.cfr` (60), `video.idr_start`, `video.no_reorder`, `container.faststart`, `container.no_editlist`, `video.colr`, `tracks.layout` (Mix default + Game + Mic) and `av.offset` ≤40 ms on Mix and Game; `--av-tight` adds `av.offset_tight` (task 9, CB:1193).
   - **What the plan's take for granted:** `decode.clean`, `content.barcode`, `cadence.drops_dups`, `content.bars` and `audio.routing`. Without them a save that is black, frozen, silent or undecodable passed.
@@ -904,7 +904,7 @@ pc harness displays
 - It prints the verdict, the failing checks and **start → report seconds**, gate 2's timing.
 - **Exit codes:** those of `pc run` (tools/mac/pc:317–319), plus 7 for a TDR.
 - **`--smoke`** is a 10 s capture under `--profile smoke`: the "green harness smoke" (CL:34, M1:194) and the "short recording test with AMD Software back" (M1:155).
-  - **Green** = harness exit 0 and a `pass` verdict. `smoke` requires every structure check, `decode.clean`, `build.lgpl`, barcode ≥99.9%, bars, colour_matrix and levels. It reports drops, judder and source stability as warnings while the capture is the FFmpeg CLI: gfxcapture's rate isn't stable (M1:27), and one 50 ms stall in 10 s is already 0.5%. In M3 the smoke becomes a 30 s engine save under `engine`, where cadence is required.
+  - **Green** = harness exit 0 and a `pass` verdict. `smoke` requires every structure check, `decode.clean`, `build.lgpl`, barcode ≥99.9%, bars, colour_matrix and levels. It reports small stalls (§6.5), judder and source stability as warnings while the capture is the FFmpeg CLI: gfxcapture's rate isn't stable (M1:27), and one 50 ms stall in 10 s is already 0.5%. In M3 the smoke becomes a 30 s engine save under `engine`, where cadence is required.
   - **Media PRs** (M1:194): until PR 9 merges, each `wgc-probe` or `audio-soak` PR carries its own short `\Kairo\Run` smoke, the testbed plus that probe for 10 s on the 180 Hz monitor with the trace replayed through the pacer. After PR 9, a media PR's smoke is `--smoke` plus the PR's own probe run. M3's engine mode replaces both. This definition goes into M1's contract.
 
 ### 8.8 Time budget

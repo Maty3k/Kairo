@@ -643,12 +643,17 @@ fn stalled_and_backward_clips_fail_drops_dups() {
                 .map(|k| if k < 60 { 1_000 + 3 * k } else { 3 * (k - 60) })
                 .collect(),
         ),
+        (
+            "one new picture a second",
+            (0..FRAMES).map(|k| 1_000 + 180 * (k / 60)).collect(),
+        ),
     ];
     for (name, content) in cases {
         for plan in [
             engine_plan(),
             plan(Profile::Test, 5),
             plan(Profile::Capture, 5),
+            plan(Profile::Smoke, 5),
         ] {
             let report = run(content.clone(), Damage::default(), options(), &plan);
             assert_eq!(
@@ -661,6 +666,35 @@ fn stalled_and_backward_clips_fail_drops_dups() {
             assert_eq!(report.verdict, crate::Verdict::Fail, "{name}");
         }
     }
+}
+
+#[test]
+fn smoke_forgives_small_stalls_only() {
+    let smoke = |content, plan: &Plan| {
+        let report = run(content, Damage::default(), options(), plan);
+        let drops = status(&report, "cadence.drops_dups");
+        (drops, report.verdict, report.to_text())
+    };
+    // The picture stands still for some of the 120 frames, then catches up: 9.2% and 10.1%.
+    let stall = |held: u64| {
+        let shown = |k| if (60..60 + held).contains(&k) { 59 } else { k };
+        (0..FRAMES).map(|k| 1_000 + 3 * shown(k)).collect()
+    };
+    let plain = plan(Profile::Smoke, 5);
+    let (drops, verdict, text) = smoke(stall(11), &plain);
+    assert_eq!((drops, verdict), (Status::Warn, Verdict::Pass), "{text}");
+    let (drops, verdict, text) = smoke(stall(12), &plain);
+    assert_eq!((drops, verdict), (Status::Fail, Verdict::Fail), "{text}");
+    // The same when the testbed's log takes the blame: a still picture tests nothing.
+    let mut logged = plan(Profile::Smoke, 5);
+    let missed: Vec<u64> = (1_178..1_216).collect();
+    logged.testbed_log = Some(testbed_log(1_000, 1_400, &missed, 0.0, 5));
+    let (drops, verdict, text) = smoke(stall(12), &logged);
+    assert_eq!((drops, verdict), (Status::Fail, Verdict::Fail), "{text}");
+    // A testbed at half the clip's rate shows every picture twice.
+    let twice = (0..FRAMES).map(|k| 1_000 + k / 2).collect();
+    let (drops, verdict, text) = smoke(twice, &plan_for(Profile::Smoke, 60, 2, 30));
+    assert_eq!((drops, verdict), (Status::Pass, Verdict::Pass), "{text}");
 }
 
 #[test]
