@@ -805,6 +805,27 @@ fn a_window_closed_during_a_trace_ends_it_with_a_whole_trace() {
     whole_trace(&run, &path);
 }
 
+/// As `--stop-on-stdin-eof` ends it.
+#[test]
+fn a_trace_told_to_stop_is_whole() {
+    let Some(Desktop { display, .. }) = &desktop() else {
+        return;
+    };
+    let folder = Folder::new("stopped");
+    let path = folder.file("t.trace");
+    let (window, thread) = animated(display, Duration::from_secs(5));
+    let (stop, mut frames) = (AtomicBool::new(false), 0);
+    let run = probe::record(&config(window, 30, path.clone()), &stop, |_, _, _| {
+        frames += 1;
+        stop.store(frames >= 5, Ordering::Relaxed);
+    });
+    let run = run.unwrap();
+    thread.join().unwrap();
+    assert_eq!(run.end, End::StdinEof);
+    assert_eq!(run.end.exit(run.summary.possibly_frozen()), exit::OK);
+    whole_trace(&run, &path);
+}
+
 #[test]
 fn a_window_that_stops_changing_is_never_called_healthy() {
     let Some(Desktop { display, .. }) = &desktop() else {

@@ -2,7 +2,7 @@
 
 *2026-10-21 · Lead-engineer synthesis of research 08–13 (code level), reconciled with `plan/PLAN.md` and the 2026-10-21 reality check. Audience: Claude Code building Kairo. Nothing is built yet.*
 
-**Tags.** [V] verified in source or vendor docs (research + reality check) · **[RC]** changed or added by the reality check · **[CK]** sketch compiled for this cookbook · **[U]** unverified, settle on the PC · **[E]** estimate · **[D]** decision taken here where research or plan disagree.
+**Tags.** [V] verified in source or vendor docs (research + reality check) · **[RC]** changed or added by the reality check · **[CK]** sketch compiled for this cookbook · **[U]** unverified, settle on the PC · **[E]** estimate · **[D]** decision taken here where research or plan disagree · **[M]** measured by Kairo's own code; §2.4 says where.
 
 **Compile evidence** (Rust 1.99.1; harnesses in `prototypes/`). Type-checked is not run.
 
@@ -155,13 +155,13 @@ Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 | Backend | WGC when `GraphicsCaptureSession::IsSupported()` and `IsBorderRequired` is present (Win11). DDA on Win10, after 2 failed WGC creations, or when the watchdog says WGC is stale and DDA is not |
 | Target | Game: window (`CreateForWindow`); on `Closed` re-resolve by PID (games swap windows on mode changes); elevated, black or frozen → the game's monitor. Screen mode: monitor persisted by `monitorDevicePath` |
 | Pool | `CreateFreeThreaded`, **2 buffers**; `B8G8R8A8UIntNormalized` (87), or `R16G16B16A16Float` (10) when the monitor is in HDR |
-| Border | `GraphicsCaptureAccess::RequestAccessAsync(Borderless)` once, on an MTA thread, log the status; always `SetIsBorderRequired(false)` (ignored, not an error, if denied **[RC]**) |
+| Border | `GraphicsCaptureAccess::RequestAccessAsync(Borderless)` once, on an MTA thread, log the status; always `SetIsBorderRequired(false)` (ignored, not an error, if denied **[RC]**). **[M]** CI's runner answers `DeniedByUser` |
 | Cursor | off in window mode, on in screen mode (`SetIsCursorCaptureEnabled`) |
-| Rate | `MinUpdateInterval` = (k − 0.5)/refresh, k = max(1, ⌊refresh/(1.2·fps)⌋) **[D][E]** |
+| Rate | `MinUpdateInterval` = (k − 0.5)/refresh, k = max(1, ⌊refresh/(1.2·fps)⌋) **[D][E]**. **[M]** Windows' own default is 16 ms on CI's runner |
 | Secondary windows | `SetIncludeSecondaryWindows(false)` |
 | Clock | `SystemRelativeTime` (100 ns QPC, the presentation time); pace on it, never on arrival |
 
-Version gates **[RC]**: `IsCursorCaptureEnabled` 19041 · `IsBorderRequired` + `GraphicsCaptureAccess` 20348 (contract v12) · `MinUpdateInterval`, `IncludeSecondaryWindows` (default false), `DirtyRegionMode` 26100 (contract v19). Gate each with `ApiInformation::IsPropertyPresent`; setting a missing one throws.
+Version gates **[RC]**: `IsCursorCaptureEnabled` 19041 · `IsBorderRequired` + `GraphicsCaptureAccess` 20348 (contract v12) · `MinUpdateInterval`, `IncludeSecondaryWindows` (default false), `DirtyRegionMode` 26100 (contract v19). Gate each with `ApiInformation::IsPropertyPresent`; setting a missing one throws. **[M]** Build 26100.34034 has all five.
 
 ### 2.2 Threads
 
@@ -228,7 +228,7 @@ let session = pool.CreateCaptureSession(&item)?;
 if caps.cursor { session.SetIsCursorCaptureEnabled(cursor)?; }
 if caps.border { let _ = session.SetIsBorderRequired(false); }
 if caps.min_interval {
-    let default: Duration = session.MinUpdateInterval()?.into();           // undocumented: log it
+    let default: Duration = session.MinUpdateInterval()?.into();           // undocumented (16 ms on CI's runner [M]): log it
     tracing::info!(default_ms = default.as_secs_f64() * 1e3, "WGC MinUpdateInterval default");
     session.SetMinUpdateInterval(TimeSpan::from(min_update_interval(refresh_hz, fps)))?;
 }
@@ -250,6 +250,14 @@ let frame_tok = pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePoo
 ```
 
 GPU-thread `consume` (under the GpuLock) **[CK]**: `ContentSize` ≤ 0 → drop; ≠ pool size → `Close()`, `pool.Recreate(&dev.winrt, fmt, 2, content)`, re-create ring textures, drop; else `SystemRelativeTime().Duration`, `frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface::<ID3D11Texture2D>()`, compare `GetDesc` (size, format) with the ring texture ("ContentSize is not reliable", OBS), `CopyResource`, `Close()`. Window resizes never re-open the encoder: the canvas is fixed per session and only the scale/letterbox rectangle changes.
+
+**Measured [M]** with `crates/kairo-capture` on GitHub's Windows runner, 2026-12-25: Windows Server 2025, build 26100.34034, software graphics, one 1024×768 SDR monitor at 64 Hz ([resizes and sessions](https://github.com/Maty3k/Kairo/actions/runs/51843897817), [`Closed`](https://github.com/Maty3k/Kairo/actions/runs/51843624167), [the rest](https://github.com/Maty3k/Kairo/actions/runs/51845207904)). SP2 repeats it on the PC. Where it disagrees with the sketch above, `kairo-capture` follows the measurement:
+
+- **`Recreate` sends nothing until the picture changes again.** After it, a window that stood still gave no frame in 600 ms, and setting the cursor, the interval or the border again didn't help (switching `IncludeSecondaryWindows` on and off did). So an app that draws once after a resize would never be seen at its new size. A new pool and session always sent the picture as it was, within 42–82 ms; a second session on the same pool failed (0x8000FFFF), even with the first one closed. `kairo-capture` never calls `Recreate`: its pool is as large as the monitor and it copies the `ContentSize` part, so a resize loses no frame. For an HDR switch, or a window larger than the monitor, it starts a new pool and session.
+- **`Closed` never reaches a thread that only waits for frames.** It came only while the thread that had made the item handled window messages. `kairo-capture` asks `IsWindow` or `GetMonitorInfoW` each time it wakes.
+- **`MinUpdateInterval`** reads 16 ms before anything sets it. Left at that, frames mostly came every second refresh of the 64 Hz monitor (median step 31.25 ms, against 15.6 ms with the rule). It takes 0, and even −100 ns, without an error.
+- **Borderless consent** for this unpackaged program: `DeniedByUser`, with nobody there to answer a prompt. Capture works all the same.
+- **A frame can arrive before its own `SystemRelativeTime`**, by up to 10 ms: one more reason never to pace on arrival.
 
 ### 2.5 DDA (Win10 default, Win11 fallback)
 
