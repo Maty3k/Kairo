@@ -666,6 +666,13 @@ Tests: each rule, what a player runs into (PC locked, game closed, lost sound, e
 
 What step 5 does in the file (`use_editlist=0` ⇒ `avoid_negative_ts` auto → make_zero **[RC]**): every stream shifts by the earliest dts (the audio pre-roll), movenc moves the video track's first sample to 0 and lengthens it (movenc.c:7282-7290), so video frame 0 shows for ≤42.7 ms longer and every later frame is exactly in sync with audio. No `elst` is written. Audio from the IDR on decodes bit-exactly (research 10's experiment). **[U]** confirm with testbed flash/beep: |offset| < 10 ms.
 
+**What the engine must add,** since the ring can't:
+
+- **Keyframes.** Replace an encoder that hasn't sent a keyframe for 3 s, as you replace one that sends nothing. The ring frees memory only at keyframes: in a simulation without them, a 30 s ring held 1.9 GB after 10 minutes, and a 30 s press gave all 10 minutes.
+- **Lengths.** The settings refuse a clip longer than `MAX_CLIP_SECONDS` and a long post-roll. `plan_cut` itself takes any length the ring holds.
+- **A press just after an encoder restart** gives only what came after it. If the plan is `truncated` and the same game's older footage ended less than 10 s before `start_pts`, save that too, as a second file: `plan_cut(start_pts - 1, the rest of the length, 0)`. [proposed]
+- **A closed game.** Free the ring 60 s later (PLAN §2.1).
+
 ### 5.4 Checks (kairo-verify / ffprobe)
 
 ```powershell
