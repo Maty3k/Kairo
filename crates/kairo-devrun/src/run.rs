@@ -18,7 +18,7 @@ use kairo_core::job::{
     self, ABORT_EXIT_CODE, Covers, EndReason, JobFile, JobResult, Priority, WindowMode,
 };
 use kairo_core::layout::Layout;
-use kairo_core::stops::{self, Front, Games, Look, Lookout, Verdict};
+use kairo_core::stops::{self, Front, Games, Look, Lookout, Stop, Verdict};
 use kairo_core::time;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS,
@@ -228,20 +228,23 @@ fn games(layout: &Layout) -> Result<Games, Failure> {
 }
 
 /// Waits for a look that saw everything and found nothing in the way. An error if there is
-/// something, or if no look sees everything.
+/// something, or if no look saw everything for 2 seconds.
 fn wait_until_clear(lookout: &mut Lookout, eyes: Eyes) -> Result<(), Failure> {
-    loop {
+    let mut stop = Stop::Blind("both which window is in front and which programs run");
+    for _ in 0..stops::BLIND_AFTER {
         match lookout.judge(&eyes(None)) {
             Verdict::Clear => return Ok(()),
             Verdict::Missed => thread::sleep(LOOK),
-            Verdict::Stop(stop) => {
-                return Err(Failure {
-                    reason: stop.reason(),
-                    message: format!("did not start the job: {stop}"),
-                });
+            Verdict::Stop(found) => {
+                stop = found;
+                break;
             }
         }
     }
+    Err(Failure {
+        reason: stop.reason(),
+        message: format!("did not start the job: {stop}"),
+    })
 }
 
 /// Runs a valid job to its end. Never fails: problems become the result's `reason`, with the
@@ -746,6 +749,22 @@ mod tests {
         });
         assert_eq!(result.reason, EndReason::Blind);
         assert!(result.aborted);
+        // Two checks that miss a look in turn aren't blind, but no look sees everything: a new job
+        // must not wait for one for ever.
+        let mut looks = 0;
+        let result = execute(&layout, &job("in-turn", &LONG, 60), &mut |job| {
+            assert!(job.is_none(), "the program started");
+            looks += 1;
+            let mut look = clear(None);
+            if looks % 2 == 0 {
+                look.front = None;
+            } else {
+                look.running = None;
+            }
+            look
+        });
+        assert_eq!(result.reason, EndReason::Blind);
+        assert_eq!(looks, stops::BLIND_AFTER);
     }
 
     #[test]
