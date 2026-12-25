@@ -36,7 +36,8 @@ Any anti-cheat warning = P0: stop, remove the mechanism, report.
 ## Exit rule (M3)
 Every working day on Rust capture/encode/audio code counts from the first wgc-probe commit; exclude a day only if
 the PC was unavailable or the blocker reproduces with the FFmpeg CLI or a C++ sample, logged that day with evidence.
-7 counted days or 14 calendar days after M3 starts → switch to C# unless the owner replies "keep Rust".
+7 counted days or 14 calendar days after M3 starts → stop engine work and ask the owner, with evidence and a
+recommendation, whether to keep Rust or switch to C#. Never switch without their answer.
 
 ## Owner and git
 Plain language; questions come with a recommendation. Ask before spending, publishing, UAC prompts, logins,
