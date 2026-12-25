@@ -316,6 +316,8 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            (default: max_seconds + 30 s) and prints it with the job's output.
   logs [ID] [--tail N] [--force]
                            List the newest job and build results, or show one id's result and logs.
+                           For a harness capture it also fetches the run's reports and logs into
+                           .dogfood/harness/, for when the capture itself couldn't.
   harness displays [--alias NAME=DISPLAYn]... [--force]
                            Run "kairo-harness displays" as a hidden job and keep its displays.json
                            (every display's device path, GDI and model names, size, refresh, HDR
@@ -334,8 +336,8 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            --testbed-fps says otherwise. --capture ddagrab, the fallback, records
                            whatever lies over the testbed too: have the owner turn on Do not disturb
                            first; a run that sees another window there keeps no clip. When a run
-                           doesn't pass, the end of its programs' logs is fetched too, at most 1 MiB
-                           each. Refuses over a fullscreen window even with --force.
+                           doesn't pass, its programs' logs are fetched too (one over 1 MiB without
+                           its middle). Refuses over a fullscreen window even with --force.
                            Right after the job it checks the System log for display-driver resets
                            and unexpected reboots: on one it exits 7 before fetching any report
                            (pc logs ID shows the job's result). Otherwise it prints the verdict,
@@ -1148,7 +1150,7 @@ harness_capture() {
         # fetch. Without an answer (ssh's 255) the job may have started, so the check stays.
         case "$run_rc" in
         1 | 2 | 3 | 4) rm -f "$dir/tdr-pending" ;;
-        *) err "harness capture: no answer from the PC (exit $run_rc), so $id may have started: its reset check is pending (pc harness events)" ;;
+        *) err "harness capture: no answer from the PC (exit $run_rc), so $id may have started: its reset check is pending (pc harness events; then pc logs $id fetches what it left)" ;;
         esac
         return "$run_rc"
     fi
@@ -1157,7 +1159,7 @@ harness_capture() {
     case "$run_rc" in
     0 | 1 | 6) ;;
     *)
-        err "harness capture: the job may still be running (exit $run_rc): run pc harness events once it has ended"
+        err "harness capture: the job may still be running (exit $run_rc): once it has ended, run pc harness events, then pc logs $id to fetch its reports and logs"
         return "$run_rc"
         ;;
     esac
@@ -1170,7 +1172,7 @@ harness_capture() {
     *) [ "$final" -ne 0 ] || final=1 ;;
     esac
     if [ "$run_rc" = 6 ]; then
-        # Stopped, so there are no reports; the logs say how far it got.
+        # Stopped, so most likely without a report; the logs say how far it got.
         harness_keep_logs "$dir" "$id" "$force"
         return "$run_rc"
     fi
@@ -1185,12 +1187,12 @@ harness_capture() {
     0) ;;
     3 | 4)
         # The job ran; the PC turned busy (or its state unknown) between its end and the fetch.
-        err "harness capture: $id ended (${job_reason:-no result}${job_exit:+, exit $job_exit}), but the PC was no longer free for the fetch, so its reports stay on the PC; pc logs $id shows the job's result"
+        err "harness capture: $id ended (${job_reason:-no result}${job_exit:+, exit $job_exit}), but the PC was no longer free for the fetch, so its reports stay on the PC; pc logs $id fetches them later"
         [ "$final" -ne 0 ] || final=1
         return "$final"
         ;;
     *)
-        err "harness capture: the reports couldn't be fetched (exit $rc); pc logs $id shows the job's result"
+        err "harness capture: the reports couldn't be fetched (exit $rc); pc logs $id fetches them later"
         return "$rc"
         ;;
     esac
@@ -1274,21 +1276,25 @@ harness_keep() {
     mv -f "$tmp" "$dir/$name" || die "cannot write $dir/$name"
 }
 
-# For a run that didn't pass: the end of each of its programs' logs, into $1. A second fetch, so
-# start -> report isn't about it, and a problem with it changes no exit code.
+# A run's reports and its programs' logs, into $1: after a capture that didn't pass, and for pc
+# logs. After a capture it is a second fetch, so start -> report isn't about it, and a problem
+# with it changes no exit code.
 harness_keep_logs() { # <dir> <id> <force>
-    local dir=$1 name
-    say "$2 didn't pass: fetching the end of its programs' logs into .dogfood/harness/${dir##*/}/"
+    local dir=$1 name value
+    say "fetching the reports and logs of $2 into .dogfood/harness/${dir##*/}/"
     pre_reset
     pre_str Id "$2"
     pre_bool Force "$3"
     pre_bool Logs 1
     run_ps harness-fetch || {
-        err "harness capture: the logs couldn't be fetched (exit $?), so they stay on the PC"
+        err "harness: the logs couldn't be fetched (exit $?), so they stay on the PC; pc logs $2 fetches them later"
         return 0
     }
-    for name in testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err; do
-        harness_keep "$dir" "${name//./_}" "$name" ''
+    for name in harness.json verify.json verify.txt testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err; do
+        value=$(kv_get "${name//./_}")
+        [ -n "$value" ] || continue
+        { printf '%s' "$value" | /usr/bin/base64 -D >"$dir/.$name" && mv -f "$dir/.$name" "$dir/$name"; } ||
+            err "harness: cannot keep $name in $dir"
     done
 }
 
@@ -1320,7 +1326,7 @@ cmd_harness() {
 
 # --- logs, cli, ssh ------------------------------------------------------------------------
 cmd_logs() {
-    local force=0 tail='' id=''
+    local force=0 tail='' id='' dir
     while [ $# -gt 0 ]; do
         case "$1" in
         --force) force=1 ;;
@@ -1343,7 +1349,13 @@ cmd_logs() {
     pre_bool Force "$force"
     [ -z "$id" ] || pre_str Id "$id"
     [ -z "$tail" ] || pre_int Tail "$tail"
-    run_ps logs
+    run_ps logs || return
+    # A capture this Mac started: its folder is there.
+    dir="$REPO_ROOT/.dogfood/harness/${id#harness-}"
+    case "$id" in harness-[0-9]*) ;; *) return 0 ;; esac
+    [ -d "$dir" ] || return 0
+    [ ! -f "$dir/tdr-pending" ] || say "the reset check of $id is still pending: pc harness events"
+    harness_keep_logs "$dir" "$id" "$force"
 }
 
 cmd_cli() {

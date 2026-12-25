@@ -12,7 +12,9 @@ use std::path::Path;
 
 use kairo_display::Rect;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
@@ -120,11 +122,23 @@ fn walk(window: HWND) -> Option<usize> {
     None
 }
 
-/// A window's rectangle in desktop pixels.
+/// What a window covers, in desktop pixels. `GetWindowRect` alone would add its invisible resize
+/// borders, which reach a few pixels onto the next monitor when it lies against that edge.
 fn place(window: HWND) -> Option<Rect> {
     let mut rect = RECT::default();
-    // SAFETY: `rect` is ours; the call reads any window's place by its handle.
-    unsafe { GetWindowRect(window, &mut rect) }.ok()?;
+    // SAFETY: the attribute is a RECT; `rect` is ours, and its size is passed.
+    let visible = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rect).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    if visible.is_err() {
+        // SAFETY: `rect` is ours; the call reads any window's place by its handle.
+        unsafe { GetWindowRect(window, &mut rect) }.ok()?;
+    }
     Some(Rect {
         left: rect.left,
         top: rect.top,

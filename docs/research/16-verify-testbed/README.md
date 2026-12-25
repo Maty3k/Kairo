@@ -848,7 +848,7 @@ ffmpeg.exe -hide_banner -nostdin -loglevel debug -n
 | Video only | Stereo Mix stays off (M1:187) |
 | `ddagrab` fallback (risk 14) | `ddagrab=output_idx=<from kairo-display>:framerate=360:draw_mouse=0:offset_x=…:offset_y=…:video_size=<testbed client rect>`. Its defaults are 30 fps with the cursor drawn, and its pts are arrival times (vsrc_ddagrab.c:112–117, :1161, :1232). The harness refuses it without the crop, but a borderless testbed's crop is the whole monitor, and `ddagrab` records whatever lies over it, notifications included (docs/research/01-video-capture.md:80): see below |
 
-- **`ddagrab` and other windows.** Before FFmpeg starts, every 250 ms while it records and once it has ended, the harness counts the windows that lie over the testbed's: above it in the z-order (`GetWindow`), shown (visible, and not cloaked as the shell's hidden windows are) and overlapping it. It asks each for its place, never its title, class or process. One at the start refuses the run before anything is recorded; one seen later deletes `capture.mp4`. Both exit 3, with the most seen at a time (`windows_over` in `harness.json`). If the test window itself went away, which bares the desktop, the clip goes too.
+- **`ddagrab` and other windows.** Before FFmpeg starts, every 250 ms while it records and once it has ended, the harness counts the windows that lie over the testbed's: above it in the z-order (`GetWindow`), shown (visible, and not cloaked as the shell's hidden windows are) and overlapping it. It asks each for its place (its visible edges, without the invisible borders Windows adds for resizing), never its title, class or process. One at the start refuses the run before anything is recorded; one seen later deletes `capture.mp4`. Both exit 3, with the most seen at a time (`windows_over` in `harness.json`). If the test window itself went away, which bares the desktop, the clip goes too.
   - A see-through overlay counts, since only its place is known.
   - [Unverified] Whether the z-order shows notifications: before a `ddagrab` run, ask the owner to turn on Do not disturb (Kairo changes no Windows setting).
   - A run that devrun stops can't delete its clip, which stays on the PC without a moov (§8.9).
@@ -890,7 +890,9 @@ pc harness displays
 - **`probe`** writes one job of `kairo-harness probe --monitor <path> --pattern motion --seconds N -- <program args>`: start the testbed, wait for `ready.json`, run the probe from `C:\kairo\bin\current`, stop both (M1:28; a job holds one program, M0:72). Launcher work then never falls on counted `wgc-probe` days (M1:104).
 - It writes the job into `.dogfood/jobs/harness-<stamp>.json` and reuses `run`'s refusals and wait, plus one more: a fullscreen window in front refuses even with `--force`. The reports come back into `.dogfood/harness/<stamp>/`.
 - It fetches reports with a new read-only `remote/harness-fetch.ps1` (Base64 between markers); the clip only with `--fetch-clip`.
-- When a run didn't pass, or devrun stopped it, it then fetches the end of the programs' logs into the same folder: `testbed.log`, `ffmpeg.log`, `tone.log` and the `.err` files, at most 1 MiB each, and a file that was cut says so in its first line. That comes after the start → report time and changes no exit code. While the PC is busy, as after the owner's input, they stay there.
+- When a run didn't pass, or devrun stopped it, it then fetches the programs' logs into the same folder: `testbed.log`, `ffmpeg.log`, `tone.log` and the `.err` files, with any report there is. That comes after the start → report time and changes no exit code.
+  - One over 1 MiB keeps its first 256 KiB and its last 768 KiB and says so in its first line. `ffmpeg.log` needs both: §8.5's lines come at the start and an error at the end, and between them the `fps` filter prints each frame at `debug` (vf_fps.c), about 0.8 MiB in 30 s [Estimate], with AMF's trace on top.
+  - What stayed on the PC, because it was busy (as after the owner's input) or the connection dropped, comes later with `pc logs harness-<stamp>`. That works for any capture this Mac started: one that passed, whose `ffmpeg.log` §8.5 step 3 needs, and one that left no result because the PC went down.
 - **Instant Replay.** Before each job it records, read-only: `encoder-usage.ps1 -Seconds 3` (once it exists, M1:17, M1:80) and CB:1066's registry hints, shown next to the verdict. It never toggles AMD's settings (CB:1066, M0:40, R08:776).
 - Right after the job it reads System events 4101 and 41 from the job's start to a minute after its end (read-only, `remote/harness-events.ps1`). Any of them is a P0: exit 7 before any report is fetched, stop and report (M1:204). The check never refuses. It is pending from before the job starts until it has covered the whole job (a job still running when the wait ends is checked by `pc harness events` once it has ended), and until then no capture starts. A job the PC refused before `\Kairo\Run` took it leaves nothing to check. Without a result, the check reads `kairo-devrun`'s log: a job it never started has nothing to check; one that ended without a result (a sign-out, a PC that went down) is covered up to its time limit and a minute after, plus the event 41 that Windows' next start logged, if the PC went down inside that window or up to 10 minutes after it, with no clean shutdown before (the 10 minutes cover a start time taken from the Mac's clock less a minute, after a lost SSH session). A P0 found also blocks every capture until the owner has seen it and said so; then `pc harness events --ack STAMP` clears it.
 - It prints the verdict, the failing checks and **start → report seconds**, gate 2's timing.
@@ -909,7 +911,7 @@ pc harness displays
 | Testbed stop | <1 s |
 | `kairo-verify` (linked) | 10–15 s |
 | Polling and fetch | 2–5 s |
-| **Total** | **≈52–68 s against 300 s** |
+| **Total** | **≈52–75 s against 300 s** |
 
 `max_seconds` 240 kills a hung AMF session inside the budget. A killed run has no report, so it fails the gate.
 
@@ -917,7 +919,8 @@ pc harness displays
 
 | Failure | Result |
 |---|---|
-| Owner input or a game start | Exit 6; partial outputs are kept (an MP4 without a moov is simply invalid) |
+| Owner input or a game start | Exit 6; partial outputs are kept (an MP4 without a moov is simply invalid), and the logs come to the Mac, or later with `pc logs` (§8.7) |
+| The connection drops, or the wait ends first | Exit 255 or 5; the job goes on. Once it has ended: `pc harness events`, then `pc logs harness-<stamp>` |
 | AMF hang | Phase 3's limit, then `max_seconds`; the TDR check runs, and a TDR is P0 (M1:204) |
 | AMF won't open | Exit 1, then `h264_mf`, checking which adapter it took (M1:205) |
 | Adapter mismatch, missing log line, unused option | Exit 4; nothing is verified |

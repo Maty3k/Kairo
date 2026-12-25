@@ -18,8 +18,8 @@
 //! never before an `arr` or a `ready`. The replay runs to it, so frames that never came count as
 //! repeats, and what the probe captures must keep moving until then. A trace without it, as a
 //! probe stopped midway leaves, is incomplete: a capture that froze for good would read like a
-//! shorter, perfect one, so its numbers can be printed, but nothing may judge it as a pass
-//! ([`Replay::Partial`]).
+//! shorter, perfect one, so its numbers can be printed, but nothing can judge it as a pass
+//! ([`PartialNumbers`]).
 //!
 //! Other lines starting with `#` are comments. Every time is within 24 hours of the first
 //! frame's. A trace, comments included, holds no monitor, adapter or PC names, and no refresh
@@ -211,8 +211,7 @@ impl Trace {
         &self.frames
     }
 
-    /// When the probe stopped listening. `None`: the trace doesn't say, so it is incomplete and
-    /// nothing may judge it as a pass.
+    /// When the probe stopped listening. `None`: the trace doesn't say, so it is incomplete.
     pub fn end_hns(&self) -> Option<i64> {
         self.end_hns
     }
@@ -323,16 +322,40 @@ pub struct Numbers {
     pub shown_hns: Vec<i64>,
 }
 
-/// A trace replayed through the pacer. The numbers are reached only by naming the case, so a gate
-/// can't take a partial trace's for a whole one's.
+/// A trace replayed through the pacer. Only a whole one gives its numbers to a judge:
+///
+/// ```compile_fail
+/// # use kairo_core::{timeline::FrameRate, trace::{Replay, Trace, replay}};
+/// # let trace = Trace::parse("# kairo-trace 1\n0 0 0\n").unwrap();
+/// let (Replay::Whole(numbers) | Replay::Partial(numbers)) = replay(&trace, FrameRate::Fps60, 0);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replay {
     /// The ticks ran to the time the probe stopped listening, so frames that never came are
-    /// repeats. Only these numbers may be judged.
+    /// repeats.
     Whole(Numbers),
     /// The trace has no end, so the ticks stop at its last frame, and a capture that froze for
-    /// good looks perfect. These numbers may be printed; they are never a pass.
-    Partial(Numbers),
+    /// good looks perfect.
+    Partial(PartialNumbers),
+}
+
+/// The numbers of a trace that has no end: to print, never to judge, so no field or method gives
+/// them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialNumbers(Numbers);
+
+impl fmt::Display for PartialNumbers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let stats = &self.0.stats;
+        write!(
+            f,
+            "not judged, as the trace has no end: {} ticks up to its last frame, {} new, {} repeated, {} empty",
+            stats.ticks,
+            stats.fresh,
+            stats.repeated(),
+            stats.empty
+        )
+    }
 }
 
 /// Replays `trace` through a [`Pacer`] whose tick 0 falls `phase_hns` after the trace's zero.
@@ -350,7 +373,7 @@ pub fn replay(trace: &Trace, rate: FrameRate, phase_hns: i64) -> Replay {
     let numbers = replay_until(trace, rate, phase_hns, last);
     match trace.end_hns {
         Some(_) => Replay::Whole(numbers),
-        None => Replay::Partial(numbers),
+        None => Replay::Partial(PartialNumbers(numbers)),
     }
 }
 
@@ -630,12 +653,15 @@ mod tests {
         assert_eq!((stats.ticks, stats.fresh, stats.repeated()), (600, 61, 539));
         let measured = cadence(&numbers.shown_hns, FrameRate::Fps60).unwrap();
         assert_eq!((measured.repeats, measured.longest_hold), (539, 540));
-        // With no end the same frames give a perfect second, so the case says not to judge it.
+        // With no end the same frames give a perfect second, which can only be printed.
         let cut = Trace::from_frames(frames, None).unwrap();
         let Replay::Partial(numbers) = replay(&cut, FrameRate::Fps60, 8_333) else {
             panic!("the trace has no end");
         };
-        assert_eq!((numbers.stats.ticks, numbers.stats.fresh), (60, 60));
+        assert_eq!(
+            numbers.to_string(),
+            "not judged, as the trace has no end: 60 ticks up to its last frame, 60 new, 0 repeated, 0 empty"
+        );
     }
 
     #[test]
@@ -724,13 +750,15 @@ mod tests {
             (PacerStats::default(), Vec::new())
         );
         // No frame ever reached the pacer, with an end or without.
-        for end in ["", "end 500000\n"] {
-            let replaced = Trace::parse(&format!("# kairo-trace 1\n0 0 -\n{end}")).unwrap();
-            let (Replay::Whole(numbers) | Replay::Partial(numbers)) =
-                replay(&replaced, FrameRate::Fps60, 0);
-            assert_eq!(numbers.stats.fresh_share(), None);
-            assert!(numbers.shown_hns.is_empty());
-        }
+        let replaced = Trace::parse("# kairo-trace 1\n0 0 -\nend 500000\n").unwrap();
+        let numbers = whole(&replaced, FrameRate::Fps60, 0);
+        assert_eq!(numbers.stats.fresh_share(), None);
+        assert!(numbers.shown_hns.is_empty());
+        let cut = Trace::from_frames(replaced.frames().to_vec(), None).unwrap();
+        assert_eq!(
+            replay(&cut, FrameRate::Fps60, 0),
+            Replay::Partial(PartialNumbers(numbers))
+        );
         // A far-off phase changes only the tick numbers.
         let trace = vblank_trace(180, 2, 1);
         let near = replay(&trace, FrameRate::Fps60, 3_968);

@@ -10,8 +10,8 @@ pub mod exit {
     pub const FAILED: u8 = 1;
     /// A bad command line.
     pub const USAGE: u8 = 2;
-    /// The PC refused: monitor, OLED, HDR, rate, disk, another FFmpeg, display off, a missing
-    /// program.
+    /// The PC refused: monitor, OLED, HDR, rate, disk, another FFmpeg, display off, unsteady
+    /// frames, a window over the testbed's with `ddagrab`, a missing program.
     pub const REFUSED: u8 = 3;
     /// The encoder's read-back failed: nothing was verified.
     pub const READBACK: u8 = 4;
