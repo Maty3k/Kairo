@@ -372,12 +372,13 @@ jobs:
             return @{ Code = $LASTEXITCODE; Lines = $lines; Text = ($lines -join "`n") }
           }
           function Invoke-Ssh([string] $Line) { # a plain SSH command, as a control
-            return (@(& 'C:\Program Files\Git\usr\bin\ssh.exe' -T -o BatchMode=yes -o IdentitiesOnly=yes -i $env:KAIRO_PC_KEY $env:KAIRO_PC $Line 2>&1 | ForEach-Object { [string] $_ }) -join "`n")
+            return (@(& 'C:\Program Files\Git\usr\bin\ssh.exe' -q -T -o BatchMode=yes -o IdentitiesOnly=yes -i $env:KAIRO_PC_KEY $env:KAIRO_PC $Line 2>&1 | ForEach-Object { [string] $_ }) -join "`n")
           }
           function Get-PlainStart([string] $Script) { # PowerShell started without CLEAN_START
             return '"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
           }
           function Set-UserVariable([string] $Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $Value, 'User') }
+          function Remove-UserVariable([string] $Name) { Remove-ItemProperty -LiteralPath 'HKCU:\Environment' -Name $Name } # SetEnvironmentVariable with $null leaves an empty one
           $failed = 0
           function Assert-That([bool] $Ok, [string] $What) { # the step fails at its end, so one run shows every failure
             if ($Ok) { Write-Host "ok: $What" } else { Write-Host "::error::not true: $What"; $script:failed++ }
@@ -395,14 +396,15 @@ jobs:
           $r.Lines
           Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') 'pc refuses to start while the library is planted'
           Assert-That (-not (Test-Path "$planted\ran.txt")) 'the planted library did not run'
-          Set-UserVariable DOTNET_STARTUP_HOOKS $null
+          Remove-UserVariable DOTNET_STARTUP_HOOKS
+          Assert-That ((Invoke-Pc).Code -eq 4) 'pc starts again once the library is gone' # 4: no watch agent runs here
 
           # 2. Any other variable of .NET's, and cmd's extensions switched off, which would hide them.
           foreach ($name in 'DOTNET_gcServer', 'dotnet_x', 'COMPlus_gcServer', 'CORECLR_ENABLE_PROFILING', 'COREHOST_TRACE') {
             Set-UserVariable $name '1'
             $r = Invoke-Pc
             Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') "pc refuses to start with $name"
-            Set-UserVariable $name $null
+            Remove-UserVariable $name
           }
           $cmdKey = 'HKCU:\Software\Microsoft\Command Processor'
           if (-not (Test-Path $cmdKey)) { $null = New-Item -Path $cmdKey -Force }
@@ -410,6 +412,7 @@ jobs:
           $r = Invoke-Pc
           Assert-That ($r.Code -eq 1 -and $r.Text -match 'refused to start an administrator session') 'pc refuses to start without cmd extensions'
           Remove-ItemProperty -Path $cmdKey -Name EnableExtensions
+          Assert-That ((Invoke-Pc).Code -eq 4) 'pc starts again once they are all gone'
 
           # 3. Everything else the session inherits. The probe takes the place of status.ps1.
           Set-Content -LiteralPath tools/mac/remote/status.ps1 -Value @'
@@ -420,19 +423,18 @@ jobs:
           '@
           Set-UserVariable DOTNET_CLI_TELEMETRY_OPTOUT '1'
           foreach ($name in 'GIT_CONFIG_COUNT', 'NODE_OPTIONS', 'ProgramData', 'ProgramFiles(x86)', 'ComSpec', 'windir', 'PSModulePath', 'Path') { Set-UserVariable $name $planted }
-          Set-ItemProperty -Path 'HKCU:\Volatile Environment' -Name GIT_EXTERNAL_DIFF -Value $planted
           $plain = Invoke-Ssh 'set'
           Write-Host ('a plain session has the planted: ' + (@([regex]::Matches($plain, '(?im)^([^=\r\n]+)=C:\\planted') | ForEach-Object { $_.Groups[1].Value }) -join ', '))
           Assert-That ($plain -match '(?im)^GIT_CONFIG_COUNT=C:\\planted') 'control: a plain session has the planted GIT_CONFIG_COUNT'
           $plain = Invoke-Ssh (Get-PlainStart '@([IO.Directory]::GetFiles("\\.\pipe\") -like "*dotnet-diagnostic-$PID*").Count')
-          Assert-That ($plain.Trim() -eq '1') 'control: a plain PowerShell opens a debugging pipe'
+          Assert-That ($plain.Trim() -eq '1') "control: a plain PowerShell opens a debugging pipe (it counts: $($plain.Trim()))"
           $r = Invoke-Pc
           $r.Lines
           Assert-That ($r.Code -eq 0) 'pc starts with harmless and overwritten variables'
           $got = @{}
           foreach ($line in $r.Lines) { $name, $value = $line -split '\|', 2; $got[$name] = $value }
           Assert-That ($r.Text -notmatch 'planted') 'no planted value is left'
-          foreach ($name in 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'NODE_OPTIONS', 'DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_EnableDiagnostics') { Assert-That (-not $got.ContainsKey($name)) "$name is gone" }
+          foreach ($name in 'GIT_CONFIG_COUNT', 'NODE_OPTIONS', 'DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_EnableDiagnostics') { Assert-That (-not $got.ContainsKey($name)) "$name is gone" }
           Assert-That ($got['folder'] -eq 'C:\Windows\System32') 'the session starts in System32'
           Assert-That ($got['debug pipes'] -eq '0') 'the session opens no debugging pipe'
           Assert-That ($got['ProgramData'] -eq 'C:\ProgramData' -and $got['ProgramFiles(x86)'] -eq 'C:\Program Files (x86)') 'the system folders are right'

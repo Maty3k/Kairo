@@ -27,7 +27,11 @@ $env:SystemDrive = [IO.Path]::GetPathRoot($env:SystemRoot).TrimEnd('\')
 $env:COMPUTERNAME = [Environment]::MachineName
 $keep = @($folders.Keys) + @('SystemDrive', 'COMPUTERNAME', 'SSH_CLIENT', 'SSH_CONNECTION', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN')
 foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
-    if ($keep -notcontains $name) { [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable($name, 'Machine')) }
+    if ($keep -contains $name) { continue }
+    $value = [Environment]::GetEnvironmentVariable($name, 'Machine')
+    # PowerShell hands .NET an empty string for $null, and PowerShell 7 keeps an empty variable.
+    if ($null -eq $value) { $value = [NullString]::Value }
+    [Environment]::SetEnvironmentVariable($name, $value)
 }
 $env:PSModulePath = [string]::Join(';', @([IO.Path]::Combine($env:ProgramFiles, 'PowerShell', 'Modules'), [IO.Path]::Combine($PSHOME, 'Modules'), [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell', 'v1.0', 'Modules')))
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
