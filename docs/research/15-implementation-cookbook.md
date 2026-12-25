@@ -124,7 +124,7 @@ Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 | `rtrb` / `crossbeam-channel` / `bytemuck` | 0.3.5 / 0.5.17 / 1.25.2 | — | MIT OR Apache-2.0 / same / Zlib OR Apache-2.0 OR MIT | SPSC audio, sync channels, slice casts |
 | `tokio` / `tokio-util` | 1.54.0 / 0.7.20 | `rt-multi-thread macros net io-util sync time process` / `codec` | MIT | pipes, runtime, framing |
 | `futures`, `bytes` | 0.3.34, 1.12.1 | — | MIT OR Apache-2.0, MIT | |
-| `serde` / `serde_json` | 1.0.229 / 1.0.154 | `derive` / `raw_value` | MIT OR Apache-2.0 | |
+| `serde` / `serde_json` | 1.0.230 / 1.0.157 | `derive` / `raw_value` | MIT OR Apache-2.0 | |
 | `ts-rs` / `schemars` | 12.0.1 / 1.2.3 | `serde-json-impl` / — | MIT | TS + JSON Schema from one registry |
 | `tracing` / `-subscriber` / `-appender` / `-log` | 0.1.44 / 0.3.23 / 0.2.5 / 0.2.0 | subscriber: `env-filter fmt json registry` | MIT | logs; `tracing-log` bridges wasapi's `log` |
 | `file-rotate` | 0.8.0 | — | MIT | 10 × 10 MB rotation |
