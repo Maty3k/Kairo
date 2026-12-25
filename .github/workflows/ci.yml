@@ -215,9 +215,10 @@ jobs:
           echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 "$name/cargo-deny"
 
-      # The same arguments cargo-deny-action passes by default, with deny.toml.
+      # The same arguments cargo-deny-action passes by default, with deny.toml. It names crates that
+      # may use a banned one before they are here (wrappers): no warning about those.
       - name: cargo-deny
-        run: '"$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --all-features check ${{ matrix.checks }}'
+        run: '"$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --all-features check -A unused-wrapper ${{ matrix.checks }}'
 
   powershell:
     name: PowerShell scripts (parse 5.1 and 7, bootstrap -ReportOnly, doctor)
