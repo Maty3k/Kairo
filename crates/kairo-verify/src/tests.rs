@@ -2234,19 +2234,31 @@ mod pinned {
             "tracks.layout",
             "duration",
         ];
+        let content = [
+            "decode.clean",
+            "content.barcode",
+            "cadence.drops_dups",
+            "content.bars",
+            "av.offset",
+            "audio.routing",
+        ];
         let gate = Plan::new(Profile::Engine, true, None).unwrap();
-        for id in STRUCTURE_CHECKS.iter().chain(&EXPORT_CHECKS) {
-            let want = if list.contains(id) {
-                Mode::Required
-            } else if profile::mode(Profile::Engine, id) == Mode::Off {
-                Mode::Off
-            } else {
-                Mode::Warning
-            };
-            assert_eq!(gate.mode(id), want, "{id}");
+        let want = |id, listed, mode| match mode {
+            _ if listed => (id, Mode::Required),
+            Mode::Off => (id, Mode::Off),
+            _ => (id, Mode::Warning),
+        };
+        for id in STRUCTURE_CHECKS.into_iter().chain(EXPORT_CHECKS) {
+            let mode = profile::mode(Profile::Engine, id);
+            assert_eq!((id, gate.mode(id)), want(id, list.contains(&id), mode));
         }
-        assert_eq!(gate.content_mode("av.offset"), Mode::Required);
-        assert_eq!(gate.content_mode("decode.clean"), Mode::Warning);
+        for id in profile::CONTENT_CHECKS {
+            let mode = profile::content_mode(Profile::Engine, id, None);
+            assert_eq!(
+                (id, gate.content_mode(id)),
+                want(id, content.contains(&id), mode)
+            );
+        }
     }
 }
 

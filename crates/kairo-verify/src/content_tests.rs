@@ -4,14 +4,17 @@
 //! `engine`. A good clip passes every content check this build runs; each content defect
 //! (drop, duplicate, judder, unreadable, torn, wrong run tag, wrong flash) fails its own.
 
+use std::ops::ControlFlow;
+
 use kairo_core::testsig::{Curve, Load, Matrix, Options, Patches, Pattern, Range, Size};
 
 use crate::checks::Status;
 use crate::decode::synthetic::{Damage, Sound, Synthetic, SyntheticAudio};
+use crate::decode::{DecodeError, DecodeStats, Decoder, Planes};
 use crate::expect::Expect;
-use crate::profile::{Plan, Profile};
+use crate::profile::{Length, Plan, Profile};
 use crate::testkit::Spec;
-use crate::{Report, check_with};
+use crate::{Report, Verdict, check_with};
 
 const FRAMES: u64 = 120;
 
@@ -435,6 +438,153 @@ fn engine_plan() -> Plan {
         {"title":"Game","channels":2,"default":false},
         {"title":"Mic","channels":1,"default":false}]}"#;
     Plan::new(Profile::Engine, false, Some(Expect::parse(text).unwrap())).unwrap()
+}
+
+/// The m3 gate's plan, with the builder's 2 s clip in place of a 30 s save.
+fn gate_plan() -> Plan {
+    let mut plan = Plan::new(Profile::Engine, true, None).unwrap();
+    plan.length = Length::WithinGop { seconds: 2 };
+    plan
+}
+
+/// A synthetic decode that turns black at a frame and counts these decode errors.
+struct Spoiled {
+    inner: Synthetic,
+    black_from: usize,
+    errors: usize,
+}
+
+impl Decoder for Spoiled {
+    fn kind(&self) -> &'static str {
+        "synthetic"
+    }
+
+    fn video(
+        &mut self,
+        each: &mut dyn FnMut(usize, &Planes<'_>) -> ControlFlow<()>,
+    ) -> Result<DecodeStats, DecodeError> {
+        let (y, c) = (vec![16; 320 * 180], vec![128; 160 * 90]);
+        let black = Planes::new((320, 180), (&y, 320), (&c, &c, 160))?;
+        let from = self.black_from;
+        let mut stats = self
+            .inner
+            .video(&mut |i, picture| each(i, if i < from { picture } else { &black }))?;
+        stats.errors = self.errors;
+        Ok(stats)
+    }
+
+    fn audio(
+        &mut self,
+        track: usize,
+        channels: usize,
+        each: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+    ) -> Result<DecodeStats, DecodeError> {
+        self.inner.audio(track, channels, each)
+    }
+}
+
+#[test]
+fn the_m3_gate_fails_saves_that_look_or_sound_wrong() {
+    let spec = Spec::good();
+    let bytes = spec.build();
+    let judge = |pictures, sound, black_from, errors| {
+        let size = Size::new(320, 180).unwrap();
+        let mut decoder = Spoiled {
+            inner: Synthetic::new(size, options(), pictures, Damage::default()).with_audio(sound),
+            black_from,
+            errors,
+        };
+        let decoder: &mut dyn Decoder = &mut decoder;
+        check_with(
+            &mut bytes.as_slice(),
+            "clip.mp4",
+            &gate_plan(),
+            Some(decoder),
+        )
+    };
+    let good = audio(&spec, true, 0.0);
+    let without = |track: usize, noise_db| {
+        let mut tracks = good.clone();
+        tracks[track].sounds.clear();
+        tracks[track].noise_db = noise_db;
+        tracks
+    };
+    let never = FRAMES as usize;
+    // A quiet room is still a microphone.
+    for sound in [good.clone(), without(2, Some(-80.0))] {
+        let report = judge(content(), sound, never, 0);
+        assert_eq!(report.verdict, Verdict::Pass, "{}", report.to_text());
+    }
+    let frozen = (0..FRAMES).map(|k| 1_000 + 3 * k.min(60)).collect();
+    let silent = audio(&spec, false, 0.0);
+    for (name, report, id) in [
+        ("black", judge(content(), silent, 0, 0), "content.barcode"),
+        (
+            "black after 1 s",
+            judge(content(), good.clone(), 60, 0),
+            "content.bars",
+        ),
+        (
+            "frozen after 1 s",
+            judge(frozen, good.clone(), never, 0),
+            "cadence.drops_dups",
+        ),
+        (
+            "no game",
+            judge(content(), without(1, None), never, 0),
+            "audio.routing",
+        ),
+        (
+            "no mic",
+            judge(content(), without(2, None), never, 0),
+            "audio.routing",
+        ),
+        (
+            "undecodable",
+            judge(content(), good.clone(), never, 500),
+            "decode.clean",
+        ),
+    ] {
+        assert_eq!(
+            report.verdict,
+            Verdict::Fail,
+            "{name}: {}",
+            report.to_text()
+        );
+        assert!(failing(&report).contains(&id), "{}", report.to_text());
+    }
+}
+
+#[test]
+fn under_the_gate_a_required_check_that_did_not_run_is_an_error() {
+    // A decoder that fails and a broken container each leave required checks unrun.
+    struct Broken;
+    impl Decoder for Broken {
+        fn kind(&self) -> &'static str {
+            "cli"
+        }
+        fn video(
+            &mut self,
+            _: &mut dyn FnMut(usize, &Planes<'_>) -> ControlFlow<()>,
+        ) -> Result<DecodeStats, DecodeError> {
+            Err(DecodeError::Start("no FFmpeg".to_owned()))
+        }
+    }
+    let good = Spec::good().build();
+    let cut = &good[..good.len() - 100];
+    for (bytes, verdict) in [(good.as_slice(), Verdict::Error), (cut, Verdict::Fail)] {
+        let mut source = bytes;
+        let report = check_with(&mut source, "clip.mp4", &gate_plan(), Some(&mut Broken));
+        assert_eq!(report.verdict, verdict, "{}", report.to_text());
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|f| f.required && f.status == Status::Skip),
+            "{}",
+            report.to_text()
+        );
+    }
 }
 
 #[test]

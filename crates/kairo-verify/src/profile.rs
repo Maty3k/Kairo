@@ -142,8 +142,9 @@ pub const CONTENT_CHECKS: [&str; 19] = [
     "export.trim",
 ];
 
-/// The checks `--gate m3` lets decide the verdict (README §6.5, PLAN:446).
-pub const GATE_M3_CHECKS: [&str; 10] = [
+/// The checks `--gate m3` lets decide the verdict (README §6.5): the plan's timed gate, then what
+/// makes a save worthless whatever its container says: black, frozen, silent or undecodable.
+pub const GATE_M3_CHECKS: [&str; 15] = [
     "container.structure",
     "duration",
     "video.cfr",
@@ -154,6 +155,11 @@ pub const GATE_M3_CHECKS: [&str; 10] = [
     "video.colr",
     "tracks.layout",
     "av.offset",
+    "decode.clean",
+    "content.barcode",
+    "cadence.drops_dups",
+    "content.bars",
+    "audio.routing",
 ];
 
 /// One GOP in seconds: "a 1 s closed IDR GOP with `gop_size` = fps" (PLAN:166).
@@ -469,12 +475,15 @@ impl Plan {
             tolerance,
             source,
         };
-        let content =
-            if profile.needs_expect() || expect.as_ref().is_some_and(|e| e.pattern.is_some()) {
-                Content::Required
-            } else {
-                Content::IfPattern
-            };
+        // The gate's clips are the testbed's, so one that never shows the pattern is a bad clip.
+        let shows_pattern = gate_m3
+            || profile.needs_expect()
+            || expect.as_ref().is_some_and(|e| e.pattern.is_some());
+        let content = if shows_pattern {
+            Content::Required
+        } else {
+            Content::IfPattern
+        };
         let mut plan = Plan {
             profile,
             gate_m3,

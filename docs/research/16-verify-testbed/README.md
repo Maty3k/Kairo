@@ -126,7 +126,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
 
 10. **Profiles.** Thresholds live per profile (M1:189): `test` (gate 1's synthetic clips), `capture` (CLI captures of the testbed: gate 2, later SP2), `smoke` (`capture` with cadence as warnings: the media-PR smoke, §8.7), `engine` (M3+ saves; structure only when a clip has no testbed pattern), and the exports `share`, `discord`, `whatsapp`, `reels`, `original`.
     - `selftest` (M6) is `engine` with a 5 s length; M6 completes it.
-    - `--gate m3` narrows `engine`'s verdict to PLAN:446's list (§6.5).
+    - `--gate m3` narrows `engine`'s verdict to §6.5's list: PLAN:446's, and what makes a save worthless whatever its container says.
     - **Conflict:** the four notes used four naming schemes; these names say what the clip is.
 11. **Drops and duplicates.** `test`: 0 repeats, 0 skips, 0 backward steps, every event listed by frame (M1:188). `capture` and `engine`: (repeats + skipped)/steps, minus the same share in item 12's ideal delivery, ≤0.5% [proposed] (PLAN:351, PLAN:428), and no backward step.
     - The ideal is 0 at 60, 120, 180 and 360 Hz, but 25% at 75 Hz and 16.7% at 50 Hz (`design-scripts/judder_rule.py`), so a friend's panel isn't blamed for its refresh rate.
@@ -570,6 +570,8 @@ kairo-verify log <testbed.log|tone.log> [--json FILE|-]    (§4.12's acceptance 
 | plan B / Win10 before consent (PLAN:188, PLAN:523) | game ✓, voice ✗, cue ✗ | — | any | — | voice ✗, cue ✗ |
 | exports (one track) | game ✓; voice ✗ unless `--voice-included` (PLAN:249, PLAN:496); cue ✗ | | | | |
 
+- **The Mic under `--gate m3`** may hold anything but silence: one that never rises above −90 dBFS fails `audio.routing`, since a live microphone's own noise is far louder [proposed]. A mic muted for the whole clip reads the same.
+
 ### 6.5 Profiles
 
 R = required (a violation fails the clip); W = warning only; – = not run.
@@ -602,7 +604,11 @@ R = required (a violation fails the clip); W = warning only; – = not run.
 | export.trim | – | – | – | R with `expect.trim` |
 
 - **`smoke`** (§8.7) is `capture` with drops_dups, judder and source.stability as W, and the length from `expect.seconds`.
-- **`--gate m3`** (M3's timed gate, PLAN:446). The verdict uses only `container.structure` (the precondition), `duration` (30 s ± 1 GOP), `video.cfr` (60), `video.idr_start`, `video.no_reorder`, `container.faststart`, `container.no_editlist`, `video.colr`, `tracks.layout` (Mix default + Game + Mic) and `av.offset` ≤40 ms on Mix and Game; `--av-tight` adds `av.offset_tight` (task 9, CB:1193). Every other check is still reported but can't flip the verdict, so a miss on a limit Claude chose goes to an ADR, not the C# switch (M1:107).
+- **`--gate m3`** (M3's timed gate, PLAN:446) lets only this list decide the verdict, each check with `engine`'s limit:
+  - **The plan's:** `container.structure` (the precondition), `duration` (30 s ± 1 GOP), `video.cfr` (60), `video.idr_start`, `video.no_reorder`, `container.faststart`, `container.no_editlist`, `video.colr`, `tracks.layout` (Mix default + Game + Mic) and `av.offset` ≤40 ms on Mix and Game; `--av-tight` adds `av.offset_tight` (task 9, CB:1193).
+  - **What the plan's take for granted:** `decode.clean`, `content.barcode`, `cadence.drops_dups`, `content.bars` and `audio.routing`. Without them a save that is black, frozen, silent or undecodable passed.
+  - The gate's clips are the testbed's, so one that never shows the pattern fails, and a check on the list that had nothing to judge is an `error` (exit 3), never a quiet `skip`.
+  - Every other check is still reported but can't flip the verdict, so a miss on its limit goes to an ADR, not the C# question (M1:107).
 
 **Export rules** (`export.*`):
 - `share`: H.264 ≤1080p60; exactly one audio track (stereo Mix, enabled); `ilst` keys ⊆ {©nam, ©too}, no `desc`; faststart; no `elst` (PLAN:246, PLAN:249).

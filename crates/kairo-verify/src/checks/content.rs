@@ -648,13 +648,32 @@ pub(crate) fn findings(
             ("av.offset_tight", Some(Some(a))) => audio::av_offset_tight(a),
             ("av.inter_track", Some(Some(a))) => audio::av_inter_track(a),
             ("audio.tone_snr", Some(Some(a))) => audio::tone_snr(a, plan),
-            ("audio.routing", Some(Some(a))) => audio::routing(a),
+            ("audio.routing", Some(Some(a))) => {
+                let mut outcome = audio::routing(a);
+                if plan.gate_m3 {
+                    outcome.fails.extend(dead_mic(ctx, decoded));
+                }
+                outcome
+            }
             ("audio.cue", Some(Some(a))) => audio::cue(a),
             _ => video_check(id, plan, decoded, &analysis, hdr),
         };
         out.push(weigh(id, outcome, mode));
     }
     out
+}
+
+/// What is wrong with a gate clip's Mic track when no microphone was heard: a save needn't hold a
+/// mic marker, but a live microphone's own noise is far above digital silence.
+fn dead_mic(ctx: &Ctx<'_>, decoded: &Decoded) -> Option<String> {
+    let mic = ctx
+        .audio()
+        .position(|(_, t)| super::tracks::title(t) == Some("Mic"))?;
+    let samples = &decoded.audio.get(mic)?.samples;
+    let peak = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    let silence = analyze::audio::SILENCE_DB;
+    (analyze::audio::db(f64::from(peak)) < silence)
+        .then(|| format!("Mic: never above {silence} dBFS, so no microphone was recorded"))
 }
 
 /// A video content check.
@@ -775,7 +794,7 @@ fn audio_analysis<'d>(
 /// show the pattern, or does.
 fn not_yet(id: &'static str, mode: Mode, plan: &Plan, shows_pattern: bool) -> Finding {
     let required = mode == Mode::Required;
-    if required && (plan.content == Content::Required || plan.gate_m3 || shows_pattern) {
+    if required && (plan.content == Content::Required || shows_pattern) {
         Finding {
             status: Status::Error,
             detail: "this build can't run it yet (research 16's next PRs)".to_owned(),
