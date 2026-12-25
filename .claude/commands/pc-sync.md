@@ -1,12 +1,12 @@
 ---
 description: Send the working tree to the dev PC, then build and deploy it (tools/mac/pc sync, build, deploy), between the owner's play sessions.
-argument-hint: "[--bundle] [--allow-large] [--force]"
+argument-hint: "[--allow-large] [--force]"
 ---
 Ship the current working tree to the PC and, when asked, build and deploy it:
 
 1. Run `tools/mac/pc status` and continue only on IDLE (exit 0). Otherwise work on the Mac. `--force` needs the owner's OK in this conversation.
 2. Run `tools/mac/pc sync $ARGUMENTS`. It snapshots the index, your changes and the untracked files that are not ignored, and sends them to `C:\kairo\src` on the PC, branch `snapshot`.
-   - It pushes with git (updateInstead) and falls back to a git bundle copied with scp; `--bundle` skips the push.
+   - It pushes with git to a ref that is never checked out, then checks that commit out in `C:\kairo\src`, discarding any changes made there.
    - Your branches, index and stash stay as they are. The snapshot goes to the PC only, never to GitHub.
    - Ignored folders (`.dogfood/`, `.private/`, `target/`) never leave the Mac.
    - Untracked files over 50 MiB are refused: add them to `.gitignore`, or pass `--allow-large`.

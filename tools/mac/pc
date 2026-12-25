@@ -11,9 +11,10 @@
 #
 # How it works: a remote verb pipes "prelude + tools/mac/remote/lib.ps1 + <verb>.ps1" over ssh
 # into '"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -NonInteractive ... -EncodedCommand
-# <stub.ps1 as Base64>'. The PC's SSH shell is cmd.exe /d /c (tools/pc/bootstrap.ps1), which runs
-# that line as plain text: only the quoted pwsh path and Base64 reach it, so nothing is re-parsed
-# by bash, ssh or cmd, and no profile or AutoRun runs in the elevated session.
+# <reset.ps1 + stub.ps1 as Base64>'. The PC's SSH shell is cmd.exe /d /c (tools/pc/bootstrap.ps1),
+# which runs that line as plain text: only CLEAN_START's fixed statements, the quoted pwsh path and
+# Base64 reach it, so nothing is re-parsed by bash, ssh or cmd, and no profile or AutoRun runs in
+# the elevated session.
 # Arguments travel inside the script as PowerShell literals that are validated here first, so an
 # id or a path cannot inject commands. The script's last "@@KAIRO-EXIT <n>" line carries the exit
 # code back. Git for "pc sync" goes through the same encoding (see git_ssh_transport).
@@ -29,11 +30,8 @@ DEFAULT_PC_PWSH='C:\Program Files\PowerShell\7\pwsh.exe'   # the MSI's path (too
 PC_PWSH=${KAIRO_PC_PWSH:-$DEFAULT_PC_PWSH}
 KEY_FILE=${KAIRO_PC_KEY:-$HOME/.ssh/kairo_pc}
 SSH=/usr/bin/ssh                # Apple's OpenSSH and its ssh-agent
-SCP=/usr/bin/scp
-PC_SRC_GIT='C:/kairo/src'       # the clone, as git and scp spell it
-# TODO(verify): Win32-OpenSSH's SFTP server takes C:/... as an absolute path (its realpath() does).
-PC_BUNDLE_SCP='C:/kairo/src/.git/kairo-sync.bundle'
-PC_BUNDLE_WIN='C:\kairo\src\.git\kairo-sync.bundle'
+PC_SRC_GIT='C:/kairo/src'       # the clone, as git spells it
+PC_INCOMING=refs/kairo/incoming # where pc sync pushes: a ref that is never checked out
 MAX_UNTRACKED_BYTES=$((50 * 1024 * 1024))
 TMP_BASE=${TMPDIR:-/tmp}
 TMP_BASE=${TMP_BASE%/}
@@ -50,8 +48,33 @@ REPO_ROOT=$(cd "$SELF_DIR/../.." && pwd -P) || exit 1
 # StrictHostKeyChecking no or accept-new cannot make pc trust an unknown or changed host key.
 SSH_OPTS=(-T -a -x -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -i "$KEY_FILE"
     -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
-SCP_OPTS=(-q -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -i "$KEY_FILE" -o ConnectTimeout=10)
 MAX_REMOTE_COMMAND=8000   # cmd.exe takes at most 8191 characters per command line
+
+# What cmd.exe does on the PC before it starts PowerShell. The session is elevated, but sshd starts
+# it in your home folder with your user variables, and any program running as you can change both.
+# reset.ps1 puts them right, but only once PowerShell runs, and .NET reads some variables before
+# that: several make it load a library or write a file. So those are settled here, and the session
+# ends with DIRTY_START if one is left that this list doesn't know. No % or ! anywhere: cmd would
+# expand it, and your programs can name a variable to match.
+DIRTY_START=97
+CLEAN_START=(
+    # "set NAME" lists the variables whose names start with NAME, the checks below need it, and a
+    # per-user setting can switch it off (cmd's command extensions). PATH is always there.
+    "set PATH>nul 2>nul||exit $DIRTY_START"
+    # Windows looks for a missing library in the current folder and along PATH.
+    "cd /d C:\\Windows\\System32 2>nul||exit $DIRTY_START"
+    'set PATH=C:\Windows\System32'
+    # Library paths in the registry are written with these.
+    'set SystemDrive=C:' 'set SystemRoot=C:\Windows' 'set windir=C:\Windows'
+    'set ProgramFiles=C:\Program Files' 'set ProgramData=C:\ProgramData'
+    # Harmless ones that people and installers set.
+    'set DOTNET_CLI_TELEMETRY_OPTOUT=' 'set DOTNET_NOLOGO=' 'set DOTNET_ROOT='
+    'set DOTNET_MULTILEVEL_LOOKUP=' 'set DOTNET_SKIP_FIRST_TIME_EXPERIENCE='
+    "set DOTNET_>nul 2>nul&&exit $DIRTY_START" "set COMPlus_>nul 2>nul&&exit $DIRTY_START"
+    "set CORECLR_>nul 2>nul&&exit $DIRTY_START" "set COREHOST_>nul 2>nul&&exit $DIRTY_START"
+    # Every .NET program opens a pipe through which a debugger or profiler can attach. Not this one.
+    'set DOTNET_EnableDiagnostics=0'
+)
 
 # ------------------------------------------------------------------------------------------
 # Small helpers
@@ -145,7 +168,8 @@ ps_encode() { # stdin: PowerShell source -> stdout: Base64 of UTF-16LE, without 
 # TODO(verify): Microsoft Defender does not object to "pwsh -EncodedCommand" started by sshd.
 remote_command() { # the command line the PC's SSH shell (cmd.exe /d /c) runs; fails if too long
     local line
-    line=$(printf '"%s" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand %s' "$PC_PWSH" "$1")
+    line=$(printf '%s&' "${CLEAN_START[@]}")
+    line=$line$(printf '"%s" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand %s' "$PC_PWSH" "$1")
     if [ "${#line}" -gt "$MAX_REMOTE_COMMAND" ]; then
         err "internal: the remote command has ${#line} characters; cmd.exe takes at most 8191"
         return 1
@@ -212,7 +236,7 @@ KV_FILE=''
 run_ps() { # run_ps <verb>: run remote/<verb>.ps1 with $PRELUDE; streams its output; returns its exit code
     local script="$REMOTE_DIR/$1.ps1" encoded command status_file rc ssh_rc
     [ -f "$script" ] || die "missing $script"
-    encoded=$(ps_encode <"$REMOTE_DIR/stub.ps1") || die "could not encode $REMOTE_DIR/stub.ps1"
+    encoded=$(cat "$REMOTE_DIR/reset.ps1" "$REMOTE_DIR/stub.ps1" | ps_encode) || die "could not encode $REMOTE_DIR/stub.ps1"
     command=$(remote_command "$encoded") || exit 2
     status_file=$(make_temp file) || die "mktemp failed"
     register_temp "$status_file"
@@ -239,6 +263,12 @@ run_ps() { # run_ps <verb>: run remote/<verb>.ps1 with $PRELUDE; streams its out
         if [ "$ssh_rc" = 255 ]; then
             ssh_failed_hint
             return 255
+        fi
+        if [ "$ssh_rc" = "$DIRTY_START" ]; then
+            err "refused to start an administrator session, so nothing ran on the PC: a variable there tells .NET what to do while it starts."
+            err "On the PC: Start > \"Edit environment variables for your account\", then delete each one whose name starts with DOTNET_, COMPlus_, CORECLR_ or COREHOST_ (or tell Claude who needs it)."
+            err "If there is none, delete the value EnableExtensions under HKCU\\Software\\Microsoft\\Command Processor: it switches off what this check needs."
+            return 1
         fi
         err "the remote script ended without reporting a result (ssh exit $ssh_rc)"
         err "is PowerShell 7 installed on the PC at '$PC_PWSH'?"
@@ -272,7 +302,7 @@ git_ssh_transport() {
         return 2
         ;;
     esac
-    encoded=$(sed -e "s|GIT_SERVICE|$service|g" -e "s|GIT_REPO|$PC_SRC_GIT|g" "$REMOTE_DIR/git-service.ps1" | ps_encode) || return 1
+    encoded=$(sed -e "s|GIT_SERVICE|$service|g" -e "s|GIT_REPO|$PC_SRC_GIT|g" "$REMOTE_DIR/reset.ps1" "$REMOTE_DIR/git-service.ps1" | ps_encode) || return 1
     line=$(remote_command "$encoded") || return 1
     ensure_agent_key
     exec "$SSH" "${SSH_OPTS[@]}" "$host" "$line"
@@ -297,11 +327,12 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            --local sends the Mac's working-tree copy) and print its JSON report.
                            --test-presentmon also proves PresentMon starts unelevated (the doctor
                            skips that while the owner is busy). Never refuses.
-  sync [--bundle] [--allow-large] [--force]
+  sync [--allow-large] [--force]
                            Send a snapshot of this working tree (index + changes + untracked files
                            that are not ignored) to C:\kairo\src, branch 'snapshot'. Your branches,
-                           index and stash are not touched. Uses git push (updateInstead) and falls
-                           back to git bundle + scp; --bundle skips the push.
+                           index and stash are not touched. Uses git push, to a ref that is never
+                           checked out, then checks that commit out there; local changes in
+                           C:\kairo\src are discarded.
   build [-p PACKAGE]... [--tail N] [--force]
                            cargo build --release (--workspace unless -p) of C:\kairo\src as a hidden,
                            below-normal \Kairo\Run job in the owner's session, never elevated, into
@@ -465,44 +496,19 @@ make_snapshot() {
 }
 
 git_push_snapshot() {
-    # updateInstead on the PC checks the pushed commit out, provided its working tree is clean.
+    # To a ref that is never checked out, so changes in the PC's working tree can't refuse it;
+    # sync-apply.ps1 checks the commit out. No scp or sftp anywhere in this file: sshd would start
+    # their server from your home folder, without CLEAN_START (CI checks this).
     GIT_SSH_COMMAND="'$SELF'" GIT_SSH_VARIANT=simple KAIRO_PC_GIT_SSH=1 GIT_TERMINAL_PROMPT=0 \
         git push --no-verify --no-follow-tags --no-signed --no-recurse-submodules \
-        "$PC_HOST:$PC_SRC_GIT" "+$1:refs/heads/snapshot"
-}
-
-send_bundle() { # send_bundle <sha> <PC head or empty>: git bundle + scp (the fallback)
-    local sha=$1 pc_head=$2 tmp objects exclude=''
-    tmp=$(make_temp dir) || return 1
-    register_temp "$tmp"
-    # A throwaway bare repository that borrows this repository's objects, so the bundle can
-    # name the snapshot without creating any ref here.
-    objects="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/objects" || return 1
-    git init -q --bare --template= "$tmp/repo" || return 1
-    printf '%s\n' "$objects" >"$tmp/repo/objects/info/alternates" || return 1
-    git -C "$tmp/repo" update-ref refs/heads/snapshot "$sha" || return 1
-    if [ -n "$pc_head" ] && git -C "$tmp/repo" cat-file -e "$pc_head^{commit}" 2>/dev/null; then
-        exclude="^$pc_head"
-    fi
-    if [ -n "$exclude" ]; then
-        git -C "$tmp/repo" bundle create -q "$tmp/kairo-sync.bundle" refs/heads/snapshot "$exclude" || return 1
-    else
-        git -C "$tmp/repo" bundle create -q "$tmp/kairo-sync.bundle" refs/heads/snapshot || return 1
-    fi
-    say "sending a git bundle ($(($(stat -f %z "$tmp/kairo-sync.bundle") / 1024)) KiB) with scp"
-    ensure_agent_key
-    "$SCP" "${SCP_OPTS[@]}" "$tmp/kairo-sync.bundle" "$PC_HOST:$PC_BUNDLE_SCP" || {
-        err "scp of the bundle to $PC_HOST:$PC_BUNDLE_SCP failed"
-        return 1
-    }
+        "$PC_HOST:$PC_SRC_GIT" "+$1:$PC_INCOMING"
 }
 
 cmd_sync() {
-    local force=0 mode=auto allow_large=0 pc_head pc_branch pc_dirty pc_deny method='' short rc
+    local force=0 allow_large=0 pc_head pc_branch pc_dirty method short rc
     while [ $# -gt 0 ]; do
         case "$1" in
         --force) force=1 ;;
-        --bundle) mode=bundle ;;
         --allow-large) allow_large=1 ;;
         *) usage_error "sync: unknown option $1" ;;
         esac
@@ -524,7 +530,6 @@ cmd_sync() {
     pc_head=$(kv_get head)
     pc_branch=$(kv_get branch)
     pc_dirty=$(kv_get dirty)
-    pc_deny=$(kv_get deny)
 
     if [ "$pc_head" = "$SNAP_SHA" ] && [ "$pc_branch" = refs/heads/snapshot ] && [ "$pc_dirty" = 0 ]; then
         say "C:\\kairo\\src is already at $short on branch snapshot with a clean tree: nothing to send"
@@ -537,26 +542,8 @@ cmd_sync() {
         say "the PC already has $short; resetting its working tree"
         method=reset
     else
-        if [ "$mode" = auto ] && [ "$pc_dirty" = 1 ]; then
-            say "C:\\kairo\\src has local changes, which updateInstead refuses to overwrite; using the bundle"
-            mode=bundle
-        fi
-        if [ "$mode" = auto ] && [ "$pc_deny" != updateInstead ]; then
-            say "C:\\kairo\\src does not have receive.denyCurrentBranch=updateInstead ('$pc_deny'); using the bundle"
-            mode=bundle
-        fi
-        if [ "$mode" = auto ]; then
-            if git_push_snapshot "$SNAP_SHA"; then
-                method=push
-            else
-                err "git push to the PC failed; falling back to git bundle + scp"
-            fi
-        fi
-        if [ -z "$method" ]; then
-            send_bundle "$SNAP_SHA" "$pc_head" || die "the bundle fallback failed too"
-            pre_str Bundle "$PC_BUNDLE_WIN"
-            method=bundle
-        fi
+        git_push_snapshot "$SNAP_SHA" || die "git push to the PC failed; C:\\kairo\\src is unchanged. Run pc sync again."
+        method=push
     fi
     run_ps sync-apply
     rc=$?
