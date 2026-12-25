@@ -777,7 +777,7 @@ Structure checks without a real-file extra are covered by the in-code builder (�
 ### 7.5 Where clips live
 
 - **Mac:** `.dogfood/corpus-mac/<stamp>/` (the newest 2 are kept).
-- **PC:** `C:\kairo\logs\corpus-<stamp>\` (the harness keeps the newest 2). Only reports come back, to `.dogfood/harness/<stamp>/` beside the job's reset-check markers (PR 9b; this design first said `.dogfood/corpus-pc/<stamp>/`).
+- **PC:** `C:\kairo\logs\corpus-<stamp>\` (the harness keeps the newest 2). Only reports come back, to `.dogfood/harness/<stamp>/` beside the job's reset-check markers (PR 9b; this design first said `.dogfood/corpus-pc/<stamp>/`), and for a run that didn't pass, `kairo-verify`'s output and the last log FFmpeg wrote, which is the failed step's (§8.7).
 - **CI:** the runner's temp folder, never uploaded.
 - **Nothing is committed** (CL:18, M1:119). The VideoToolbox SPS vector is a Mac parameter set; AMF's is rebuilt in code.
 
@@ -891,7 +891,7 @@ pc harness displays
 - **`probe`** writes one job of `kairo-harness probe --monitor <path> --pattern motion --seconds N -- <program args>`: start the testbed, wait for `ready.json`, run the probe from `C:\kairo\bin\current`, stop both (M1:28; a job holds one program, M0:72). Launcher work then never falls on counted `wgc-probe` days (M1:104).
 - It writes the job into `.dogfood/jobs/harness-<stamp>.json` and reuses `run`'s refusals and wait, plus one more: a fullscreen window in front refuses even with `--force`. The reports come back into `.dogfood/harness/<stamp>/`.
 - It fetches reports with a new read-only `remote/harness-fetch.ps1` (Base64 between markers); the clip only with `--fetch-clip`.
-- When a run didn't pass, or devrun stopped it, it then fetches the programs' logs into the same folder: `testbed.log`, `ffmpeg.log`, `tone.log` and the `.err` files, with any report there is. That comes after the start → report time and changes no exit code.
+- When a run didn't pass, or devrun stopped it, it then fetches the programs' logs into the same folder: `testbed.log`, `ffmpeg.log`, `tone.log` and the `.err` files, with any report there is; for a corpus run, `build.out`, `build.err`, `check.out`, `check.err` and, as `ffmpeg.log`, the newest log in its `corpus\logs`. That comes after the start → report time and changes no exit code.
   - One over 1 MiB keeps its first 256 KiB and its last 768 KiB and says so in its first line. `ffmpeg.log` needs both: §8.5's lines come at the start and an error at the end, and between them the `fps` filter prints each frame at `debug` (vf_fps.c), about 0.8 MiB in 30 s [Estimate], with AMF's trace on top.
   - What stayed on the PC, because it was busy (as after the owner's input) or the connection dropped, comes later with `pc logs harness-<stamp>`. That works for any capture this Mac started: one that passed, whose `ffmpeg.log` §8.5 step 3 needs, and one that left no result because the PC went down.
 - **Instant Replay.** Before each job it records, read-only: `encoder-usage.ps1 -Seconds 3` (once it exists, M1:17, M1:80) and CB:1066's registry hints, shown next to the verdict. It never toggles AMD's settings (CB:1066, M0:40, R08:776).

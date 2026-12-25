@@ -347,8 +347,8 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            (default: max_seconds + 30 s) and prints it with the job's output.
   logs [ID] [--tail N] [--force]
                            List the newest job and build results, or show one id's result and logs.
-                           For a harness capture it also fetches the run's reports and logs into
-                           .dogfood/harness/, for when the capture itself couldn't.
+                           For a harness capture or corpus run it also fetches the run's reports
+                           and logs into .dogfood/harness/, for when the run itself couldn't.
   harness displays [--alias NAME=DISPLAYn]... [--force]
                            Run "kairo-harness displays" as a hidden job and keep its displays.json
                            (every display's device path, GDI and model names, size, refresh, HDR
@@ -382,8 +382,9 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            --finishing adds h264_metadata's BT.709 fix. Refuses over a fullscreen
                            window even with --force, checks the System log as capture does, and
                            keeps the job, harness.json and corpus-report.json (with the good
-                           clips' SPS as fields) in .dogfood/; the clips stay on the PC. Exits 1
-                           unless every clip behaves.
+                           clips' SPS as fields) in .dogfood/; the clips stay on the PC. When a
+                           run doesn't pass, kairo-verify's output and FFmpeg's last log are
+                           fetched too. Exits 1 unless every clip behaves.
   harness events [--ack STAMP]
                            Run the reset checks captures and corpus runs left pending. Never
                            refuses. A reset found blocks every capture and corpus run until the
@@ -1288,9 +1289,9 @@ harness_keep() {
     mv -f "$tmp" "$dir/$name" || die "cannot write $dir/$name"
 }
 
-# A run's reports and its programs' logs, into $1: after a capture that didn't pass, and for pc
-# logs. After a capture it is a second fetch, so start -> report isn't about it, and a problem
-# with it changes no exit code.
+# A run's reports and its programs' logs, into $1: after a capture or corpus run that didn't pass,
+# and for pc logs. After a run it is a second fetch, so start -> report isn't about it, and a
+# problem with it changes no exit code.
 harness_keep_logs() { # <dir> <id> <force>
     local dir=$1 name value
     say "fetching the reports and logs of $2 into .dogfood/harness/${dir##*/}/"
@@ -1302,7 +1303,8 @@ harness_keep_logs() { # <dir> <id> <force>
         err "harness: the logs couldn't be fetched (exit $?), so they stay on the PC; pc logs $2 fetches them later"
         return 0
     }
-    for name in harness.json verify.json verify.txt testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err; do
+    for name in harness.json verify.json verify.txt testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err \
+        corpus-report.json build.out build.err check.out check.err; do
         value=$(kv_get "${name//./_}")
         [ -n "$value" ] || continue
         { printf '%s' "$value" | /usr/bin/base64 -D >"$dir/.$name" && mv -f "$dir/.$name" "$dir/$name"; } ||
@@ -1449,7 +1451,7 @@ harness_corpus() {
     if [ -z "$started" ]; then
         case "$run_rc" in
         1 | 2 | 3 | 4) rm -f "$dir/tdr-pending" ;;
-        *) err "harness corpus: no answer from the PC (exit $run_rc), so $id may have started: its reset check is pending (pc harness events)" ;;
+        *) err "harness corpus: no answer from the PC (exit $run_rc), so $id may have started: its reset check is pending (pc harness events; then pc logs $id fetches what it left)" ;;
         esac
         return "$run_rc"
     fi
@@ -1457,7 +1459,7 @@ harness_corpus() {
     case "$run_rc" in
     0 | 1 | 6) ;;
     *)
-        err "harness corpus: the job may still be running (exit $run_rc): run pc harness events once it has ended"
+        err "harness corpus: the job may still be running (exit $run_rc): once it has ended, run pc harness events, then pc logs $id to fetch its reports and logs"
         return "$run_rc"
         ;;
     esac
@@ -1469,7 +1471,10 @@ harness_corpus() {
     7) exit 7 ;;
     *) [ "$final" -ne 0 ] || final=1 ;;
     esac
-    case "$run_rc" in 0 | 1) ;; *) return "$run_rc" ;; esac
+    if [ "$run_rc" = 6 ]; then
+        harness_keep_logs "$dir" "$id" "$force" # stopped, as for a capture
+        return "$run_rc"
+    fi
 
     pre_reset
     pre_bool Force "$force"
@@ -1480,12 +1485,12 @@ harness_corpus() {
     case "$rc" in
     0) ;;
     3 | 4)
-        err "harness corpus: $id ended (${job_reason:-no result}${job_exit:+, exit $job_exit}), but the PC was no longer free for the fetch, so its reports stay on the PC; pc logs $id shows the job's result"
+        err "harness corpus: $id ended (${job_reason:-no result}${job_exit:+, exit $job_exit}), but the PC was no longer free for the fetch, so its reports stay on the PC; pc logs $id fetches them later"
         [ "$final" -ne 0 ] || final=1
         return "$final"
         ;;
     *)
-        err "harness corpus: the reports couldn't be fetched (exit $rc); pc logs $id shows the job's result"
+        err "harness corpus: the reports couldn't be fetched (exit $rc); pc logs $id fetches them later"
         return "$rc"
         ;;
     esac
@@ -1523,6 +1528,7 @@ harness_corpus() {
     if [ "$final" = 0 ] && [ "$(/usr/bin/jq -r '.pass' "$dir/corpus-report.json" 2>/dev/null)" != true ]; then
         final=1
     fi
+    [ "$final" = 0 ] || harness_keep_logs "$dir" "$id" "$force"
     return "$final"
 }
 
@@ -1565,9 +1571,9 @@ cmd_logs() {
     [ -z "$id" ] || pre_str Id "$id"
     [ -z "$tail" ] || pre_int Tail "$tail"
     run_ps logs || return
-    # A capture this Mac started: its folder is there.
-    dir="$REPO_ROOT/.dogfood/harness/${id#harness-}"
-    case "$id" in harness-[0-9]*) ;; *) return 0 ;; esac
+    # A capture or corpus run this Mac started: its folder is there.
+    case "$id" in harness-[0-9]* | corpus-[0-9]*) ;; *) return 0 ;; esac
+    dir="$REPO_ROOT/.dogfood/harness/${id#*-}"
     [ -d "$dir" ] || return 0
     [ ! -f "$dir/tdr-pending" ] || say "the reset check of $id is still pending: pc harness events"
     harness_keep_logs "$dir" "$id" "$force"

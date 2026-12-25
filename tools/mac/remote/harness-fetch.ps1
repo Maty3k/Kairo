@@ -123,8 +123,25 @@ if ($Pc['Logs']) {
     # A long log keeps both ends: FFmpeg names its device and encoder at the start and what went
     # wrong at the end. In between, its fps filter prints each frame at debug level.
     $fetched = 0
-    foreach ($name in @('harness.json', 'verify.json', 'verify.txt', 'testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')) {
+    $names = @('harness.json', 'verify.json', 'verify.txt', 'testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')
+    $elsewhere = @{}
+    if ($corpusRun) {
+        $names = @('harness.json', 'corpus-report.json', 'build.out', 'build.err', 'check.out', 'check.err', 'ffmpeg.log')
+        $corpus = Join-Path $folder 'corpus'
+        $elsewhere['corpus-report.json'] = Join-Path $corpus 'corpus-report.json'
+        # FFmpeg writes a log for each of the build's steps, one step at a time, and the build stops at
+        # the one that fails. So the newest log is the one that says why.
+        $last = Get-ChildItem -LiteralPath (Join-Path $corpus 'logs') -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch '^[A-Za-z0-9_-]{1,80}\.log\z' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+        if ($null -ne $last) { $elsewhere['ffmpeg.log'] = $last.FullName }
+    }
+    foreach ($name in $names) {
         $path = Join-Path $folder $name
+        $step = ''
+        if ($elsewhere.ContainsKey($name)) {
+            $path = $elsewhere[$name]
+            if ($name -ceq 'ffmpeg.log') { $step = $last.Name + ', ' }
+        }
         if (-not (Assert-Fresh $path $name)) { continue }
         $stream = $null
         try {
@@ -147,7 +164,7 @@ if ($Pc['Logs']) {
         if ($text.Length -eq 0) { continue }
         $key = $name.Replace('.', '_')
         Send-KV $key ([Convert]::ToBase64String($Utf8NoBom.GetBytes($text)))
-        Say ('fetched ' + $name + ' (' + $note + ')')
+        Say ('fetched ' + $name + ' (' + $step + $note + ')')
         $fetched++
     }
     if ($fetched -eq 0) { Say ('no reports or logs in ' + $id) }
