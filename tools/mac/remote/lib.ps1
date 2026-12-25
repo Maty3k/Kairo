@@ -514,10 +514,10 @@ function Remove-OldBuilds {
 # --- Jobs (crates/kairo-core/src/job.rs) ----------------------------------------------------
 function Test-KairoJob([string]$Text) {
     # The same rules as crates/kairo-core/src/job.rs, checked again here so that a bad file
-    # never reaches C:\kairo\jobs\next.json.
+    # never reaches C:\kairo\jobs\next.json; and one more, about the OLED, at the end.
     try { $job = Read-JsonText $Text } catch { Fail ('the job is not valid JSON: ' + $_.Exception.Message) 2 }
     if (-not ($job -is [Collections.IDictionary])) { Fail 'the job must be a JSON object' 2 }
-    $known = @('id', 'cmd', 'cwd', 'max_seconds', 'abort_on_input', 'window', 'priority')
+    $known = @('id', 'cmd', 'cwd', 'max_seconds', 'abort_on_input', 'window', 'priority', 'keep_screens_on', 'cover_displays', 'game_stops_off_owner_present')
     foreach ($key in @($job.Keys)) {
         if ($known -cnotcontains $key) { Fail ('the job has an unknown field "' + $key + '" (kairo-devrun rejects unknown fields)') 2 }
     }
@@ -553,6 +553,19 @@ function Test-KairoJob([string]$Text) {
     if ($job.Contains('priority')) {
         $priority = $job['priority']
         if (-not ($priority -is [string]) -or (@('normal', 'below_normal') -cnotcontains $priority)) { Fail 'the job "priority" must be "normal" or "below_normal"' 2 }
+    }
+    foreach ($key in @('keep_screens_on', 'game_stops_off_owner_present')) {
+        if ($job.Contains($key) -and -not ($job[$key] -is [bool])) { Fail ('the job "' + $key + '" must be true or false') 2 }
+    }
+    if ($job.Contains('cover_displays')) {
+        $covers = $job['cover_displays']
+        if (-not ($covers -is [object[]])) { Fail 'the job "cover_displays" must be a list of monitorDevicePaths' 2 }
+        foreach ($path in $covers) {
+            if (-not ($path -is [string]) -or -not $path.StartsWith('\\?\', [StringComparison]::Ordinal)) { Fail 'every "cover_displays" entry must be a monitorDevicePath' 2 }
+        }
+        if (($covers.Count -gt 0) -and -not $abort) { Fail 'the job "cover_displays" needs "abort_on_input": true, so that the owner''s first touch uncovers the screen' 2 }
+    } elseif ($job.Contains('keep_screens_on') -and $job['keep_screens_on']) {
+        Fail 'a job that keeps the screens on must say what to cover: "cover_displays" with the OLED''s device path, which pc run adds, or [] for nothing' 2
     }
     return [pscustomobject]@{
         Id           = $id
