@@ -767,7 +767,7 @@ Device notifications **[CK]**: `DeviceEnumerator::register_notification_callback
 
 - Snapshot: `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)` + `Process32FirstW/NextW`. Parent PIDs can be reused: walk up only while `GetProcessTimes` creation(parent) ≤ creation(child), with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`; stop at launchers (`steam.exe`, `epicgameslauncher.exe`, `battle.net.exe`, `riotclientservices.exe`, `explorer.exe`, shells, `svchost.exe`).
 - Game `same_app`: parent image under the same install directory. Discord: same image name (`Discord.exe`, PTB, Canary).
-- Pin targets with `OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` and poll `WaitForSingleObject(h, 0)`; fall back to the 2 s snapshot if access is denied (anti-cheat **[U]**).
+- Pin targets with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, never more (house rule 3): holding the handle keeps the PID from being reused. Poll `GetExitCodeProcess` until it isn't `STILL_ACTIVE`; fall back to the 2 s snapshot if access is denied (anti-cheat **[U]**).
 
 ### 6.4 Timeline, aligner, mixer (kairo-core)
 

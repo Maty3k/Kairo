@@ -276,8 +276,8 @@ One schema-versioned `settings.json` owned by control (validated, migrated with 
 
 ### 2.10 Safety, privacy and security rules
 
-- **Anti-cheat house rules** (decision 14; Appendix A): nothing inside games; WGC/DDA only; query-only game handles; no `SendInput`, virtual devices, drivers or low-level hooks; unelevated (exceptions: a dev-only elevated test task; the v1.1 elevated input helper once its ADR is approved); PlayStation pads read-only. A **CI forbidden-API check** fails on `CreateRemoteThread`, `WriteProcessMemory`, `ReadProcessMemory`, `VirtualAllocEx`, `PROCESS_VM_*`, `SendInput`, hook-installing `SetWindowsHookEx` and in-context WinEvent hooks. Any anti-cheat warning is P0: stop, remove the mechanism, report. Safety rests on the absence of ban reports for out-of-process capture [Uncertain].
-- **Pipe, UI, egress:** §2.1's pipe rules; strict CSP; app commands under Tauri's ACL; no shell, filesystem or asset-protocol access; the WebDriver plugin only in test builds. Only `kairo-net` opens sockets (CI-checked), with a host allowlist and a Network activity page; a new host needs an ADR, a `PRIVACY.md` change and your approval.
+- **Anti-cheat house rules** (decision 14; Appendix A): nothing inside games; WGC/DDA only; query-only game handles; no `SendInput`, virtual devices, drivers or low-level hooks; unelevated (exceptions: a dev-only elevated test task; the v1.1 elevated input helper once its ADR is approved); PlayStation pads read-only. **CI's house-rules check** (`tools/ci/house_rules.py`) allows only listed crates and `windows` features, lets `OpenProcess` ask only for `PROCESS_QUERY_LIMITED_INFORMATION`, refuses forbidden calls by name, and says what no scan can see. Any anti-cheat warning is P0: stop, remove the mechanism, report. Safety rests on the absence of ban reports for out-of-process capture [Uncertain].
+- **Pipe, UI, egress:** §2.1's pipe rules; strict CSP; app commands under Tauri's ACL; no shell, filesystem or asset-protocol access; the WebDriver plugin only in test builds. Only `kairo-net` opens sockets (CI checks code and crates, not a URL given to FFmpeg or loaded by a web page), with a host allowlist and a Network activity page; a new host needs an ADR, a `PRIVACY.md` change and your approval.
 - **Consent ledger:** `consents.json` records topic, choice, policy version and time; nothing pre-ticked; policy changes ask again.
 
 | What leaves the PC | When | Data → destination | Default |
@@ -289,7 +289,7 @@ One schema-versioned `settings.json` owned by control (validated, migrated with 
 | Share link (S2) | Your click | Share copy, poster, title, game name, duration, size → Kairo cloud | Manual |
 | Sign-in (S2) | Your click | Provider ID, display name, email if the provider gives it → Kairo cloud; OAuth → Discord/Google/Steam | Manual |
 
-Nothing else: no analytics, remote fonts or lookups. WebView2 keeps wry's default `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection` (research 12); the M8 silence test runs 30 min with the UI open, and any remaining Microsoft host is listed on the Network activity page and in `PRIVACY.md`. **Public repo:** secrets only in a protected release environment; secret scanning and gitleaks; uncommitted snapshots, logs and PC details never reach GitHub; reviewed PR branches do.
+Nothing else: no analytics, remote fonts or lookups. WebView2 keeps wry's default `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection` (research 12); the M8 silence test runs 30 min with the UI open, and any remaining Microsoft host is listed on the Network activity page and in `PRIVACY.md`. **Public repo:** secrets only in a protected release environment; secret scanning, gitleaks and a CI check for tracked private files; uncommitted snapshots, logs and PC details never reach GitHub; reviewed PR branches do.
 
 ### 2.11 Repository layout, languages, key dependencies, coding standards
 
@@ -369,7 +369,8 @@ First runs in anti-cheat games are in practice or unranked mode, with you presen
 
 ### 3.3 CI/CD
 
-- **`ci.yml`** (every PR): fmt, clippy, tests, contract drift, licence checks (`cargo-deny`, npm), forbidden-API and sockets-only checks, gitleaks, UI checks (Ubuntu); full build, WARP tests, e2e (`windows-latest`). PRs upload test reports only, never installers or DLLs, so nothing containing FFmpeg is distributed from a PR. Hosted runners are free for public repos (verify at implementation time).
+- **`ci.yml`** (every PR): fmt, clippy, tests, contract drift, licence checks (`cargo-deny`, npm), house-rules, sockets-only and private-file checks, gitleaks, UI checks (Ubuntu); full build, WARP tests, e2e (`windows-latest`). PRs upload test reports only, never installers or DLLs, so nothing containing FFmpeg is distributed from a PR. Hosted runners are free for public repos (verify at implementation time).
+- **`advisories.yml`** (Mondays): published security holes in the crates. Its own file, because GitHub switches off a workflow with a schedule after 60 quiet days.
 - **FFmpeg job** (from M3–M5): Kairo's minimal LGPL build, cross-compiled in CI (research 09 §6.4 configure line plus export filters; nv-codec-headers 12.1.14.0; MIT AMF and libvpl headers), used by every build anyone but you receives, from M8 at the latest.
 - **`release.yml`** (tags; you approve via the protected `release` environment): minisign-signed installer and `latest.json`; Authenticode from S1/S2 (SignPath, Store); PDBs to Sentry; checksums; FFmpeg source, diff and configure line; a no-test-plugin check; Claude publishes the draft after a PC smoke test and a Defender submission (microsoft.com/wdsi/filesubmission, as a software developer).
 - **Hygiene:** `pull_request` only; no secrets in PR jobs; first-time contributor approval; SHA-pinned actions; **no self-hosted runner** (fork PRs could run on your PC).
@@ -699,7 +700,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 Windows instant-replay clipper, GPL-3.0, PUBLIC repo. The owner play-tests and decides; you build everything.
 Read first: docs/PLAN.md, docs/adr/, docs/milestones/<current>.md; before engine work, docs/research/15-implementation-cookbook.md. Gates, never dates.
 
-## Never (anti-cheat; CI enforces)
+## Never (anti-cheat; CI checks what a scan can see: tools/ci/house_rules.py)
 1. Code in other processes: injection, graphics hooks, CreateRemoteThread, in-context or low-level hooks.
 2. Capture other than Windows.Graphics.Capture or DXGI Desktop Duplication.
 3. Game handles beyond PROCESS_QUERY_LIMITED_INFORMATION; memory reads; module lists.
@@ -711,7 +712,8 @@ Any anti-cheat warning = P0: stop, remove the mechanism, report.
 - Sockets only in crates/kairo-net; new host = ADR + PRIVACY.md + owner approval; no analytics.
 - Never log clips, audio, typed keys, non-game window titles or raw paths; crash dumps stack-only, after consent.
 - No GPL deps or copied GPL code (x264, x265, libobs, OBS shaders, boxblur, blackframe); FFmpeg = LGPL DLLs.
-- Never commit logs, clips, PC details, raw CSVs or keys; docs/ gets aggregates only.
+- Never commit logs, clips, PC details, raw CSVs or keys (CI refuses what .gitignore lists);
+  docs/ gets aggregates only.
 - Never send the owner's name or email to outside services (e.g. as an API User-Agent contact);
   use the repo URL instead.
 
@@ -723,7 +725,8 @@ Any anti-cheat warning = P0: stop, remove the mechanism, report.
 - First run in any anti-cheat game: practice or unranked, with the owner present.
 
 ## Engineering
-- Exact pins (windows =0.62.2, wasapi =0.26.0, ffmpeg-next =9.0.0, ffmpeg-sys-next =9.0.1).
+- Exact pins (windows =0.62.2, wasapi =0.26.0, ffmpeg-next =9.0.0, ffmpeg-sys-next =9.0.1). A new crate,
+  `windows` feature or program start needs its line in tools/ci/house_rules.ini or .py.
 - AMF: NV12 only; every option set and read back; H.264 peak ≤50 Mbps until SP7 proves more is safe.
 - unsafe only in capture/gpu/encode/audio/platform/input, with // SAFETY:; no unwrap on runtime paths;
   nothing blocks the hotkey thread; capture never stalls on a save.
