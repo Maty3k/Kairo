@@ -646,6 +646,7 @@ impl Recording {
         match self.exit_code {
             // A bad command line, or no session: Windows refused it, or another program has it.
             Some(1 | 6) => RunOutcome::NoTrace,
+            Some(0) if self.said_both && self.csv_bytes.is_none() => RunOutcome::NoFrames,
             Some(0) if self.said_both && self.csv_whole => {
                 if self.events_lost {
                     RunOutcome::EventsLost
@@ -684,6 +685,8 @@ pub enum RunOutcome {
     OtherCapture,
     /// PresentMon couldn't start its trace session.
     NoTrace,
+    /// PresentMon recorded, but Windows told it of no frame of the game that reached the screen.
+    NoFrames,
 }
 
 /// What the job does after a run.
@@ -714,6 +717,7 @@ pub fn next(outcome: RunOutcome, repeats: u32) -> Next {
             ));
         }
         RunOutcome::NoTrace => return fail("PresentMon couldn't start its trace session"),
+        RunOutcome::NoFrames => return fail("PresentMon saw no frame of the game"),
         RunOutcome::NotInFront => "the game wasn't in front all the time",
         RunOutcome::CaptureEnded => "FFmpeg ended in the middle",
         RunOutcome::CaptureStalled => "FFmpeg's picture count stood still for 3 s",
@@ -1384,11 +1388,14 @@ Output #0, null, to 'pipe:':
             change(&mut r);
             r.outcome()
         };
-        // PresentMon's 0 also ends a run that recorded nothing.
-        assert_eq!(
-            with(&|r| (r.csv_bytes, r.csv_whole) = (None, false)),
-            RunOutcome::NotRecorded
-        );
+        // PresentMon's 0 also ends a run without a frame, and no frame means no file.
+        let empty = |r: &mut Recording| (r.csv_bytes, r.csv_whole) = (None, false);
+        assert_eq!(with(&empty), RunOutcome::NoFrames);
+        let cut_short = |r: &mut Recording| {
+            empty(r);
+            r.said("Started recording.\n", "");
+        };
+        assert_eq!(with(&cut_short), RunOutcome::NotRecorded);
         assert_eq!(with(&|r| r.csv_whole = false), RunOutcome::NotRecorded);
         assert_eq!(
             with(&|r| r.said("Started recording.\n", "")),
@@ -1440,6 +1447,7 @@ Output #0, null, to 'pipe:':
             (RunOutcome::GameEnded, exit::FAILED),
             (RunOutcome::NoCapture, exit::FAILED),
             (RunOutcome::NoTrace, exit::FAILED),
+            (RunOutcome::NoFrames, exit::FAILED),
             (RunOutcome::OtherCapture, exit::READBACK),
         ] {
             let Next::Stop(o) = next(outcome, 0) else {
