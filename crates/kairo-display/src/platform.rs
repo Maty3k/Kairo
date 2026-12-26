@@ -231,7 +231,7 @@ fn path_facts(path: &DISPLAYCONFIG_PATH_INFO) -> PathFacts {
         source_adapter: luid(path.sourceInfo.adapterId),
         supported: false,
         mode: None,
-        sdr_white_nits: sdr_white_nits(1_000),
+        sdr_white_nits: 0.0,
     };
     let mut name = DISPLAYCONFIG_TARGET_DEVICE_NAME {
         header: header::<DISPLAYCONFIG_TARGET_DEVICE_NAME>(
@@ -428,4 +428,17 @@ pub fn adapter_for_luid(luid: Luid) -> Result<AdapterInfo, DisplayError> {
         .into_iter()
         .find(|a| a.luid == luid)
         .ok_or(DisplayError::NoSuchAdapter(luid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_windows_does_not_say_is_not_made_up() {
+        // No adapter has the LUID 0, so Windows can't answer any question about this path.
+        let facts = path_facts(&DISPLAYCONFIG_PATH_INFO::default());
+        assert_eq!((facts.device_path.as_str(), facts.mode), ("", None));
+        assert_eq!(facts.sdr_white_nits, 0.0);
+    }
 }
