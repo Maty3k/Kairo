@@ -1,0 +1,23 @@
+[package]
+name = "kairo-audio"
+description = "The game's sound and the microphone, as packets with times (M3, cookbook §6)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# QPC time, the clock of the picture too.
+kairo-window = { workspace = true }
+wasapi = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",       # handles, waits, WASAPI's error codes
+    "Win32_Media_Audio",      # recording the microphone without turning other programs down
+    "Win32_Security",         # CreateEventW's attributes
+    "Win32_System_Threading", # the stop event, waits, the thread's priority for sound
+] }
+
+[lints]
+workspace = true

@@ -1,7 +1,8 @@
 # CLAUDE.md: Kairo house rules
 Windows instant-replay clipper, GPL-3.0, PUBLIC repo. The owner play-tests and decides; you build everything.
 Read first: docs/PLAN.md, docs/adr/, docs/milestones/<current>.md; before engine work, docs/research/15-implementation-cookbook.md. Gates, never dates.
-Current milestone: M1, see docs/milestones/M1.md (M0 closed 2026-10-23)
+Current milestones: M1, whose runs on the PC are still to do (docs/milestones/M1.md), and M3, the recorder, whose
+code is being written since 2026-12-26 (docs/milestones/M3.md)
 
 ## Never (anti-cheat; CI checks what a scan can see: tools/ci/house_rules.py)
 1. Code in other processes: injection, graphics hooks, CreateRemoteThread, in-context or low-level hooks.
@@ -39,7 +40,8 @@ Any anti-cheat warning = P0: stop, remove the mechanism, report.
 Every working day on Rust capture/encode/audio code counts from the first wgc-probe commit; exclude a day only if
 the PC was unavailable or the blocker reproduces with the FFmpeg CLI or a C++ sample, logged that day with evidence.
 7 counted days or 14 calendar days after M3 starts → stop engine work and ask the owner, with evidence and a
-recommendation, whether to keep Rust or switch to C#. Never switch without their answer.
+recommendation, whether to keep Rust or switch to C#. Never switch without their answer. M3 starts when SP1's quick
+look, SP2 and SP5 are done and the owner says "go" (decision 42).
 
 ## Owner and git
 Plain language; questions come with a recommendation. Ask before spending, publishing, UAC prompts, logins,

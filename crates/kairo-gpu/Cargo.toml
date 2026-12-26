@@ -1,0 +1,28 @@
+[package]
+name = "kairo-gpu"
+description = "From a captured picture to NV12, the format the encoder takes, and the lock around the graphics context (M3, cookbook §3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kairo-capture = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D",      # shader blobs, the triangle list
+    "Win32_Graphics_Direct3D_Fxc",  # D3DCompile
+    "Win32_Graphics_Direct3D11",    # textures, views, shaders, the draws
+    "Win32_Graphics_Dxgi_Common",   # the textures' formats
+    "Win32_System_Kernel",          # the list that a CRITICAL_SECTION is in
+    "Win32_System_Threading",       # the critical section
+] }
+
+[dev-dependencies]
+kairo-core = { workspace = true }
+
+[lints]
+workspace = true
