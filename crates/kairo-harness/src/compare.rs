@@ -1100,7 +1100,7 @@ mod tests {
              setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v] \
              -map [v] -t 118 -fps_mode cfr -r 60 -pix_fmt d3d11 \
              -c:v h264_amf -usage transcoding -quality balanced -rc vbr_peak -b:v 25M \
-             -maxrate 40M -bufsize 40M -g 60 -vbaq 1 -preanalysis 0 \
+             -maxrate 40M -bufsize 40M -rc_init_occupancy 30000000 -g 60 -vbaq 1 -preanalysis 0 \
              -high_motion_quality_boost_enable 0 -preencode 0 -bf 0 -max_b_frames 0 \
              -frame_skipping 0 -filler_data 0 -coder cabac -profile:v high -header_spacing 60 \
              -async_depth 4 -f null -"

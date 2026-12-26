@@ -354,6 +354,12 @@
       "evidence": "no clip is kept to read it from"
     },
     {
+      "option": "-rc_init_occupancy 30000000",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
       "option": "-g 60",
       "status": "not_read_back",
       "source": "none",
@@ -436,7 +442,7 @@
     "verified": 7,
     "failed": 0,
     "unknown": 0,
-    "not_read_back": 19
+    "not_read_back": 20
   },
   "prune": {
     "removed": 0,

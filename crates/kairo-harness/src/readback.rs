@@ -403,6 +403,7 @@ fn rows(report: Option<&Value>, log: &LogCheck, encode: Encode, finishing: bool)
     ));
     for option in [
         "-bufsize",
+        "-rc_init_occupancy",
         "-usage transcoding",
         "-quality balanced",
         "-vbaq 1",
@@ -452,8 +453,8 @@ mod tests {
         let rows = table(Some(&r), &LogCheck::default(), window(), 30, false);
         let c = counts(&rows);
         assert_eq!((c.failed, c.unknown), (0, 0), "{rows:#?}");
-        assert_eq!(c.not_read_back, 9);
-        assert_eq!(c.verified, rows.len() - 9);
+        assert_eq!(c.not_read_back, 10);
+        assert_eq!(c.verified, rows.len() - 10);
         assert_eq!(status(&rows, "-t 30"), Status::Verified);
         // ddagrab names no device.
         let rows = table(
@@ -563,7 +564,7 @@ mod tests {
         let c = counts(&corpus);
         assert_eq!(
             (c.failed, c.unknown, c.not_read_back),
-            (0, 0, 9),
+            (0, 0, 10),
             "{corpus:#?}"
         );
         assert_eq!(status(&corpus, "-framerate 60"), Status::Verified);
@@ -582,6 +583,7 @@ mod tests {
             "-rc vbr_peak -maxrate",
             "-b:v",
             "-bufsize",
+            "-rc_init_occupancy",
             "-usage transcoding",
             "-quality balanced",
             "-vbaq 1",

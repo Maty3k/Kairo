@@ -37,10 +37,31 @@ pub const RECOMMENDED_RATES: (&str, &str) = ("25M", "40M");
 /// limit (CLAUDE.md).
 pub const HIGH_RATES: (&str, &str) = ("36M", "50M");
 
+/// How full `h264_amf` takes its rate buffer of `buffer` bits to be at the start, in bits: its
+/// option `rc_init_occupancy`. Three quarters, which is what FFmpeg uses by itself (encode.c), but
+/// at most what it can multiply by 64 in 32 bits (9.0.2, amfenc_h264.c:347; HEVC and AV1 have the
+/// same line). Without that limit, a buffer above 44.7 million bits gives AMD's driver a negative
+/// number: −37 at 50 million, where it takes 0 to 64 for empty to full. With it, 50 million start
+/// at 42.
+pub fn amf_buffer_start(buffer: u32) -> u32 {
+    (buffer / 4 * 3).min(i32::MAX as u32 / 64)
+}
+
+/// A rate as FFmpeg reads it: a number of bits a second, or of millions with an `M`.
+fn bits(rate: &str) -> Option<u32> {
+    match rate.strip_suffix('M') {
+        Some(millions) => millions.parse::<u32>().ok()?.checked_mul(1_000_000),
+        None => rate.parse().ok(),
+    }
+}
+
 /// AMF's H.264 options (README §7.2), every one set: NV12 in, `rate` average and `peak` maximum
 /// and buffer, an IDR every `gop` frames with SPS and PPS before each, and `bframes` B-frames.
+/// Both rates are numbers of bits a second, or of millions with an `M`.
 pub fn amf_h264(rate: &str, peak: &str, gop: u32, bframes: u32) -> Vec<String> {
     let (gop, bframes) = (gop.to_string(), bframes.to_string());
+    // 0 leaves it to FFmpeg, which then says no to such a peak by itself.
+    let start = bits(peak).map_or(0, amf_buffer_start).to_string();
     [
         "-pix_fmt",
         "nv12",
@@ -58,6 +79,8 @@ pub fn amf_h264(rate: &str, peak: &str, gop: u32, bframes: u32) -> Vec<String> {
         peak,
         "-bufsize",
         peak,
+        "-rc_init_occupancy",
+        &start,
         "-g",
         &gop,
         "-vbaq",
@@ -197,19 +220,48 @@ mod tests {
         assert_eq!(
             args,
             "-pix_fmt nv12 -c:v h264_amf -usage transcoding -quality balanced -rc vbr_peak \
-             -b:v 25M -maxrate 40M -bufsize 40M -g 60 -vbaq 1 -preanalysis 0 \
-             -high_motion_quality_boost_enable 0 -preencode 0 -bf 0 -max_b_frames 0 \
-             -frame_skipping 0 -filler_data 0 -coder cabac -profile:v high -header_spacing 60 \
-             -async_depth 4"
+             -b:v 25M -maxrate 40M -bufsize 40M -rc_init_occupancy 30000000 -g 60 -vbaq 1 \
+             -preanalysis 0 -high_motion_quality_boost_enable 0 -preencode 0 -bf 0 \
+             -max_b_frames 0 -frame_skipping 0 -filler_data 0 -coder cabac -profile:v high \
+             -header_spacing 60 -async_depth 4"
         );
         assert!(
             amf_h264(HIGH_RATES.0, HIGH_RATES.1, 120, 2)
                 .join(" ")
                 .contains(
-                    "-b:v 36M -maxrate 50M -bufsize 50M -g 120 -vbaq 1 -preanalysis 0 \
-             -high_motion_quality_boost_enable 0 -preencode 0 -bf 2 -max_b_frames 2"
+                    "-b:v 36M -maxrate 50M -bufsize 50M -rc_init_occupancy 33554431 -g 120 \
+             -vbaq 1 -preanalysis 0 -high_motion_quality_boost_enable 0 -preencode 0 -bf 2 \
+             -max_b_frames 2"
                 )
         );
+    }
+
+    /// What FFmpeg makes of the option for AMD's driver, in the same 32 bits.
+    #[test]
+    fn amf_s_buffer_starts_between_empty_and_full() {
+        let fullness = |start: u32, buffer: u32| (start as i32).wrapping_mul(64) / buffer as i32;
+        for (buffer, of_64) in [
+            (12_000_000, 48),
+            (40_000_000, 48),
+            (44_000_000, 48),
+            (45_000_000, 47),
+            (50_000_000, 42),
+        ] {
+            let start = amf_buffer_start(buffer);
+            assert_eq!(fullness(start, buffer), of_64, "{buffer}");
+        }
+        // FFmpeg's own three quarters.
+        assert_eq!(fullness(37_500_000, 50_000_000), -37);
+
+        let start = |peak: &str| {
+            let args = amf_h264("1M", peak, 60, 0);
+            let at = args.iter().position(|word| word == "-rc_init_occupancy");
+            args[at.unwrap() + 1].clone()
+        };
+        assert_eq!(start("50M"), "33554431");
+        assert_eq!(start("50000000"), "33554431");
+        assert_eq!(start("no number"), "0");
+        assert_eq!(start("5000M"), "0");
     }
 
     #[test]
