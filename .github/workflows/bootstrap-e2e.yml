@@ -333,6 +333,29 @@ jobs:
           [ ! -f "$trace" ] || { echo "::error::pc's git ran with the user's GIT_TRACE"; exit 1; }
           MSYS_NO_PATHCONV=1 reg delete 'HKCU\Environment' /v GIT_TRACE /f
 
+      # The owner's PC still has an older FFmpeg. The doctor below checks the one that this puts in its place.
+      - name: The Mac puts the pinned FFmpeg on a PC with an older one (tools/mac/pc ffmpeg)
+        shell: bash
+        run: |
+          export KAIRO_PC="$USERNAME@127.0.0.1" KAIRO_PC_KEY="$(cygpath -u "$RUNNER_TEMP")/e2e-ssh/new"
+          ffmpeg=/c/kairo/tools/ffmpeg
+          printf '{"asset":"an-older-build","sha256":"0"}' >"$ffmpeg/KAIRO-PIN.json"
+          echo old >"$ffmpeg/left-over.txt"
+          # The user's .curlrc must not steer the administrator's download. The control shows that curl reads it.
+          trace=/c/planted/curl-trace.txt
+          printf 'trace-ascii = "C:/planted/curl-trace.txt"\n' >~/.curlrc
+          /c/Windows/System32/curl.exe --silent --output /dev/null --head https://github.com
+          [ -f "$trace" ] || { echo '::error::control: curl does not read .curlrc'; exit 1; }
+          rm "$trace"
+          tools/mac/pc ffmpeg --force | tee "$RUNNER_TEMP/ffmpeg.log"
+          grep -q '(was an-older-build)' "$RUNNER_TEMP/ffmpeg.log" || { echo '::error::pc ffmpeg did not replace the older build'; exit 1; }
+          [ ! -e "$ffmpeg/left-over.txt" ] || { echo '::error::the older build is still there'; exit 1; }
+          [ ! -e /c/kairo/tools/_download ] || { echo '::error::pc ffmpeg left its work folder'; exit 1; }
+          [ ! -f "$trace" ] || { echo "::error::the download read the user's .curlrc"; exit 1; }
+          rm ~/.curlrc
+          tools/mac/pc ffmpeg --force | tee "$RUNNER_TEMP/ffmpeg.log"
+          grep -q 'already the pinned build' "$RUNNER_TEMP/ffmpeg.log" || { echo '::error::a second pc ffmpeg did something'; exit 1; }
+
       # The doctor exits 1 here (no build is deployed yet), so only two parts must pass: what keeps SSH closed
       # to everyone else (the firewall rule and key-only logins), and FFmpeg: the pinned build is installed
       # with its development files and has every encoder and filter M0 lists.
