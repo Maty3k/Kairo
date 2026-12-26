@@ -230,9 +230,8 @@ impl Painted {
         let (left, top) = (desktop.rect.left, desktop.rect.top);
         let frame = platform::Frame::Popup;
         let (w, h) = (width as i32, height as i32);
-        let window = Window::create(class, title, frame, left, top, w, h).unwrap();
+        let window = Window::create_on_top(class, title, frame, left, top, w, h).unwrap();
         window.show(false);
-        assert!(window.keep_on_top());
         Painted {
             window,
             size: Size::new(width, height).unwrap(),

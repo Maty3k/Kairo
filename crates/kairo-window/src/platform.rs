@@ -38,15 +38,14 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, HTCLIENT, HWND_TOPMOST,
-    MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
-    QS_ALLINPUT, RegisterClassExW, SPI_GETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLOSE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSEXW, WNDPROC, WS_CAPTION,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP,
-    WS_SYSMENU,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowRect, HTCLIENT, MA_NOACTIVATE, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    RegisterClassExW, SPI_GETFOREGROUNDLOCKTIMEOUT, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -235,6 +234,34 @@ impl Window {
         width: i32,
         height: i32,
     ) -> Result<Window, String> {
+        let bounds = (left, top, width, height);
+        Window::create_as(WINDOW_EX_STYLE::default(), class, title, frame, bounds)
+    }
+
+    /// The same, above every window that isn't topmost itself, without being activated. A
+    /// notification can still lie over it. It is topmost from the start because Windows lets a
+    /// program lift a window only in about its first half minute while another program's window
+    /// is in front, and later `SetWindowPos` still says that it did.
+    pub fn create_on_top(
+        class: &str,
+        title: &str,
+        frame: Frame,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<Window, String> {
+        let bounds = (left, top, width, height);
+        Window::create_as(WS_EX_TOPMOST, class, title, frame, bounds)
+    }
+
+    fn create_as(
+        ex_style: WINDOW_EX_STYLE,
+        class: &str,
+        title: &str,
+        frame: Frame,
+        (left, top, width, height): (i32, i32, i32, i32),
+    ) -> Result<Window, String> {
         // SAFETY: a null name asks for this program's own module handle.
         let module = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("module: {e}"))?;
         let class = HSTRING::from(class);
@@ -247,7 +274,7 @@ impl Window {
         // SAFETY: the class is registered, and both strings outlive the call.
         let hwnd = unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                ex_style,
                 &class,
                 &title,
                 style,
@@ -310,14 +337,6 @@ impl Window {
         let how = if activate { SW_SHOW } else { SW_SHOWNOACTIVATE };
         // SAFETY: our own window.
         let _ = unsafe { ShowWindow(self.hwnd, how) };
-    }
-
-    /// Puts the window on top, without activating it, and keeps it above every window that isn't
-    /// topmost itself. A notification can still lie over it.
-    pub fn keep_on_top(&self) -> bool {
-        let only_order = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        // SAFETY: changes only our own window's place in the z-order.
-        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, only_order) }.is_ok()
     }
 
     /// Asks for the foreground and says whether the window has it. Windows may refuse even
@@ -824,26 +843,29 @@ mod tests {
     }
 
     #[test]
-    fn a_window_kept_on_top_is_topmost_and_not_in_front() {
+    fn a_window_made_on_top_is_topmost_and_not_in_front() {
         let Some(rect) = a_display() else {
             return skip("no usable desktop here");
         };
         let (class, title) = ("KairoWindowTest", "Kairo window test");
-        let window =
-            Window::create(class, title, Frame::Popup, rect.left, rect.top, 200, 200).unwrap();
-        let hwnd = HWND(window.hwnd() as *mut _);
-        // SAFETY: reads our own window's extended style.
-        let topmost = || unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0;
-        assert_eq!(topmost(), 0, "not unless asked");
-        assert!(window.keep_on_top());
-        window.show(false);
-        assert_eq!(topmost(), WS_EX_TOPMOST.0);
-        // SAFETY: reads which window is in front.
-        assert_ne!(unsafe { GetForegroundWindow() }, hwnd);
-        assert_eq!(
-            window.outer_rect(),
-            Some((rect.left, rect.top, rect.left + 200, rect.top + 200))
-        );
+        let (left, top) = (rect.left, rect.top);
+        let topmost = |window: &Window| {
+            let hwnd = HWND(window.hwnd() as *mut _);
+            // SAFETY: reads our own window's extended style.
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            style & WS_EX_TOPMOST.0 != 0
+        };
+        let plain = Window::create(class, title, Frame::Popup, left, top, 200, 200).unwrap();
+        plain.show(false);
+        assert!(!topmost(&plain), "not unless asked");
+        for frame in [Frame::Popup, Frame::Framed] {
+            let window = Window::create_on_top(class, title, frame, left, top, 200, 200).unwrap();
+            window.show(false);
+            assert!(topmost(&window), "{frame:?}");
+            // SAFETY: reads which window is in front.
+            assert_ne!(unsafe { GetForegroundWindow() }.0 as isize, window.hwnd());
+            assert_eq!(window.client_rect(), (left, top, 200, 200), "{frame:?}");
+        }
     }
 
     #[test]

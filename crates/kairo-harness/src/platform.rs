@@ -251,8 +251,8 @@ mod tests {
             bottom: d.top + 200,
         };
         // Covers, which are topmost from the start. While another program's window is in front, Windows
-        // lets a program make a window topmost only in its first half minute; later `Window::keep_on_top`
-        // still says yes, and the window stays where it is (GitHub's Windows machine, 2026-12-26).
+        // lets a program lift a window only in about its first half minute (GitHub's Windows machine,
+        // 2026-12-26).
         let show = |x: i32| Cover::show(square(x), CaptureExclusion::Off).unwrap();
         let look = || {
             let window = show(0);
