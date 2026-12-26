@@ -13,10 +13,13 @@ publish.workspace = true
 kairo-window = { workspace = true }
 wasapi = { workspace = true }
 windows = { workspace = true, features = [
-    "Win32_Foundation",       # handles, waits, WASAPI's error codes
-    "Win32_Media_Audio",      # recording the microphone without turning other programs down
-    "Win32_Security",         # CreateEventW's attributes
-    "Win32_System_Threading", # the stop event, waits, the thread's priority for sound
+    "Win32_Foundation",                   # handles, waits, WASAPI's error codes
+    "Win32_Media_Audio",                  # recording the microphone without turning other programs down
+    "Win32_Security",                     # CreateEventW's attributes
+    "Win32_System_Com",                   # whether the microphone is a Bluetooth headset's
+    "Win32_System_Com_StructuredStorage", # IMMDevice::Activate is only there with this and Variant
+    "Win32_System_Threading",             # the stop event, waits, the thread's priority for sound
+    "Win32_System_Variant",
 ] }
 
 [lints]
