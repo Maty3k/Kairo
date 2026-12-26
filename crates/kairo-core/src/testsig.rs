@@ -1081,6 +1081,9 @@ pub enum Curve {
 /// The limited-range luma code an SDR clip should show for a grey of `nits` from a display
 /// that peaks at `peak_nits` with SDR white at `sdr_white_nits`, after `curve`: 16 + 219 ×
 /// sRGB(min(curve(L) / white, 1)).
+///
+/// Windows' slider for SDR white knows nothing of the peak, so white can be above it. Then there
+/// is nothing to roll off, and white is still white: the curve is a clip at SDR white.
 pub fn sdr_luma(
     nits: f64,
     curve: Curve,
@@ -1093,7 +1096,7 @@ pub fn sdr_luma(
         return Err(PatternError::Nits(nits));
     }
     let relative = match curve {
-        Curve::Natural => bt2390_eetf(nits, peak, white) / white,
+        Curve::Natural => bt2390_eetf(nits, peak.max(white), white) / white,
         Curve::MatchSdrApps => nits / white,
     };
     Ok(16.0 + 219.0 * srgb_encode(relative.min(1.0)))
@@ -1784,14 +1787,15 @@ mod tests {
                     235.0, 235.0, 235.0, 235.0,
                 ],
             ),
-            // SDR white above the source's peak: nothing to compress, only the clip.
+            // SDR white above the source's peak: nothing to compress, only the clip at white. The
+            // eighth patch is white itself, and the ninth has 400 nits.
             (
                 400.0,
                 480.0,
                 Curve::Natural,
                 [
-                    16.0, 49.9997, 85.9973, 113.4683, 133.6246, 150.1377, 165.3795, 218.0982,
-                    218.0982, 218.0982, 218.0982, 218.0982,
+                    16.0, 49.9997, 85.9973, 113.4683, 133.6246, 150.1377, 165.3795, 235.0,
+                    218.0982, 235.0, 235.0, 235.0,
                 ],
             ),
         ];
