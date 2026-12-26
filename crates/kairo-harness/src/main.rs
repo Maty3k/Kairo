@@ -10,10 +10,11 @@
 //! `kairo-devrun` keeps as the job's `.out.log` and `pc` prints, gets only a count. `run` is gate
 //! 2's capture, started by `pc harness capture` (`kairo_harness::run`); `corpus` is gate 1's PC
 //! corpus, started by `pc harness corpus` (`kairo_harness::corpus_run`); `probe` is gate 3's
-//! trace, started by `pc harness probe` (`kairo_harness::probe_run`).
+//! trace, started by `pc harness probe` (`kairo_harness::probe_run`); `compare` is SP1's quick look,
+//! started by `pc harness compare` (`kairo_harness::compare_run`).
 //!
 //! Exit codes: `displays` 0 ok, 1 failed, 2 usage; the others as `kairo_harness::phases::exit`. On
-//! other systems all four fail.
+//! other systems all five fail.
 
 #![deny(unsafe_code)]
 
@@ -107,6 +108,21 @@ fn probe(_: &cli::ProbeRequest) -> u8 {
     kairo_harness::phases::exit::FAILED
 }
 
+#[cfg(windows)]
+fn compare(request: &cli::CompareRequest) -> u8 {
+    kairo_harness::compare_run::run(request)
+}
+
+#[cfg(not(windows))]
+fn compare(_: &cli::CompareRequest) -> u8 {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "kairo-harness: compare runs on the Windows PC"
+    );
+    kairo_harness::phases::exit::FAILED
+}
+
 fn main() -> ExitCode {
     use std::io::Write;
 
@@ -115,6 +131,7 @@ fn main() -> ExitCode {
         Ok(Command::Run(request)) => ExitCode::from(run(&request)),
         Ok(Command::Corpus(request)) => ExitCode::from(corpus(&request)),
         Ok(Command::Probe(request)) => ExitCode::from(probe(&request)),
+        Ok(Command::Compare(request)) => ExitCode::from(compare(&request)),
         Ok(Command::Displays { out }) => {
             match displays().and_then(|doc| write_displays(&doc, &out)) {
                 Ok(line) => {

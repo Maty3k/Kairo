@@ -353,8 +353,9 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            unless it has its own cover_displays.
   logs [ID] [--tail N] [--force]
                            List the newest job and build results, or show one id's result and logs.
-                           For a harness capture, corpus or probe run it also fetches the run's
-                           reports and logs into .dogfood/harness/, for when the run itself couldn't.
+                           For a harness capture, corpus or probe run or a comparison it also fetches
+                           the run's reports and logs into .dogfood/harness/, for when the run itself
+                           couldn't.
   harness displays [--alias NAME=DISPLAYn]... [--force]
                            Run "kairo-harness displays" as a hidden job and keep its displays.json
                            (every display's device path, GDI and model names, size, refresh, HDR
@@ -404,10 +405,30 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            Exits 1 unless a whole trace that replays came back. Once before it:
                            pc run wgc-caps, with the owner there in case Windows asks about its
                            yellow border.
+  harness compare --game NAME.exe --owner-present [--target window|monitor]
+                  [--encoder h264_amf|h264_mf] [--seconds N] [--picture game|test]
+  harness compare --judge STAMP [--force]
+                           SP1's quick look: what recording costs in one of the owner's games, in
+                           about 9 minutes. First the owner starts a single-player game, turns off
+                           VSync, frame caps, frame generation and dynamic resolution, and goes
+                           where nothing moves, or starts a benchmark loop. One beep: hands off. Then
+                           six recordings of the game's frame times, 60 s each, without and with
+                           FFmpeg recording the game on the graphics card (its window; --target
+                           monitor: the whole screen), in the order A B B A A B. Two beeps: done. The
+                           game must stay in front; a disturbed run is done again, twice at most in
+                           all. It prints each run's frame rate, the loss and a verdict, and keeps
+                           the job, harness.json, stats.json and compare.txt in .dogfood/. Exits 0
+                           when recording costs at most 5% of the average frame rate, 1 when more, 3
+                           when it can't be judged. --owner-present is required: this job doesn't stop
+                           for a game, a fullscreen window or the owner's input. Games with an
+                           anti-cheat are refused. --judge fetches and judges a finished run again,
+                           after a dropped connection. --seconds (5 to 59) and --picture test
+                           (FFmpeg's own picture, with h264_mf) are rehearsals, never a verdict.
+                           The last line is the verdict; without one, something failed before it.
   harness events [--ack STAMP]
-                           Run the reset checks that captures, corpus and probe runs left pending.
-                           Never refuses. A reset found blocks all of them until the owner has seen
-                           it and said so; then --ack STAMP (the run's yyyyMMdd-HHmmss) clears it.
+                           Run the reset checks that harness runs left pending. Never refuses. A reset
+                           found blocks all of them until the owner has seen it and said so; then
+                           --ack STAMP (the run's yyyyMMdd-HHmmss) clears it.
   cli ping|keys [--pipe NAME] [--force]
                            Run kairo-cli on the PC as a short \Kairo\Run job. It reaches a named-pipe
                            server running outside \Kairo\Run: refused while a pc run job holds it.
@@ -1033,13 +1054,14 @@ JQ_HARNESS_SUMMARY='
 # kairo-verify's failing checks, one line each.
 JQ_VERIFY_FAILING='.checks[] | select(.status == "fail" or .status == "error") | "\(.id): \(.detail)" | gsub("[[:cntrl:]]"; " ")'
 
-# The job id of run $1 (yyyyMMdd-HHmmss): a corpus or probe run's when pc wrote such a job for that
-# stamp, else a capture's. All keep their reports and reset-check markers in
+# The job id of run $1 (yyyyMMdd-HHmmss): a corpus run's, a probe run's or a comparison's when pc
+# wrote such a job for that stamp, else a capture's. All keep their reports and reset-check markers in
 # .dogfood/harness/<stamp>/.
 harness_job_id() {
-    local kind=harness
-    [ ! -f "$REPO_ROOT/.dogfood/jobs/corpus-$1.json" ] || kind=corpus
-    [ ! -f "$REPO_ROOT/.dogfood/jobs/probe-$1.json" ] || kind=probe
+    local kind=harness other
+    for other in corpus probe compare; do
+        [ ! -f "$REPO_ROOT/.dogfood/jobs/$other-$1.json" ] || kind=$other
+    done
     printf '%s-%s\n' "$kind" "$1"
 }
 
@@ -1082,7 +1104,7 @@ harness_check() {
 }
 
 # Earlier runs' reset checks: a P0 not yet acknowledged, or a check that hasn't covered its whole
-# job, blocks the next capture, corpus or probe run.
+# job, blocks the next capture, corpus or probe run or comparison.
 harness_pending_checks() {
     local marker stamp rc
     for marker in "$REPO_ROOT"/.dogfood/harness/*/tdr-p0; do
@@ -1118,7 +1140,7 @@ harness_events() {
     if [ -n "$ack" ]; then
         [ -f "$REPO_ROOT/.dogfood/harness/$ack/tdr-p0" ] || die "harness events: no P0 to acknowledge for $ack" 2
         rm -f "$REPO_ROOT/.dogfood/harness/$ack/tdr-p0"
-        say "the P0 of $(harness_job_id "$ack") is acknowledged (with the owner's OK); captures, corpus and probe runs can start again"
+        say "the P0 of $(harness_job_id "$ack") is acknowledged (with the owner's OK); harness runs can start again"
         return 0
     fi
     before=$(find "$REPO_ROOT/.dogfood/harness" -name tdr-pending 2>/dev/null | wc -l | tr -d ' ')
@@ -1138,7 +1160,8 @@ harness_job() {
     pre_reset
     pre_bool Force "$force"
     pre_str JobB64 "$encoded"
-    pre_bool FullscreenRefuses 1
+    # The game that a comparison measures may well be fullscreen.
+    if [ "$verb" = compare ]; then pre_bool FullscreenRefuses 0; else pre_bool FullscreenRefuses 1; fi
     pre_int Wait "$wait"
     pre_int Tail 40
     # The check is pending before the job can start, so a pc stopped during the wait still leaves
@@ -1420,7 +1443,8 @@ harness_keep_logs() { # <dir> <id> <force>
         return 0
     }
     for name in harness.json verify.json verify.txt testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err \
-        corpus-report.json build.out build.err check.out check.err probe.json caps.json probe.err caps.err; do
+        corpus-report.json build.out build.err check.out check.err probe.json caps.json probe.err caps.err \
+        run{2,3,6}b-{1,2,3}.ffmpeg.log; do
         value=$(kv_get "${name//./_}")
         [ -n "$value" ] || continue
         { printf '%s' "$value" | /usr/bin/base64 -D >"$dir/.$name" && mv -f "$dir/.$name" "$dir/$name"; } ||
@@ -1709,8 +1733,221 @@ harness_probe() {
     return "$final"
 }
 
+# --- harness compare -----------------------------------------------------------------------
+# SP1's quick look (docs/PLAN.md, M2; research 17 README section 4.13): one hidden job runs
+# "kairo-harness compare" while the owner stands still in one of their games. It needs what every other
+# job must stop for, a game in front and an owner at the PC, so its stops for them are off
+# (game_stops_off_owner_present) and it starts only with --owner-present. The recordings of the
+# frame times stay on the PC (C:\kairo\logs\compare-<stamp>\, the newest 5 kept): remote/harness-compare.ps1
+# has pm-stats.ps1 and ab-stats.ps1 read them there, from the text it gets, and compare.jq judges the
+# numbers here.
+
+# Refuses, for $1, a game that doesn't belong in a comparison. The list is the harness's own.
+harness_compare_game() {
+    local list="$REPO_ROOT/crates/kairo-core/src/anti-cheat-games.txt"
+    case "$1" in '' | ' '* | *' ' | *[![:print:]]* | *["\\/:*?\"<>|,'"]*) usage_error "harness compare: --game takes the game's file name, without a folder: game.exe" ;; esac
+    case "$1" in ?*.[eE][xX][eE]) ;; *) usage_error "harness compare: --game takes the game's file name as Task Manager's Details tab shows it: game.exe" ;; esac
+    [ -f "$list" ] || die "missing $list"
+    if grep -qixF -- "$1" "$list"; then
+        usage_error "harness compare: $1 runs with an anti-cheat. A first run in such a game is a practice match, never a benchmark (CLAUDE.md): use a single-player game"
+    fi
+}
+
+harness_compare() {
+    local force=0 present=0 game='' target=window encoder=h264_amf picture=game seconds=60 judge=''
+    local stamp id dir job_tmp max encoded final events_rc rc
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --owner-present) present=1 ;;
+        --force) force=1 ;;
+        --game)
+            need_value "$1" $#
+            harness_compare_game "$2"
+            game=$2
+            shift
+            ;;
+        --target)
+            need_value "$1" $#
+            case "$2" in window | monitor) target=$2 ;; *) usage_error "harness compare: --target takes window or monitor" ;; esac
+            shift
+            ;;
+        --encoder)
+            need_value "$1" $#
+            case "$2" in h264_amf | h264_mf) encoder=$2 ;; *) usage_error "harness compare: --encoder takes h264_amf or h264_mf" ;; esac
+            shift
+            ;;
+        --picture)
+            need_value "$1" $#
+            case "$2" in game | test) picture=$2 ;; *) usage_error "harness compare: --picture takes game or test" ;; esac
+            shift
+            ;;
+        --seconds)
+            need_value "$1" $#
+            if ! is_uint "$2" || [ "${2#0}" != "$2" ] || [ "$2" -lt 5 ] || [ "$2" -gt 60 ]; then
+                usage_error "harness compare: --seconds takes 5 to 60"
+            fi
+            seconds=$2
+            shift
+            ;;
+        --judge)
+            need_value "$1" $#
+            case "$2" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) judge=$2 ;; *) usage_error "harness compare: --judge takes a comparison's yyyyMMdd-HHmmss" ;; esac
+            shift
+            ;;
+        *) usage_error "harness compare: unknown argument $1" ;;
+        esac
+        shift
+    done
+    [ -x /usr/bin/jq ] || die "harness compare needs /usr/bin/jq"
+
+    if [ -n "$judge" ]; then
+        [ -z "$game" ] && [ "$present" = 0 ] || usage_error "harness compare: --judge starts nothing: leave out --game and --owner-present"
+        id="compare-$judge"
+        [ -f "$REPO_ROOT/.dogfood/jobs/$id.json" ] || usage_error "harness compare: this Mac started no $id"
+        harness_pending_checks # with this one's
+        harness_compare_judge "$id" "$force"
+        return
+    fi
+
+    [ -n "$game" ] || usage_error "harness compare: --game is required: the game's file name, such as game.exe"
+    [ "$present" = 1 ] || usage_error "harness compare: --owner-present is required, and only the owner can say it: they stand still in the game while this runs. Every other job stops for a game, a fullscreen window or their input; this one doesn't, since the game in front is what it measures"
+    [ "$force" = 0 ] || usage_error "harness compare: --force goes with --judge; --owner-present says all it would"
+    [ "$picture" = game ] || [ "$encoder" = h264_mf ] || usage_error "harness compare: --picture test goes with --encoder h264_mf"
+    # crates/kairo-harness/src/compare.rs's max_seconds(), whose test reads this line.
+    max=$((8 * seconds + 720))
+
+    harness_pending_checks
+
+    harness_new_run compare compare
+    job_tmp=$(mktemp "$REPO_ROOT/.dogfood/jobs/.$id.json.XXXXXX") || die "mktemp failed"
+    register_temp "$job_tmp"
+    # Nothing is covered: the owner's screens stay as they are, and a cover would go at their first touch.
+    /usr/bin/jq -n --arg id "$id" --arg game "$game" --arg target "$target" --arg encoder "$encoder" \
+        --arg picture "$picture" --arg s "$seconds" --argjson max "$max" \
+        '{id: $id,
+          cmd: ["C:\\kairo\\bin\\current\\kairo-harness.exe", "compare", "--run-id", $id, "--game", $game,
+                "--target", $target, "--encoder", $encoder, "--picture", $picture, "--seconds", $s],
+          cwd: "C:\\kairo\\logs", max_seconds: $max, abort_on_input: false, window: "hidden",
+          keep_screens_on: true, cover_displays: [], game_stops_off_owner_present: true}' >"$job_tmp" ||
+        die "harness compare: cannot write the job"
+    mv -f "$job_tmp" "$REPO_ROOT/.dogfood/jobs/$id.json" || die "harness compare: cannot write the job"
+    check_job_file "$REPO_ROOT/.dogfood/jobs/$id.json"
+    encoded=$(job_base64 "$REPO_ROOT/.dogfood/jobs/$id.json") || exit
+
+    say "job $id ($seconds s a run, the game's $target, $encoder, max_seconds $max)"
+    say "the owner has 2 minutes to bring the game to the front; one beep: hands off for about 9 minutes; two beeps: done"
+    harness_job compare "$id" "$encoded" 1 "$((max + 30))" harness.json
+    rc=$?
+    case "$rc" in
+    0) harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "compare"' ;;
+    6)
+        # kairo-devrun killed PresentMon with the job, and its trace session runs on.
+        harness_compare_stats "$id" 1 || true
+        return "$rc"
+        ;;
+    5 | 255)
+        err "harness compare: once the job has ended, pc harness compare --judge $stamp fetches and judges it"
+        return "$rc"
+        ;;
+    1) return 3 ;; # nothing was judged; 1 would say that recording costs too much
+    *) return "$rc" ;;
+    esac
+    harness_compare_judge "$id" 1
+    rc=$?
+    # A reset check that couldn't be done leaves the numbers in doubt.
+    [ "$events_rc" = 0 ] || rc=3
+    return "$rc"
+}
+
+# Has the PC stop the trace session that comparison $1 may have left, and give the statistics of its
+# measured runs, if harness.json is here and names any. $2: --force. The KV line stats holds them.
+harness_compare_stats() {
+    local id=$1 force=$2 dir="$REPO_ROOT/.dogfood/harness/${1#*-}" list kind name game encoded
+    local runs=() first=() second=()
+    pre_reset
+    pre_bool Force "$force"
+    pre_str Id "$id"
+    if [ -f "$dir/harness.json" ]; then
+        # The measured runs, then the pairs' two sides when all three are whole, by the report's plan.
+        list=$(/usr/bin/jq -r '
+            [.runs[] | select(.outcome == "ok" and (.files | test("\\Arun[1-6][ab]-[1-3]\\z")))] as $ok
+            | ($ok | map({key: "\(.n)", value: .files}) | from_entries) as $by
+            | ($ok[] | "runs \(.files)"),
+              ([.plan.pairs[] | map($by["\(.)"])]
+               | if all(.[][]; . != null) then .[] | "first \(.[0])", "second \(.[1])" else empty end)' \
+            "$dir/harness.json") || die "harness compare: harness.json isn't as expected"
+        while read -r kind name; do
+            case "$kind" in
+            runs) runs+=("$name") ;;
+            first) first+=("$name") ;;
+            second) second+=("$name") ;;
+            esac
+        done <<<"$list"
+    fi
+    if [ "${#runs[@]}" -gt 0 ]; then
+        game=$(/usr/bin/jq -r '.request.game' "$dir/harness.json")
+        pre_str Game "$game"
+        pre_list Runs "${runs[@]}"
+        if [ "${#first[@]}" -gt 0 ]; then
+            pre_list A "${first[@]}"
+            pre_list B "${second[@]}"
+        fi
+        for name in pm-stats ab-stats; do
+            encoded=$(/usr/bin/base64 <"$REPO_ROOT/tools/pc/bench/$name.ps1" | tr -d '\n') || die "cannot read tools/pc/bench/$name.ps1"
+            [ -n "$encoded" ] || die "tools/pc/bench/$name.ps1 is empty"
+            pre_str "$name" "$encoded"
+        done
+    fi
+    run_ps harness-compare
+}
+
+# Fetches what comparison $1 left, if it isn't here yet, and judges it. $2: --force. Its exit code is the
+# verdict's: 0 at most 5% lost, 1 more, 3 it can't be judged.
+harness_compare_judge() {
+    local id=$1 force=$2 dir="$REPO_ROOT/.dogfood/harness/${1#*-}" rc stats out code
+    if [ ! -f "$dir/harness.json" ]; then
+        pre_reset
+        pre_bool Force "$force"
+        pre_str Id "$id"
+        pre_list Files harness.json
+        run_ps harness-fetch
+        rc=$?
+        [ "$rc" != 1 ] || rc=3
+        [ "$rc" = 0 ] || return "$rc"
+        harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "compare"'
+    fi
+    if [ ! -f "$dir/harness.json" ]; then
+        say "no harness.json: the harness didn't finish (job exit $(kv_get result_exit), $(kv_get result_reason))"
+        harness_compare_stats "$id" "$force" # for the trace session
+        harness_keep_logs "$dir" "$id" "$force"
+        say "VERDICT: can't be judged: the job left no report"
+        return 3
+    fi
+    rm -f "$dir/stats.json" # an earlier try's
+    harness_compare_stats "$id" "$force"
+    rc=$?
+    case "$rc" in
+    0) harness_keep "$dir" stats stats.json '.kairo_compare_stats == 1' ;;
+    1 | 2) err "harness compare: the PC couldn't read the recordings (exit $rc)" ;;
+    *)
+        err "harness compare: no numbers from the PC (exit $rc): pc harness compare --judge ${id#*-} tries again"
+        return "$rc"
+        ;;
+    esac
+    stats=/dev/null
+    [ ! -f "$dir/stats.json" ] || stats="$dir/stats.json"
+    out=$(/usr/bin/jq --slurpfile stats "$stats" -f "$SELF_DIR/compare.jq" "$dir/harness.json") ||
+        die "harness compare: the reports in .dogfood/harness/${dir##*/}/ aren't as expected" 3
+    /usr/bin/jq -r '.lines[]' <<<"$out" >"$dir/compare.txt" || die "cannot write $dir/compare.txt" 3
+    code=$(/usr/bin/jq -r '.code' <<<"$out")
+    /usr/bin/jq -e '.exit_code == 0' "$dir/harness.json" >/dev/null || harness_keep_logs "$dir" "$id" "$force"
+    say "kept in .dogfood/harness/${dir##*/}/"
+    cat "$dir/compare.txt"
+    case "$code" in 0 | 1) return "$code" ;; *) return 3 ;; esac
+}
+
 cmd_harness() {
-    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, probe, events)"
+    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, probe, compare, events)"
     local verb=$1
     shift
     case "$verb" in
@@ -1718,8 +1955,9 @@ cmd_harness() {
     capture) harness_capture "$@" ;;
     corpus) harness_corpus "$@" ;;
     probe) harness_probe "$@" ;;
+    compare) harness_compare "$@" ;;
     events) harness_events "$@" ;;
-    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, probe, events)" ;;
+    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, probe, compare, events)" ;;
     esac
 }
 
@@ -1750,7 +1988,7 @@ cmd_logs() {
     [ -z "$tail" ] || pre_int Tail "$tail"
     run_ps logs || return
     # A harness run this Mac started: its folder is there.
-    case "$id" in harness-[0-9]* | corpus-[0-9]* | probe-[0-9]*) ;; *) return 0 ;; esac
+    case "$id" in harness-[0-9]* | corpus-[0-9]* | probe-[0-9]* | compare-[0-9]*) ;; *) return 0 ;; esac
     dir="$REPO_ROOT/.dogfood/harness/${id#*-}"
     [ -d "$dir" ] || return 0
     [ ! -f "$dir/tdr-pending" ] || say "the reset check of $id is still pending: pc harness events"

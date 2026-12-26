@@ -95,6 +95,8 @@ caps.json
 verify.json
 verify.txt
 pre.json
+stats.json
+compare.txt
 ready.json
 expect.json
 last-build.json

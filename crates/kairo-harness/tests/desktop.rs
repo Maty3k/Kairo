@@ -102,3 +102,33 @@ fn the_oled_is_refused_by_run_and_corpus() {
         assert!(!Path::new(&logs).join(id).exists(), "{verb}");
     }
 }
+
+/// The real program's first way out on a PC without the bootstrap's tools: it says so, and leaves its
+/// report. The owner's game is in the report and nowhere else.
+#[test]
+fn compare_refuses_where_ffmpeg_is_missing() {
+    let Some((_, logs)) = desktop() else {
+        return;
+    };
+    let id = "compare-20261227-201504";
+    let folder = logs.join(id);
+    let _ = fs::remove_dir_all(&folder);
+    let tools = PathBuf::from(Layout::new(DEFAULT_ROOT).tools_dir());
+    assert!(!tools.join("ffmpeg").exists(), "this PC has them");
+    let ended = Command::new(env!("CARGO_BIN_EXE_kairo-harness"))
+        .args(["compare", "--run-id", id, "--game", "MyGame.exe"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(ended.stdout).unwrap() + &String::from_utf8(ended.stderr).unwrap();
+    assert_eq!(ended.status.code(), Some(3), "{said}");
+    assert!(said.contains("FFmpeg isn't installed"), "{said}");
+    assert!(!said.contains("MyGame"), "{said}");
+    let report = fs::read_to_string(folder.join("harness.json")).unwrap();
+    let report: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(
+        (&report["verb"], &report["exit_code"]),
+        (&"compare".into(), &3.into())
+    );
+    assert_eq!(report["request"]["game"], "MyGame.exe");
+    fs::remove_dir_all(&folder).unwrap();
+}

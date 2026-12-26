@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pruning old run folders (docs/research/16-verify-testbed/README.md §7.5, §8.3 phase 0): of
 //! `run`'s `harness-<stamp>` folders in the logs folder the newest 5 stay, of `probe`'s
-//! `probe-<stamp>` folders the newest 5 too, and of `corpus`'s `corpus-<stamp>` folders, a corpus's
-//! clips and all, the newest 2; the current run's is among them, and the older ones go. Only real
-//! folders named like a run of that kind count; a link (a
+//! `probe-<stamp>` and `compare`'s `compare-<stamp>` folders the newest 5 too, and of `corpus`'s
+//! `corpus-<stamp>` folders, a corpus's clips and all, the newest 2; the current run's is among
+//! them, and the older ones go. Only real folders named like a run of that kind count; a link (a
 //! junction reads as one) is never followed or removed, and nothing else in the logs folder is
 //! touched. `kairo-devrun` prunes its own job logs.
 
@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::cli::{valid_corpus_id, valid_probe_id, valid_run_id};
+use crate::cli::{valid_compare_id, valid_corpus_id, valid_probe_id, valid_run_id};
 
 /// How many `run` folders stay.
 pub const KEEP: usize = 5;
@@ -23,6 +23,9 @@ pub const KEEP_CORPUS: usize = 2;
 /// How many `probe` folders stay: about 20 MB each for the longest trace.
 pub const KEEP_PROBE: usize = 5;
 
+/// How many `compare` folders stay: about 5 MB for each 100 fps of the game's.
+pub const KEEP_COMPARE: usize = 5;
+
 /// Which verb's run folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -32,6 +35,8 @@ pub enum Kind {
     Corpus,
     /// `probe-<stamp>`.
     Probe,
+    /// `compare-<stamp>`.
+    Compare,
 }
 
 impl Kind {
@@ -41,6 +46,7 @@ impl Kind {
             Self::Run => valid_run_id(name),
             Self::Corpus => valid_corpus_id(name),
             Self::Probe => valid_probe_id(name),
+            Self::Compare => valid_compare_id(name),
         }
     }
 }
@@ -135,6 +141,7 @@ mod tests {
             .collect();
         list.extend((0..6).map(|n| format!("harness-2026112{n}-120000")));
         list.extend((0..7).map(|n| format!("probe-2026122{n}-120000")));
+        list.extend((0..6).map(|n| format!("compare-2026122{n}-120000")));
         list.extend(names(&["corpus-displays", "corpus-20261120-12000x"]));
         assert_eq!(
             select(&list, KEEP_CORPUS, Kind::Corpus),
@@ -143,6 +150,10 @@ mod tests {
         assert_eq!(
             select(&list, KEEP_PROBE, Kind::Probe),
             names(&["probe-20261221-120000", "probe-20261220-120000"])
+        );
+        assert_eq!(
+            select(&list, KEEP_COMPARE, Kind::Compare),
+            names(&["compare-20261220-120000"])
         );
         // run's pruning never counts or removes a corpus or a probe's run, nor theirs another's.
         assert_eq!(
@@ -154,6 +165,8 @@ mod tests {
         assert!(Kind::Probe.matches("probe-20261226-201500"));
         assert!(!Kind::Probe.matches("corpus-20261124-101500"));
         assert!(!Kind::Run.matches("corpus-20261124-101500"));
+        assert!(Kind::Compare.matches("compare-20261227-201500"));
+        assert!(!Kind::Compare.matches("harness-20261227-201500"));
     }
 
     #[test]

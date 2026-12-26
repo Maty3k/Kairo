@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The well-known games that run with an anti-cheat. pc harness compare and kairo-harness compare
+# refuse them: in such a game, Kairo's first run is a practice or unranked match with its player at
+# the PC (CLAUDE.md, the PC), and a benchmark is no place for that. One file name a line, compared
+# without case, in known-games.txt's order; a line that starts with # is a note.
+# Every name here is in known-games.txt too. A game that is missing here is still not one to compare
+# if it has an anti-cheat: use a single-player game.
+aces.exe
+ArkAscended_BE.exe
+arma3_x64.exe
+ArmaReforgerSteam.exe
+armoredcore6.exe
+bf1.exe
+BF2042.exe
+bf6.exe
+bfv.exe
+BlackDesert64.exe
+BrawlhallaGame.exe
+cod.exe
+cod22-cod.exe
+cod23-cod.exe
+cod25-cod.exe
+ConanSandbox.exe
+cs2.exe
+csgo.exe
+DayZ_x64.exe
+DeadByDaylight-Win64-Shipping.exe
+deadlock.exe
+DeltaForceClient-Win64-Shipping.exe
+destiny2.exe
+dota2.exe
+DuneSandbox-Win64-Shipping.exe
+eldenring.exe
+EscapeFromTarkov.exe
+EscapeFromTarkovArena.exe
+FallGuys_client_game.exe
+FC24.exe
+FC25.exe
+FC26.exe
+FIFA23.exe
+FortniteClient-Win64-Shipping.exe
+FragPunk.exe
+GenshinImpact.exe
+GTA5.exe
+GTA5_Enhanced.exe
+GZWClientSteam-Win64-Shipping.exe
+HaloInfinite.exe
+helldivers2.exe
+HLL-Win64-Shipping.exe
+HuntGame.exe
+InsurgencyClient-Win64-Shipping.exe
+iRacingSim64DX11.exe
+League of Legends.exe
+LOSTARK.exe
+MapleStory.exe
+Marvel-Win64-Shipping.exe
+MCC-Win64-Shipping.exe
+ModernWarfare.exe
+NarakaBladepoint.exe
+NewWorld.exe
+nightreign.exe
+Overwatch.exe
+Paladins.exe
+PioneerGame.exe
+r5apex.exe
+r5apex_dx12.exe
+RainbowSix.exe
+RainbowSix_Vulkan.exe
+RobloxPlayerBeta.exe
+RocketLeague.exe
+RustClient.exe
+SMITE.exe
+SoTGame.exe
+sp24-cod.exe
+SquadGame.exe
+StarCitizen.exe
+StarRail.exe
+TFTClient-Win64-Shipping.exe
+TheDivision2.exe
+TslGame.exe
+VALORANT-Win64-Shipping.exe
+Wow.exe
+WowClassic.exe
+ZenlessZoneZero.exe

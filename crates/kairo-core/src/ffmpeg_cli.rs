@@ -89,6 +89,20 @@ pub fn amf_h264(rate: &str, peak: &str, gop: u32, bframes: u32) -> Vec<String> {
     .to_vec()
 }
 
+/// The same options for pictures that are already NV12 textures on AMF's own D3D11 device: nothing
+/// goes through the PC's memory, as in the engine.
+pub fn amf_h264_d3d11(rate: &str, peak: &str, gop: u32, bframes: u32) -> Vec<String> {
+    let args = amf_h264(rate, peak, gop, bframes).into_iter();
+    args.map(|word| {
+        if word == "nv12" {
+            "d3d11".to_owned()
+        } else {
+            word
+        }
+    })
+    .collect()
+}
+
 /// swscale's conversion of a BGRA picture to NV12 BT.709 limited at `width`×`height` with
 /// left-sited chroma, the reference's siting (README §8.4), then the BT.709 tags.
 pub fn nv12_bt709_chain(width: u32, height: u32) -> String {
@@ -196,6 +210,18 @@ mod tests {
              -high_motion_quality_boost_enable 0 -preencode 0 -bf 2 -max_b_frames 2"
                 )
         );
+    }
+
+    #[test]
+    fn on_the_graphics_card_only_the_picture_format_differs() {
+        let (memory, card) = (
+            amf_h264("25M", "40M", 60, 0),
+            amf_h264_d3d11("25M", "40M", 60, 0),
+        );
+        let differ: Vec<_> = memory.iter().zip(&card).filter(|(m, c)| m != c).collect();
+        assert_eq!(differ, [(&"nv12".to_owned(), &"d3d11".to_owned())]);
+        assert_eq!(memory.len(), card.len());
+        assert!(card.join(" ").starts_with("-pix_fmt d3d11 -c:v h264_amf "));
     }
 
     #[test]

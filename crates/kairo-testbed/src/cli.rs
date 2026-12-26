@@ -285,11 +285,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 /// `kairo-tone.exe`'s usage text (README §5).
 pub const TONE_USAGE: &str =
     "usage: kairo-tone beeps [--hz 2000] [--offset-ms 500] [--seconds S] [--dbfs -30]
-                        [--run-tag 0..127] [--log FILE] [--stop-on-stdin-eof]
+                        [--every-second] [--run-tag 0..127] [--log FILE] [--stop-on-stdin-eof]
        kairo-tone --version | --help
 It plays a beep (100 ms, 2 ms ramps) at every whole QPC second plus --offset-ms, one in ten left
 out, on the default playback device, as its own process, and logs when each was meant to play and
-when it did.
+when it did. With --every-second none is left out: for a beep that tells someone something.
 --dbfs is the peak level, -30 at most. --seconds defaults to 60. The log must not exist yet.
 Exit codes: 0 ok, 2 usage, 4 audio failed.";
 
@@ -304,6 +304,8 @@ pub struct ToneConfig {
     pub seconds: u32,
     /// The peak level, −30 dBFS at most.
     pub dbfs: f64,
+    /// Whether every second has its beep, also the one in ten that is left out otherwise.
+    pub every_second: bool,
     /// The run's tag; `None`: random.
     pub run_tag: Option<u8>,
     /// The log.
@@ -337,6 +339,7 @@ pub fn parse_tone(args: &[String]) -> Result<ToneCommand, String> {
         offset_ms: 500,
         seconds: 60,
         dbfs: -30.0,
+        every_second: false,
         run_tag: None,
         log: None,
         stop_on_stdin_eof: false,
@@ -377,6 +380,7 @@ pub fn parse_tone(args: &[String]) -> Result<ToneCommand, String> {
                         format!("--dbfs takes a level from -90 to -30, never louder\n{TONE_USAGE}")
                     })?;
             }
+            "--every-second" => config.every_second = true,
             "--run-tag" => config.run_tag = Some(whole(value()?, 0, 127)? as u8),
             "--log" => config.log = Some(PathBuf::from(value()?)),
             "--stop-on-stdin-eof" => config.stop_on_stdin_eof = true,
@@ -562,7 +566,8 @@ mod tests {
         );
         assert_eq!(c.run_tag, Some(7));
         assert_eq!(c.log, Some(PathBuf::from("t.log")));
-        assert!(c.stop_on_stdin_eof);
+        assert!(c.stop_on_stdin_eof && !c.every_second);
+        assert!(tone("beeps --seconds 1 --every-second").every_second);
         assert_eq!(parse_tone(&args("--version")), Ok(ToneCommand::Version));
         for line in [
             "",

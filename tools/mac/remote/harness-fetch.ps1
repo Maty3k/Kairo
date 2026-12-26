@@ -8,7 +8,8 @@
 #    a corpus run's corpus-<stamp> folder holds harness.json, and corpus-report.json in its
 #    corpus folder. A corpus's clips never leave the PC (README section 7.5). A probe run's
 #    probe-<stamp> folder holds harness.json, probe.json, caps.json and probe.trace, which is sent
-#    as a clip is.
+#    as a clip is. A comparison's compare-<stamp> folder holds harness.json; its recordings of frame
+#    times stay on the PC (harness-compare.ps1).
 #  - Clip: a capture's capture.mp4 in 48 KiB blocks, with its size and SHA-256.
 # A copy older than the job's start (from C:\kairo\logs\<Id>.result.json) is refused, so a failed
 # job never passes off an earlier run's file. Nothing in the logs folder is created, renamed or
@@ -59,9 +60,10 @@ if ($Pc.ContainsKey('File')) {
 }
 
 # A run folder: the job's own id names it.
-if ($id -cnotmatch '^(harness|corpus|probe)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus|probe)-<yyyyMMdd>-<HHmmss>$' 2 }
+if ($id -cnotmatch '^(harness|corpus|probe|compare)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus|probe|compare)-<yyyyMMdd>-<HHmmss>$' 2 }
 $corpusRun = $id -cmatch '^corpus-'
 $probeRun = $id -cmatch '^probe-'
+$compareRun = $id -cmatch '^compare-'
 $folder = Join-Path $Kairo.Logs $id
 Send-KV 'result_exit' ([string](Get-Field $result 'exit_code'))
 Send-KV 'result_reason' ([string](Get-Field $result 'reason'))
@@ -102,7 +104,7 @@ function Send-Whole([string]$Path, [string]$Name, [string]$Key, [long]$Limit) {
 }
 
 if ($Pc['Clip']) {
-    if ($corpusRun -or $probeRun) { Fail 'only a capture has a clip to fetch' 2 }
+    if ($corpusRun -or $probeRun -or $compareRun) { Fail 'only a capture has a clip to fetch' 2 }
     $path = Join-Path $folder 'capture.mp4'
     if (-not (Assert-Fresh $path 'capture.mp4')) { Fail 'the run wrote no capture.mp4' }
     try {
@@ -149,6 +151,10 @@ if ($Pc['Logs']) {
     }
     if ($probeRun) {
         $names = @('harness.json', $Trace, 'probe.json', 'caps.json', 'testbed.log', 'testbed.err', 'probe.err', 'caps.err')
+    }
+    if ($compareRun) {
+        # FFmpeg's log of each run that records the game, repeats included.
+        $names = @('harness.json') + @(foreach ($run in '2b', '3b', '6b') { foreach ($try in 1..3) { 'run' + $run + '-' + $try + '.ffmpeg.log' } })
     }
     foreach ($name in $names) {
         $path = Join-Path $folder $name
@@ -199,6 +205,7 @@ if ($corpusRun) {
     $inCorpus = @('corpus-report.json')
 }
 if ($probeRun) { $allowed = @('harness.json', $Trace, 'probe.json', 'caps.json') }
+if ($compareRun) { $allowed = @('harness.json') }
 $fetched = 0
 foreach ($name in @($Pc['Files'])) {
     if ($allowed -cnotcontains [string]$name) { Fail ('not a file this run folder holds: ' + $name) 2 }

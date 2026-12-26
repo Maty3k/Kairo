@@ -32,6 +32,17 @@ pub const BLIND_AFTER: u32 = 4;
 /// The committed list of well-known games.
 const KNOWN_GAMES: &str = include_str!("known-games.txt");
 
+/// Those of them that run with an anti-cheat.
+const ANTI_CHEAT_GAMES: &str = include_str!("anti-cheat-games.txt");
+
+/// Whether `program`, a file name in any case, is a well-known game with an anti-cheat: Kairo's
+/// first run in one is a practice or unranked match with its player at the PC (CLAUDE.md), never a
+/// benchmark.
+pub fn has_anti_cheat(program: &str) -> bool {
+    let program = program.trim().to_lowercase();
+    file_names(ANTI_CHEAT_GAMES).any(|name| name == program)
+}
+
 /// The programs that count as games, by file name and without case.
 #[derive(Debug, Clone)]
 pub struct Games {
@@ -259,6 +270,42 @@ mod tests {
     fn with(mut look: Look, name: &str) -> Look {
         look.running.as_mut().unwrap().push(program(300, name));
         look
+    }
+
+    #[test]
+    fn games_with_an_anti_cheat_are_known_by_name_in_any_case() {
+        for game in [
+            "VALORANT-Win64-Shipping.exe",
+            "valorant-win64-shipping.EXE",
+            "League of Legends.exe",
+            "FortniteClient-Win64-Shipping.exe",
+            "r5apex_dx12.exe",
+            "cs2.exe",
+        ] {
+            assert!(has_anti_cheat(game), "{game}");
+        }
+        // PLAN's own games, and names that only look like one.
+        for game in [
+            "SandFall-Win64-Shipping.exe",
+            "HorizonForbiddenWest.exe",
+            "HorizonZeroDawnRemastered.exe",
+            "notcs2.exe",
+            "cs2",
+            "",
+        ] {
+            assert!(!has_anti_cheat(game), "{game}");
+        }
+        // The list is part of the other one, in the same order: devrun knows every game on it.
+        let mut known = KNOWN_GAMES.lines();
+        for name in ANTI_CHEAT_GAMES
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            assert!(
+                known.any(|k| k == name),
+                "{name} isn't in known-games.txt, or out of order"
+            );
+        }
     }
 
     #[test]

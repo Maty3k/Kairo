@@ -1,6 +1,6 @@
 [package]
 name = "kairo-harness"
-description = "M1's Windows orchestrator behind pc harness: displays, gate 2's capture, gate 1's PC corpus and gate 3's traces (research 16 §7-8)."
+description = "M1's Windows orchestrator behind pc harness: displays, gate 2's capture, gate 1's PC corpus and gate 3's traces (research 16 §7-8), and SP1's quick look (research 17 §4.13)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,7 +24,7 @@ windows = { workspace = true, features = [
     "Win32_System_Diagnostics_Debug",   # SetErrorMode
     "Win32_System_Diagnostics_ToolHelp", # process snapshots, by name only
     "Win32_System_Threading",           # CREATE_NO_WINDOW
-    "Win32_UI_WindowsAndMessaging",     # the windows over the testbed's: their order and place (ddagrab)
+    "Win32_UI_WindowsAndMessaging",     # the windows over the testbed's: their order and place (ddagrab), and the one in front (compare)
 ] }
 
 # The command lines the harness writes are tested against the programs' own parsers, and its reading
