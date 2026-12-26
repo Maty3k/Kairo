@@ -7,6 +7,7 @@
 //! attaches to another thread's input or opens another process (CLAUDE.md house rules 1 and 4).
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -24,7 +25,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -112,6 +115,36 @@ impl KeepDisplayOn {
 }
 
 impl Drop for KeepDisplayOn {
+    fn drop(&mut self) {
+        // SAFETY: clears this thread's request.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
+}
+
+/// Keeps the PC from going to sleep while it lives, and the screens on too if asked: what
+/// `kairo-devrun` holds during a job. The request belongs to the thread that made it, so the guard
+/// stays there; if the process dies, Windows drops the request.
+pub struct KeepAwake {
+    _on_its_thread: PhantomData<*const ()>,
+}
+
+impl KeepAwake {
+    /// Asks Windows to stay awake; with `screens`, to leave them on as well. Like
+    /// [`KeepDisplayOn`], it doesn't wake a dark display.
+    pub fn new(screens: bool) -> KeepAwake {
+        let mut request = ES_CONTINUOUS | ES_SYSTEM_REQUIRED;
+        if screens {
+            request |= ES_DISPLAY_REQUIRED;
+        }
+        // SAFETY: changes only this thread's execution-state request.
+        unsafe { SetThreadExecutionState(request) };
+        KeepAwake {
+            _on_its_thread: PhantomData,
+        }
+    }
+}
+
+impl Drop for KeepAwake {
     fn drop(&mut self) {
         // SAFETY: clears this thread's request.
         unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
@@ -433,12 +466,13 @@ const COVER_TITLE: &str = "Kairo cover";
 /// Whether a [`Cover`] is hidden from screen capture (research 17 §4.3, Q4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureExclusion {
-    /// Capture sees the cover as the black it is: the bench's covers (Q4's recommendation).
+    /// Capture sees the cover as the black it is: the bench's covers (Q4's recommendation) and
+    /// `kairo-devrun`'s (PLAN §3.1).
     Off,
-    /// Hidden from capture, which then sees what is under it, for a run that captures a
-    /// covered display (the runner's "capture-excluded" cover, PLAN §3.1 and M1):
-    /// `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on the cover's own window, set and read
-    /// back before it is shown (Windows 10 2004 and later).
+    /// Hidden from capture, which then sees what is under it, for a run that captures a covered
+    /// display: `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on the cover's own window, set
+    /// and read back before it is shown (Windows 10 2004 and later). Nothing asks for it today: to
+    /// an anti-cheat, a topmost window that hides from capture looks like a cheat's overlay.
     On,
 }
 

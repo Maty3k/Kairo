@@ -108,6 +108,7 @@ RULES = {
         allowed_in=[
             'crates/kairo-devrun/src/run.rs',           # the job
             'crates/kairo-devrun/src/spawn.rs',         # kairo-hello and the watcher
+            'crates/kairo-devrun/tests/desktop/main.rs',  # kairo-devrun, itself and powercfg
             'crates/kairo-harness/src/run.rs',          # the testbed, the tone, FFmpeg, kairo-verify
             'crates/kairo-verify/src/cli.rs',           # FFmpeg, here and below: dev-tools, tests
             'crates/kairo-verify/src/content_tests.rs',

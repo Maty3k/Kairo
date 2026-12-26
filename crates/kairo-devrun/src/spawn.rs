@@ -45,13 +45,19 @@ impl fmt::Display for StartError {
 }
 
 /// Starts `command` suspended, puts it in a new kill-on-close job and lets it run, so even its
-/// first instructions run inside the job and every process it starts can be stopped.
+/// first instructions run inside the job and every process it starts can be stopped. With a
+/// `job_name`, another process can ask [`platform::job_holds`] whether a program is the job's.
 // TODO(verify) on the PC (M0): this nests correctly when `kairo-devrun` itself runs inside the
 // scheduled task's job (nested jobs exist since Windows 8; CI covers only the plain case).
-pub fn start_in_job(command: &mut Command, creation_flags: u32) -> Result<Started, StartError> {
+pub fn start_in_job(
+    command: &mut Command,
+    creation_flags: u32,
+    job_name: Option<&str>,
+) -> Result<Started, StartError> {
     command.creation_flags(creation_flags | CREATE_SUSPENDED.0);
     let mut child = command.spawn().map_err(StartError::Spawn)?;
-    let job = match Job::kill_on_close().and_then(|job| job.assign(&child).map(|()| job)) {
+    let job = Job::kill_on_close(job_name).and_then(|job| job.assign(&child).map(|()| job));
+    let job = match job {
         Ok(job) => job,
         Err(error) => {
             let _ = child.kill();
@@ -118,7 +124,7 @@ pub fn engine(layout: &Layout) -> ExitCode {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut started = match start_in_job(&mut command, 0) {
+    let mut started = match start_in_job(&mut command, 0, None) {
         Ok(started) => started,
         Err(error) => {
             let message = format!("cannot run {}: {error}", hello.display());
@@ -170,4 +176,52 @@ fn working_dir(layout: &Layout) -> PathBuf {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .unwrap_or(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::ExitStatusExt;
+
+    /// `cmd` with a program of its own that runs for 30 seconds.
+    fn start(job_name: Option<&str>) -> Started {
+        let mut command = Command::new("cmd");
+        command
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null());
+        match start_in_job(&mut command, CREATE_NO_WINDOW.0, job_name) {
+            Ok(started) => started,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn a_job_knows_its_own_programs_and_no_others() {
+        let name = format!(r"Local\Kairo.Devrun.Test.Job.{}", std::process::id());
+        let first = start(Some(&name));
+        // The name is taken, so this one's job has none.
+        let second = start(Some(&name));
+        let (one, two) = (first.child.id(), second.child.id());
+        assert!(first.job.process_ids().unwrap().contains(&one));
+        assert!(!first.job.process_ids().unwrap().contains(&two));
+        assert!(second.job.process_ids().unwrap().contains(&two));
+        assert!(platform::job_holds(&name, one));
+        // A program that started outside the job never looks like the job's.
+        for other in [two, std::process::id(), 0, 4] {
+            assert!(!platform::job_holds(&name, other), "{other}");
+        }
+        assert!(!platform::job_holds(&format!("{name}.none"), one));
+        // cmd's own program is on the list too, once it runs.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while first.job.process_ids().unwrap().len() < 2 {
+            assert!(std::time::Instant::now() < until, "ping never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for mut started in [first, second] {
+            started.job.terminate(ABORT_EXIT_CODE).unwrap();
+            let status = started.child.wait().unwrap();
+            assert_eq!(status, std::process::ExitStatus::from_raw(ABORT_EXIT_CODE));
+        }
+        assert!(!platform::job_holds(&name, one));
+    }
 }
