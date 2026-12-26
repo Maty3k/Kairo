@@ -557,8 +557,10 @@ mod tests {
 
     #[test]
     fn a_refused_run_removes_no_corpus() {
-        let logs =
-            std::env::temp_dir().join(format!("kairo-harness-refused-{}", std::process::id()));
+        let logs = std::env::temp_dir().join(format!(
+            "kairo-harness-corpus-refused-{}",
+            std::process::id()
+        ));
         let request = request();
         let mut run = run_in(&logs, &request);
         // One whole corpus more than a run keeps, so pruning before the refusal removes one.

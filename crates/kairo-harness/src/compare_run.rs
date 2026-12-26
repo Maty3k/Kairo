@@ -721,7 +721,7 @@ mod tests {
     impl Run {
         /// Its game is this test, unless told otherwise.
         fn new(name: &str) -> Run {
-            let logs = format!("kairo-harness-{name}-{}", std::process::id());
+            let logs = format!("kairo-harness-compare-{name}-{}", std::process::id());
             let logs = std::env::temp_dir().join(logs);
             fs::create_dir_all(&logs).unwrap();
             fs::write(logs.join("presentmon.cmd"), RECORDER).unwrap();
