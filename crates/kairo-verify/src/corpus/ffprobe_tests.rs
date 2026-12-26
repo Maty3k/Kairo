@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::ffprobe::{self, CrossCheck, MAX_LISTED};
 use crate::Clip;
-use crate::testkit::Spec;
+use crate::testkit::{ColrSpec, Spec};
 
 fn clip(spec: &Spec) -> Clip {
     Clip::read(&mut spec.build().as_slice()).unwrap()
@@ -87,20 +87,104 @@ fn ffprobe_reads_the_test_kits_clip_as_the_parser_does() {
     let checked = compare(&good_json());
     assert!(checked.agrees(), "{checked:?}");
     assert_eq!((checked.streams, checked.packets), (4, 120 + 3 * 95));
-    // A field ffprobe leaves out isn't compared.
-    let quiet = differences(|j| {
-        let video = j["streams"][0].as_object_mut().unwrap();
-        for field in [
-            "color_primaries",
-            "color_space",
-            "profile",
-            "pix_fmt",
-            "tags",
-        ] {
-            video.remove(field);
+}
+
+#[test]
+fn a_field_ffprobe_leaves_out_is_a_difference() {
+    // Every field of the good clip's streams but `index`, which finds the stream, and audio's
+    // `profile`, which isn't compared.
+    let good = good_json();
+    for (index, stream) in good["streams"].as_array().unwrap().iter().enumerate() {
+        for (field, value) in stream.as_object().unwrap() {
+            let found = differences(|j| {
+                j["streams"][index].as_object_mut().unwrap().remove(field);
+            });
+            let (field, value) = match value {
+                Value::Object(inner) => {
+                    let (key, value) = inner.iter().next().unwrap();
+                    (format!("{field}.{key}"), value)
+                }
+                _ => (field.clone(), value),
+            };
+            let ours = value.as_str().map_or(value.to_string(), str::to_owned);
+            let want = match field.as_str() {
+                "index" => format!("stream {index}: not in ffprobe's list"),
+                "profile" if index > 0 => {
+                    assert!(found.is_empty(), "{found:?}");
+                    continue;
+                }
+                _ => format!("stream {index}: {field} is {ours} to the parser, ffprobe gives none"),
+            };
+            assert_eq!(found, [want], "stream {index}, {field}");
         }
-    });
-    assert!(quiet.is_empty(), "{quiet:?}");
+    }
+}
+
+#[test]
+fn a_clips_colour_is_colrs_before_the_sps_as_ffmpeg_9_has_it() {
+    let nclx = |p, t, m, full| vec![ColrSpec::Nclx(p, t, m, full, 0)];
+    let bt709 = Some((1, 1, 1));
+    let ntsc = ["smpte170m", "smpte170m", "smpte170m", "tv"];
+    // `colr`, the VUI's codes and full range, and what they give: primaries, transfer, matrix and
+    // range, "" for none.
+    for (colr, codes, full_range, want) in [
+        // The corpus's `colr` clip: the container wins.
+        (nclx(6, 6, 6, false), bt709, false, ntsc),
+        // Its three codes go together: one that is specified brings the unspecified ones along.
+        (nclx(9, 2, 2, false), bt709, false, ["bt2020", "", "", "tv"]),
+        // None specified: the VUI's codes, but the range is still colr's.
+        (
+            nclx(2, 2, 2, true),
+            bt709,
+            false,
+            ["bt709", "bt709", "bt709", "pc"],
+        ),
+        // No colr: all of it from the VUI.
+        (vec![], bt709, true, ["bt709", "bt709", "bt709", "pc"]),
+        (vec![], None, false, ["", "", "", "tv"]),
+        // No codes in the VUI: colr's.
+        (
+            nclx(1, 1, 1, false),
+            None,
+            true,
+            ["bt709", "bt709", "bt709", "tv"],
+        ),
+    ] {
+        let mut spec = Spec::good();
+        spec.colr = colr;
+        let vui = spec.sps.vui.as_mut().unwrap();
+        (vui.colour, vui.full_range) = (codes, full_range);
+        let read = clip(&spec);
+        let fields = [
+            "color_primaries",
+            "color_transfer",
+            "color_space",
+            "color_range",
+        ];
+        let given = || {
+            fields
+                .into_iter()
+                .zip(want)
+                .filter(|(_, value)| !value.is_empty())
+        };
+        let mut json = good_json();
+        for field in fields {
+            json["streams"][0].as_object_mut().unwrap().remove(field);
+        }
+        for (field, value) in given() {
+            json["streams"][0][field] = json!(value);
+        }
+        let checked = ffprobe::compare("clip.mp4", &read, &json.to_string());
+        assert!(checked.agrees(), "{want:?}: {checked:#?}");
+        // And each of them is compared: another value in its place is a difference.
+        for (field, value) in given() {
+            let mut json = json.clone();
+            json["streams"][0][field] = json!("other");
+            let checked = ffprobe::compare("clip.mp4", &read, &json.to_string());
+            let told = format!("stream 0: {field} is {value} to the parser, other to ffprobe");
+            assert_eq!(checked.differences, [told], "{want:?}");
+        }
+    }
 }
 
 #[test]
@@ -388,8 +472,9 @@ fn ffprobe_is_asked_for_the_file_alone() {
 }
 
 /// Opt-in: a real ffprobe (`KAIRO_FFPROBE`) reads every clip in `KAIRO_CLIPS`, a folder, as the
-/// parser does. On the Mac: Homebrew's ffprobe on the VideoToolbox corpus, which holds B-frames,
-/// an edit list, moov last, a second default track and a `colr` the VUI contradicts.
+/// parser does. On the Mac: FFmpeg 9's ffprobe on the VideoToolbox corpus, which holds B-frames,
+/// an edit list, moov last, a second default track and a `colr` the VUI contradicts, whose colour
+/// an older ffprobe such as 8.0.1 reads differently.
 #[test]
 #[ignore = "needs KAIRO_FFPROBE and KAIRO_CLIPS"]
 fn a_real_ffprobe_reads_real_clips_as_the_parser_does() {
