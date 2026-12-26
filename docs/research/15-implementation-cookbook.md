@@ -56,7 +56,7 @@
 | P15 | Sentry: set `ClientOptions.server_name` explicitly | §2.9 | **[RC]** sentry-contexts fills in the hostname (PII) |
 | P16 | Media opts out of EcoQoS (`SetProcessInformation(ProcessPowerThrottling)`, `EXECUTION_SPEED \| IGNORE_TIMER_RESOLUTION`, StateMask 0); pacer and mouse poll use `CreateWaitableTimerExW(HIGH_RESOLUTION)` | §2.1 lifecycle | research 11 E11 (missing from the plan) |
 | P17 | `pc bench`: PresentMon `--session_name KairoBench --qpc_time --track_gpu_video --track_frame_type`; PDH video-engine sampler matching "video" case-insensitively; gate adds "upper 95% CI ≤4%"; budget stated "with AMD Instant Replay off" | §3.2 | 13 §5; **[RC]** AMD engine-type name uncertain; Adrenalin ships its own PresentMon |
-| P18 | SP9: read the installed driver's `HKLM\SOFTWARE\AMD\DVR\*Hotkey` values; do not trust published AMD default lists | M2 SP9 | **[RC]** only Ctrl+Shift+O/L confirmed by AMD |
+| P18 | SP9: read the installed driver's hotkeys and the user's own (research 13 §4.3); do not trust published AMD default lists | M2 SP9 | **[RC]** only Ctrl+Shift+O/L confirmed by AMD |
 | P19 | Pop-up: create once, `SW_HIDE` when idle, `SW_SHOWNOACTIVATE` ≤2 s; never a transparent topmost window over a game; test with AMD's metrics overlay on | §2.5 | 13 §2.4 (Composed Flip), AMD 26.10.1 known overlay issues |
 | P20 | Pins: `tauri` =2.12.5 with `tauri-build` =2.7.4 (they move together: 2.12.5 needs `tauri-build` ^2.7.4), `@tauri-apps/cli` 2.12.4, `@tauri-apps/api` 2.12.4 (reviewed in M0 on 2026-10-23, §12 item 22); pin `webdriverio@9.32.0` (npm `latest` is now 10.1.0, which breaks `@wdio/tauri-service` 1.5.0's `^9` peer) | §2.11 | **[RC]** |
 | P21 | No host-side CMake build dependencies in the workspace: cargo-xwin exports non-target-specific `CL_FLAGS`, `RCFLAGS`, `LIB`, `CMAKE_GENERATOR=Ninja`, `CMAKE_SYSTEM_NAME=Windows` (Sentry stays on `native-tls`, so no `aws-lc-sys`) | §3.1 | **[RC]** |
@@ -846,7 +846,7 @@ pub fn set(hwnd: HWND, id: i32, b: Binding, was_registered: bool) -> HotkeyStatu
     }
 }
 ```
-- On a failed change, re-register the old binding. Display names: `MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)` → `GetKeyNameTextW`. AMD's in-game hook means `RegisterHotKey` success does not prove there is no clash: parse `HKLM\SOFTWARE\AMD\DVR\*Hotkey` (names **[U]**, SP9).
+- On a failed change, re-register the old binding. Display names: `MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)` → `GetKeyNameTextW`. AMD's in-game hook means `RegisterHotKey` success does not prove there is no clash: read AMD's three registry keys as `kairo-probes`' `hotkey/amd.rs` does (research 13 §4.3; **[U]** until SP9).
 - Mouse side buttons (opt-in): 8 ms `CreateWaitableTimerExW(.., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)` + `SetWaitableTimer(timer, &-80_000, 8, ..)`; `GetAsyncKeyState(VK_XBUTTON1/2) & 0x8000` only (0 under UIPI); ignored while a Kairo window is in front.
 - Elevation: `GetWindowThreadProcessId` → `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `OpenProcessToken(TOKEN_QUERY)` → `GetTokenInformation(TokenElevation)`; access denied = Unknown, not Elevated. Cache per PID.
 

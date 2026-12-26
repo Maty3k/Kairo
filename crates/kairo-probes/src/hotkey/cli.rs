@@ -10,21 +10,22 @@ pub const USAGE: &str = "usage: kairo-hotkey-probe check
        kairo-hotkey-probe watch --seconds N [--stop-on-stdin-eof]
        kairo-hotkey-probe --version | --help
 check registers Kairo's default hotkeys (Alt+F8, Alt+Shift+F8 and Alt+F6) on a message-only
-window and reports each one's status, reads AMD's hotkeys (HKLM\\SOFTWARE\\AMD\\DVR, for reading
-only) and reports any on a default chord, then exits. watch does the same, then keeps the
-hotkeys for N seconds (1 to 86400) and logs every press of them and of the mouse side buttons
-(polled every 8 ms) with its QPC time and the foreground window's elevation; with
---stop-on-stdin-eof it also ends when its standard input does. The output is one JSON object
-per line on standard output, and it names no window, process, file or person.
+window and reports each one's status, reads AMD's hotkeys (HKLM\\SOFTWARE\\AMD\\DVR,
+HKCU\\Software\\AMD\\DVR and HKCU\\Software\\AMD\\CN, for reading only) and reports any on a
+default chord, then exits. watch does the same, then keeps the hotkeys for N seconds (1 to
+86400) and logs every press of them and of the mouse side buttons (polled every 8 ms) with its
+QPC time and the foreground window's elevation; with --stop-on-stdin-eof it also ends when its
+standard input does. The output is one JSON object per line on standard output, and it names no
+window, process, file or person.
 Exit codes: 0 ok, 2 usage, 3 a clash (a default chord in use or reserved, or one of AMD's
 hotkeys on one), 4 the probe failed (its window, a registration refused otherwise, or its
-timer), 5 AMD's hotkeys couldn't be judged (the key unreadable or holding no hotkey, or a
+timer), 5 AMD's hotkeys couldn't be judged (a key unreadable, none holding a hotkey, or a
 value in an unknown form).";
 
 /// Exit codes. When several apply, the first in this order wins: failed, clash, AMD unknown.
 pub mod exit {
-    /// Every default chord registered and none of AMD's hotkeys on one (or no AMD key); a
-    /// watch ran to its end.
+    /// Every default chord registered and none of AMD's hotkeys on one (or none of AMD's keys
+    /// there); a watch ran to its end.
     pub const OK: u8 = 0;
     /// A bad command line.
     pub const USAGE: u8 = 2;
@@ -33,8 +34,8 @@ pub mod exit {
     /// The probe failed: its window, a registration refused for another reason, or the watch's
     /// timer or wait.
     pub const FAILED: u8 = 4;
-    /// AMD's hotkeys couldn't be judged: the key couldn't be read or holds no `*Hotkey` value,
-    /// or a value isn't in a form the probe reads, so a clash can't be ruled out.
+    /// AMD's hotkeys couldn't be judged: a key couldn't be read, they hold no hotkey, or one
+    /// isn't in a form the probe reads, so a clash can't be ruled out.
     pub const AMD_UNKNOWN: u8 = 5;
 }
 
@@ -160,6 +161,36 @@ mod tests {
         ] {
             assert_eq!(parse(&args(line)), Ok(command), "{line}");
         }
+    }
+
+    /// `pc run hotkey-check` and `pc run hotkey-watch`.
+    #[test]
+    fn the_job_presets_start_a_check_and_ten_minutes_of_watching() {
+        let preset = |text: &str| {
+            let job = kairo_core::job::parse_job(text.as_bytes()).unwrap();
+            let command = parse(&job.cmd[1..]).unwrap();
+            assert_eq!(
+                job.cmd[0],
+                "C:\\kairo\\bin\\current\\kairo-hotkey-probe.exe"
+            );
+            (job, command)
+        };
+        let (check, command) = preset(include_str!("../../../../tools/mac/jobs/hotkey-check.json"));
+        assert_eq!(command, Command::Check);
+        assert!(check.abort_on_input && !check.game_stops_off_owner_present);
+        // SP5's presses are the owner's, in a game. The probe ends before the job's time does.
+        let (watch, command) = preset(include_str!("../../../../tools/mac/jobs/hotkey-watch.json"));
+        let seconds = 600;
+        let stop_on_stdin_eof = false;
+        assert_eq!(
+            command,
+            Command::Watch(Watch {
+                seconds,
+                stop_on_stdin_eof
+            })
+        );
+        assert!(!watch.abort_on_input && watch.game_stops_off_owner_present);
+        assert!(watch.max_seconds > u64::from(seconds));
     }
 
     #[test]

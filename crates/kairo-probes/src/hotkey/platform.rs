@@ -13,7 +13,7 @@
 //! - [`side_buttons_down`]: `GetAsyncKeyState` of `VK_XBUTTON1` and `VK_XBUTTON2`, the only keys
 //!   whose state the probe reads, polled on an 8 ms high-resolution waitable timer
 //!   ([`PollTimer`], [`wait`]).
-//! - [`read_amd_hotkeys`] and [`amd_hotkeys_disabled`]: AMD's values, from keys opened with
+//! - [`read_amd_keys`] and [`amd_hotkeys_disabled`]: AMD's values, from keys opened with
 //!   `KEY_QUERY_VALUE` only.
 //!
 //! Nothing here synthesises input, hooks anything, reads raw input or reads another process's
@@ -48,7 +48,7 @@ use windows::core::{HSTRING, Owned, PCWSTR, PWSTR};
 
 use kairo_window::platform::now_hns;
 
-use super::amd::{self, RawValue, Read};
+use super::amd::{self, Key, RawValue, Read};
 use super::binding::{Chord, Status, flags};
 use super::watch::{Elevation, Side, is_kairo_window};
 
@@ -385,10 +385,15 @@ pub fn wait(timer: &PollTimer, ms: u32) -> Wake {
     }
 }
 
-/// AMD's hotkey values ([`amd::DVR_KEY`] under `HKEY_LOCAL_MACHINE`, its 64-bit view), read
-/// only.
-pub fn read_amd_hotkeys() -> Read {
-    read_key(HKEY_LOCAL_MACHINE, amd::DVR_KEY, amd::is_hotkey_name)
+/// The values of AMD's keys, in [`Key::ALL`]'s order, read only.
+pub fn read_amd_keys() -> [Read; Key::ALL.len()] {
+    Key::ALL.map(|key| {
+        let root = match key {
+            Key::Machine => HKEY_LOCAL_MACHINE,
+            Key::User | Key::Toggles => HKEY_CURRENT_USER,
+        };
+        read_key(root, key.path())
+    })
 }
 
 /// `HKCU\Software\AMD\DVR\HotkeysDisabled`, if it is there as a DWORD. `RegGetValueW` opens the
@@ -401,7 +406,7 @@ pub fn amd_hotkeys_disabled() -> Option<u32> {
     let read = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            &HSTRING::from(amd::USER_DVR_KEY),
+            &HSTRING::from(Key::User.path()),
             &HSTRING::from(amd::HOTKEYS_DISABLED),
             RRF_RT_REG_DWORD,
             None,
@@ -412,10 +417,9 @@ pub fn amd_hotkeys_disabled() -> Option<u32> {
     (read == ERROR_SUCCESS).then_some(value)
 }
 
-/// The values of `path` under `root` (its 64-bit view) whose names pass `keep`, up to
-/// [`amd::MAX_VALUES`] values and [`amd::MAX_DATA`] bytes each. The key is opened with
-/// `KEY_QUERY_VALUE` only.
-fn read_key(root: HKEY, path: &str, keep: fn(&str) -> bool) -> Read {
+/// The values of `path` under `root` (its 64-bit view), up to [`amd::MAX_VALUES`] values and
+/// [`amd::MAX_DATA`] bytes each. The key is opened with `KEY_QUERY_VALUE` only.
+fn read_key(root: HKEY, path: &str) -> Read {
     let path = HSTRING::from(path);
     let mut key = HKEY::default();
     // SAFETY: opens the key to read its values only; `path` outlives the call and `key` is a
@@ -437,14 +441,14 @@ fn read_key(root: HKEY, path: &str, keep: fn(&str) -> bool) -> Read {
     }
     // SAFETY: RegOpenKeyExW succeeded, so the handle is ours alone; Owned closes it.
     let key = unsafe { Owned::new(key) };
-    match read_values(*key, keep) {
+    match read_values(*key) {
         Ok(values) => Read::Values(values),
         Err(code) => Read::Unreadable(code),
     }
 }
 
-/// The open `key`'s values whose names pass `keep`; an error as an HRESULT.
-fn read_values(key: HKEY, keep: fn(&str) -> bool) -> Result<Vec<RawValue>, i32> {
+/// The open `key`'s values; an error as an HRESULT.
+fn read_values(key: HKEY) -> Result<Vec<RawValue>, i32> {
     let mut count = 0_u32;
     let mut longest_name = 0_u32;
     // SAFETY: our open key; the two out pointers are locals and the others are null, which the
@@ -496,9 +500,6 @@ fn read_values(key: HKEY, keep: fn(&str) -> bool) -> Result<Vec<RawValue>, i32> 
             return Err(listed.to_hresult().0);
         }
         let text = String::from_utf16_lossy(name.get(..name_len as usize).unwrap_or_default());
-        if !keep(&text) {
-            continue;
-        }
         // RegEnumValueW wrote the name's NUL after it, so `name` names the value as it is.
         if let Some(value) = read_value(key, &name, text, size)? {
             values.push(value);
@@ -551,15 +552,12 @@ fn read_value(key: HKEY, name: &[u16], text: String, size: u32) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hotkey::binding::{HOTKEY_ALREADY_REGISTERED, Mods, vk};
+    use crate::hotkey::binding::{HOTKEY_ALREADY_REGISTERED, Mods, WINUSER_NAMES, vk};
     use windows::Win32::Foundation::ERROR_HOTKEY_ALREADY_REGISTERED;
     use windows::Win32::System::Registry::{
         REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_F1, VK_F6, VK_F8, VK_F12,
-        VK_F24, VK_XBUTTON1, VK_XBUTTON2,
-    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
     /// Whether CI says it has a desktop (`KAIRO_CI_DESKTOP`, set by Windows CI's test step, as
@@ -611,6 +609,24 @@ mod tests {
         ] {
             assert_eq!(ours, theirs.0);
         }
+    }
+
+    #[test]
+    fn the_winuser_names_are_windows() {
+        macro_rules! codes {
+            ($($name:ident)*) => { [$((stringify!($name), $name.0)),*] };
+        }
+        let windows = codes!(
+            VK_BACK VK_CLEAR VK_CAPITAL VK_PRIOR VK_NEXT VK_SELECT VK_PRINT VK_EXECUTE VK_SNAPSHOT
+            VK_HELP VK_APPS VK_SLEEP VK_MULTIPLY VK_ADD VK_SEPARATOR VK_SUBTRACT VK_DECIMAL
+            VK_DIVIDE VK_NUMLOCK VK_SCROLL VK_BROWSER_BACK VK_BROWSER_FORWARD VK_BROWSER_REFRESH
+            VK_BROWSER_STOP VK_BROWSER_SEARCH VK_BROWSER_FAVORITES VK_BROWSER_HOME VK_VOLUME_MUTE
+            VK_VOLUME_DOWN VK_VOLUME_UP VK_MEDIA_NEXT_TRACK VK_MEDIA_PREV_TRACK VK_MEDIA_STOP
+            VK_MEDIA_PLAY_PAUSE VK_OEM_1 VK_OEM_PLUS VK_OEM_COMMA VK_OEM_MINUS VK_OEM_PERIOD
+            VK_OEM_2 VK_OEM_3 VK_OEM_4 VK_OEM_5 VK_OEM_6 VK_OEM_7
+        );
+        let ours = WINUSER_NAMES.map(|(name, code)| (format!("VK_{name}"), code));
+        assert_eq!(ours, windows.map(|(name, code)| (name.to_owned(), code)));
     }
 
     #[test]
@@ -694,44 +710,46 @@ mod tests {
     #[test]
     fn the_poll_timer_fires_every_8_ms() {
         let timer = PollTimer::new(8).unwrap();
-        let start = std::time::Instant::now();
-        let mut fired = 0;
-        while fired < 3 {
+        let mut fired = Vec::new();
+        while fired.len() < 42 {
             match wait(&timer, 1_000) {
-                Wake::Timer => fired += 1,
+                Wake::Timer => fired.push(now_hns()),
                 Wake::Message => while next_message().is_some() {},
                 other => panic!("{other:?}"),
             }
-            assert!(start.elapsed().as_secs() < 5);
         }
-        // Three periods, give or take the first one's start.
-        assert!(start.elapsed().as_millis() >= 12, "{:?}", start.elapsed());
+        // The median of 41 gaps, so a busy machine's few late ones don't matter.
+        let mut gaps: Vec<i64> = fired.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        gaps.sort_unstable();
+        let median_hns = gaps[gaps.len() / 2];
+        assert!((60_000..120_000).contains(&median_hns), "{gaps:?}");
     }
 
     #[test]
     fn the_registry_is_read_by_name_and_absent_keys_are_absent() {
-        let build = read_key(
+        let read = read_key(
             HKEY_LOCAL_MACHINE,
             "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
-            |name| name == "CurrentBuild",
         );
-        let Read::Values(values) = build else {
-            panic!("{build:?}");
+        let Read::Values(values) = read else {
+            panic!("{read:?}");
         };
-        assert_eq!(values.len(), 1);
-        assert_eq!(values[0].kind, amd::kind::SZ);
-        assert_eq!(values[0].data.len(), values[0].size);
-        assert!(values[0].size >= 2);
+        let build: Vec<&RawValue> = values.iter().filter(|v| v.name == "CurrentBuild").collect();
+        assert_eq!(build.len(), 1);
+        assert_eq!(build[0].kind, amd::kind::SZ);
+        assert_eq!(build[0].data.len(), build[0].size);
+        assert!(build[0].size >= 2);
         assert_eq!(
             read_key(
                 HKEY_LOCAL_MACHINE,
-                "SOFTWARE\\Kairo hotkey probe test, never made",
-                |_| true
+                "SOFTWARE\\Kairo hotkey probe test, never made"
             ),
             Read::Absent
         );
-        // AMD's key is absent on a runner, or read; never unreadable.
-        assert!(!matches!(read_amd_hotkeys(), Read::Unreadable(_)));
+        // AMD's keys are absent on a runner, or read; never unreadable.
+        for read in read_amd_keys() {
+            assert!(!matches!(read, Read::Unreadable(_)));
+        }
         let _ = amd_hotkeys_disabled();
     }
 }

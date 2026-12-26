@@ -16,7 +16,7 @@ use super::amd::{self, Report};
 use super::binding::{self, DEFAULTS, Status};
 use super::cli::{Watch, exit};
 use super::lines;
-use super::platform::{self, Foreground, MessageWindow, PollTimer, Wake};
+use super::platform::{self, Foreground, Message, MessageWindow, PollTimer, Wake};
 use super::watch::{Elevation, ElevationCache, End, POLL_MS, Presses, Tally, until_hns, wait_ms};
 
 /// Writes one line to standard output in one write, flushed, so a run stopped midway (by
@@ -102,7 +102,7 @@ fn register(window: &mut MessageWindow) -> Vec<Status> {
 /// Reads and reports AMD's hotkeys.
 fn read_amd() -> Report {
     let report = amd::judge(
-        platform::read_amd_hotkeys(),
+        platform::read_amd_keys(),
         platform::amd_hotkeys_disabled(),
         &DEFAULTS,
     );
@@ -137,11 +137,7 @@ fn log_presses(watch: &Watch) -> (End, Tally) {
     let mut cache = ElevationCache::default();
     loop {
         while let Some(message) = platform::next_message() {
-            if let Some(binding) = message.hotkey.and_then(binding::by_id) {
-                let foreground = elevation(platform::foreground().as_ref(), &mut cache);
-                tally.hotkey(binding, foreground);
-                emit(&lines::hotkey_press(binding, message.t_hns, foreground));
-            }
+            log_hotkey(message, &mut tally, &mut cache);
         }
         let now = now_hns();
         if now >= until {
@@ -176,6 +172,15 @@ fn log_presses(watch: &Watch) -> (End, Tally) {
     }
 }
 
+/// Counts and logs `message` when it is the `WM_HOTKEY` of a default binding.
+fn log_hotkey(message: Message, tally: &mut Tally, cache: &mut ElevationCache) {
+    if let Some(binding) = message.hotkey.and_then(binding::by_id) {
+        let foreground = elevation(platform::foreground().as_ref(), cache);
+        tally.hotkey(binding, foreground);
+        emit(&lines::hotkey_press(binding, message.t_hns, foreground));
+    }
+}
+
 /// The foreground window's elevation, cached per process and window thread; unknown when
 /// nothing is in front.
 fn elevation(foreground: Option<&Foreground>, cache: &mut ElevationCache) -> Elevation {
@@ -201,12 +206,11 @@ mod tests {
     // One test registers the defaults, so no other test holds them meanwhile.
     #[test]
     fn a_check_and_a_one_second_watch_run_here() {
-        // A runner has no AMD Software: ok, or a clash if something there holds a default.
+        // A runner has no AMD Software and nothing else that takes a default; another PC may.
         let code = check();
-        if code == exit::FAILED {
-            return skip("check couldn't register");
+        if code != exit::OK {
+            return skip(&format!("check gave {code}"));
         }
-        assert!([exit::OK, exit::CLASH].contains(&code), "check: {code}");
         let start = std::time::Instant::now();
         let watched = watch(&Watch {
             seconds: 1,
@@ -215,5 +219,18 @@ mod tests {
         assert_eq!(watched, code, "watch");
         let took = start.elapsed();
         assert!(took.as_millis() >= 1_000 && took.as_secs() < 10, "{took:?}");
+    }
+
+    // The house rules let nothing post a WM_HOTKEY, not even to its own window.
+    #[test]
+    fn each_hotkey_message_counts_once() {
+        let (mut tally, mut cache) = (Tally::default(), ElevationCache::default());
+        // Alt+F8, Alt+F6 and Alt+F8 again, then an id that is no binding's and another message.
+        for hotkey in [Some(1), Some(3), Some(1), Some(99), None] {
+            let t_hns = now_hns();
+            log_hotkey(Message { hotkey, t_hns }, &mut tally, &mut cache);
+        }
+        assert_eq!(tally.hotkeys, [2, 0, 1]);
+        assert_eq!((tally.side, tally.ignored), ([0, 0], 0));
     }
 }

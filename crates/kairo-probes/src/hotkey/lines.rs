@@ -9,12 +9,13 @@
 //! 2. One line per default ([`binding()`]): `{"binding":"clip_30s","chord":"Alt+F8",
 //!    "key_name":"F8","status":"registered"|"in_use"|"reserved"|"failed"}`, with `error` (an
 //!    HRESULT) when it failed. `key_name` is the keyboard layout's name for the key, or null.
-//! 3. AMD's lines ([`amd()`]): `{"amd":"absent"|"unreadable"|"read",…,"disabled":true|false|
-//!    null}` with `error` when unreadable, or `hotkeys`, `unset`, `unknown` and `clashes` when
-//!    read; then one `{"amd_hotkey":NAME,…}` per `*Hotkey` value, by name: `chord` (null when
-//!    unset), or `unknown` (its registry type) with `chars` and `text` (plain text or null),
-//!    `value` (a number) or `bytes` (a size); and `clash` naming the default binding it clashes
-//!    with.
+//! 3. AMD's lines ([`amd()`]): `{"amd":"absent"|"unreadable"|"read","hklm_dvr":…,"hkcu_dvr":…,
+//!    "hkcu_cn":…,"hotkeys":n,"unset":n,"unknown":n,"clashes":n,"disabled":true|false|null}`, each
+//!    key `absent`, `read` or, when it couldn't be read, its HRESULT; then one
+//!    `{"amd_hotkey":NAME,"key":"hklm_dvr"|"hkcu_dvr"|"hkcu_cn",…}` per hotkey, by name: `chord`
+//!    (null when unset), `button` (a mouse button), or `unknown` (its registry type) with `chars`
+//!    and `text` (plain text or null), `value` (a number) or `bytes` (a size); and `clash` naming
+//!    the default binding it clashes with.
 //! 4. A watch's start ([`watch_start()`]), `{"watch":"start","qpc_hns":…,"until_hns":…}`, then
 //!    one line per press ([`hotkey_press()`], [`side_press()`]): `{"press":"clip_30s",
 //!    "chord":"Alt+F8","qpc_hns":…,"foreground":"elevated"|"not_elevated"|"unknown"}` or
@@ -28,7 +29,7 @@
 
 use serde_json::Value as Json;
 
-use super::amd::{self, Hotkey, Report, State, Unknown, Value, shown_name};
+use super::amd::{self, Hotkey, Key, Report, State, Unknown, Value, shown_name};
 use super::binding::{Binding, DEFAULTS, Status, hresult_text};
 use super::cli::exit;
 use super::watch::{Elevation, End, POLL_MS, Side, Tally};
@@ -105,25 +106,37 @@ pub fn binding(binding: &Binding, status: Status, key_name: Option<&str>) -> Str
 
 /// AMD's lines: the summary, then each hotkey value.
 pub fn amd(report: &Report) -> Vec<String> {
-    let summary = match report.state {
-        State::Absent => Line::new("amd", "absent"),
-        State::Unreadable(code) => Line::new("amd", "unreadable").with("error", hresult_text(code)),
-        State::Read => Line::new("amd", "read")
-            .with("hotkeys", report.hotkeys.len())
-            .with("unset", report.unset())
-            .with("unknown", report.unknown())
-            .with("clashes", report.clashes()),
+    let state = match report.state() {
+        State::Absent => "absent",
+        State::Unreadable(_) => "unreadable",
+        State::Read => "read",
     };
-    let mut lines = vec![summary.with("disabled", report.disabled).end()];
+    let mut summary = Line::new("amd", state);
+    for (key, state) in Key::ALL.iter().zip(report.keys) {
+        let state = match state {
+            State::Absent => "absent".to_owned(),
+            State::Unreadable(code) => hresult_text(code),
+            State::Read => "read".to_owned(),
+        };
+        summary = summary.with(key.name(), state);
+    }
+    let summary = summary
+        .with("hotkeys", report.hotkeys.len())
+        .with("unset", report.unset())
+        .with("unknown", report.unknown())
+        .with("clashes", report.clashes())
+        .with("disabled", report.disabled);
+    let mut lines = vec![summary.end()];
     lines.extend(report.hotkeys.iter().map(amd_hotkey));
     lines
 }
 
 /// One of AMD's hotkey values.
 fn amd_hotkey(hotkey: &Hotkey) -> String {
-    let line = Line::new("amd_hotkey", shown_name(&hotkey.name));
+    let line = Line::new("amd_hotkey", shown_name(&hotkey.name)).with("key", hotkey.key.name());
     let line = match &hotkey.value {
         Value::Chord(chord) => line.with("chord", chord.to_string()),
+        Value::Button(button) => line.with("button", button.clone()),
         Value::Unset => line.with("chord", Json::Null),
         Value::Unknown(Unknown::Text { kind, chars, plain }) => line
             .with("unknown", amd::kind::name(*kind))
@@ -260,6 +273,12 @@ mod tests {
     }
 
     const DENIED: i32 = 0x8007_0005_u32 as i32;
+    const ABSENT: [Read; 3] = [Read::Absent, Read::Absent, Read::Absent];
+
+    /// AMD's keys with `first` as the first and no other.
+    fn only(first: Read) -> [Read; 3] {
+        [first, Read::Absent, Read::Absent]
+    }
 
     #[test]
     fn the_header_and_the_bindings() {
@@ -300,12 +319,20 @@ mod tests {
     #[test]
     fn amds_lines() {
         assert_eq!(
-            amd(&judge(Read::Absent, None, &DEFAULTS)),
-            ["{\"amd\":\"absent\",\"disabled\":null}\n"]
+            amd(&judge(ABSENT, None, &DEFAULTS)),
+            [
+                "{\"amd\":\"absent\",\"hklm_dvr\":\"absent\",\"hkcu_dvr\":\"absent\",\
+                 \"hkcu_cn\":\"absent\",\"hotkeys\":0,\"unset\":0,\"unknown\":0,\"clashes\":0,\
+                 \"disabled\":null}\n"
+            ]
         );
         assert_eq!(
-            amd(&judge(Read::Unreadable(DENIED), Some(0), &DEFAULTS)),
-            ["{\"amd\":\"unreadable\",\"error\":\"0x80070005\",\"disabled\":false}\n"]
+            amd(&judge(only(Read::Unreadable(DENIED)), Some(0), &DEFAULTS)),
+            [
+                "{\"amd\":\"unreadable\",\"hklm_dvr\":\"0x80070005\",\"hkcu_dvr\":\"absent\",\
+                 \"hkcu_cn\":\"absent\",\"hotkeys\":0,\"unset\":0,\"unknown\":0,\"clashes\":0,\
+                 \"disabled\":false}\n"
+            ]
         );
         let binary = RawValue {
             name: "BlobHotkey".to_owned(),
@@ -320,30 +347,37 @@ mod tests {
             size: 4,
         };
         let report = judge(
-            Read::Values(vec![
-                sz("SaveInstantReplayHotkey", "Alt,F8"),
-                sz("ToggleRsHotkey", "Alt,R"),
-                sz("ToggleCameraHotkey", ""),
-                sz("MouseHotkey", "Ctrl+Mouse4"),
-                binary,
-                number,
-            ]),
+            [
+                Read::Values(vec![
+                    sz("SaveInstantReplayHotkey", "Ctrl+Shift,S"),
+                    sz("ToggleRsHotkey", "Alt,R"),
+                    sz("ToggleCameraHotkey", ""),
+                    sz("MouseHotkey", "Ctrl,MOUSE_4"),
+                    sz("PedalHotkey", "Ctrl+Pedal4"),
+                    binary,
+                ]),
+                Read::Values(vec![sz("SaveInstantReplayHotkey", "Alt,F8")]),
+                Read::Values(vec![number]),
+            ],
             Some(1),
             &DEFAULTS,
         );
         assert_eq!(
             amd(&report),
             [
-                "{\"amd\":\"read\",\"hotkeys\":6,\"unset\":1,\"unknown\":3,\"clashes\":1,\
-                 \"disabled\":true}\n",
-                "{\"amd_hotkey\":\"BlobHotkey\",\"unknown\":\"reg_binary\",\"bytes\":2}\n",
-                "{\"amd_hotkey\":\"MouseHotkey\",\"unknown\":\"reg_sz\",\"chars\":11,\
-                 \"text\":\"Ctrl+Mouse4\"}\n",
-                "{\"amd_hotkey\":\"NumberHotkey\",\"unknown\":\"reg_dword\",\"value\":1234}\n",
-                "{\"amd_hotkey\":\"SaveInstantReplayHotkey\",\"chord\":\"Alt+F8\",\
-                 \"clash\":\"clip_30s\"}\n",
-                "{\"amd_hotkey\":\"ToggleCameraHotkey\",\"chord\":null}\n",
-                "{\"amd_hotkey\":\"ToggleRsHotkey\",\"chord\":\"Alt+R\"}\n",
+                "{\"amd\":\"read\",\"hklm_dvr\":\"read\",\"hkcu_dvr\":\"read\",\"hkcu_cn\":\"read\",\
+                 \"hotkeys\":7,\"unset\":1,\"unknown\":3,\"clashes\":1,\"disabled\":true}\n",
+                "{\"amd_hotkey\":\"BlobHotkey\",\"key\":\"hklm_dvr\",\"unknown\":\"reg_binary\",\
+                 \"bytes\":2}\n",
+                "{\"amd_hotkey\":\"MouseHotkey\",\"key\":\"hklm_dvr\",\"button\":\"Ctrl+MOUSE_4\"}\n",
+                "{\"amd_hotkey\":\"NumberHotkey\",\"key\":\"hkcu_cn\",\"unknown\":\"reg_dword\",\
+                 \"value\":1234}\n",
+                "{\"amd_hotkey\":\"PedalHotkey\",\"key\":\"hklm_dvr\",\"unknown\":\"reg_sz\",\
+                 \"chars\":11,\"text\":\"Ctrl+Pedal4\"}\n",
+                "{\"amd_hotkey\":\"SaveInstantReplayHotkey\",\"key\":\"hkcu_dvr\",\
+                 \"chord\":\"Alt+F8\",\"clash\":\"clip_30s\"}\n",
+                "{\"amd_hotkey\":\"ToggleCameraHotkey\",\"key\":\"hklm_dvr\",\"chord\":null}\n",
+                "{\"amd_hotkey\":\"ToggleRsHotkey\",\"key\":\"hklm_dvr\",\"chord\":\"Alt+R\"}\n",
             ]
         );
     }
@@ -402,18 +436,14 @@ mod tests {
     #[test]
     fn the_verdict_puts_failures_before_clashes_before_unknowns() {
         let ok = [Status::Registered; 3];
-        let absent = judge(Read::Absent, None, &DEFAULTS);
-        let clash = judge(
-            Read::Values(vec![sz("SaveInstantReplayHotkey", "Alt,F6")]),
-            None,
-            &DEFAULTS,
-        );
-        let unknown = judge(
-            Read::Values(vec![sz("SaveInstantReplayHotkey", "Ctrl,Mouse4")]),
-            None,
-            &DEFAULTS,
-        );
-        let unreadable = judge(Read::Unreadable(DENIED), None, &DEFAULTS);
+        let absent = judge(ABSENT, None, &DEFAULTS);
+        let instant_replay = |text| {
+            let values = vec![sz("SaveInstantReplayHotkey", text)];
+            judge(only(Read::Values(values)), None, &DEFAULTS)
+        };
+        let clash = instant_replay("Alt,F6");
+        let unknown = instant_replay("Ctrl,Pedal4");
+        let unreadable = judge(only(Read::Unreadable(DENIED)), None, &DEFAULTS);
         assert_eq!(verdict(&ok, &absent), exit::OK);
         assert_eq!(verdict(&ok, &clash), exit::CLASH);
         assert_eq!(verdict(&ok, &unknown), exit::AMD_UNKNOWN);
@@ -434,13 +464,16 @@ mod tests {
     fn no_line_names_a_window_a_process_a_file_or_a_person() {
         // Hostile AMD values: names and texts holding a path, an account, a program, an address.
         let report = judge(
-            Read::Values(vec![
+            only(Read::Values(vec![
                 sz("C:\\Users\\someone\\game.exe Hotkey", "Alt,F8"),
                 sz("someone@example.com_Hotkey", "C:\\Users\\someone\\game.exe"),
                 sz("S-1-5-21-1-2-3-1001Hotkey", "/home/someone/.config"),
                 sz("SaveHotkey", "\\\\server\\share\\someone"),
                 sz("Plain_Hotkey", "{12345678-1234-1234-1234-123456789012}"),
-            ]),
+                // Values that aren't hotkeys say nothing at all, not even that they are there.
+                sz("LastGame", "someone"),
+                sz("someone", "example"),
+            ])),
             None,
             &DEFAULTS,
         );
@@ -475,7 +508,12 @@ mod tests {
             "unknown",
             "clashes",
             "disabled",
+            "hklm_dvr",
+            "hkcu_dvr",
+            "hkcu_cn",
             "amd_hotkey",
+            "key",
+            "button",
             "chars",
             "text",
             "value",
@@ -505,6 +543,6 @@ mod tests {
         }
         // The hostile names show as their lengths; the clash still counts.
         assert!(lines.iter().any(|l| l.contains("\"<name len=32>\"")));
-        assert_eq!(report.clashes(), 1);
+        assert_eq!((report.clashes(), report.hotkeys.len()), (1, 5));
     }
 }

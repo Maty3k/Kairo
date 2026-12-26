@@ -77,6 +77,24 @@ impl Mods {
     };
 }
 
+impl fmt::Display for Mods {
+    /// The modifiers it has, each with its `+`, in the order Win, Ctrl, Alt, Shift.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Mods {
+            win,
+            ctrl,
+            alt,
+            shift,
+        } = *self;
+        for (on, name) in [(win, "Win"), (ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")] {
+            if on {
+                write!(f, "{name}+")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A key and its modifiers, the way `RegisterHotKey` takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chord {
@@ -116,54 +134,49 @@ impl Chord {
         bits
     }
 
-    /// Reads a chord from text: modifiers joined by `+`, then the key after a comma or a last
-    /// `+`, such as research 13's `Ctrl+Shift,S` (AMD's form, `Mod+Mod,Key`) or the plan's
-    /// `Alt+Shift+F8`, in any case and with spaces around the parts; a key alone, or after a
-    /// comma with nothing before it, has no modifiers. `None` for anything else: an unknown
-    /// modifier or key, a missing key, or an empty part.
+    /// Reads a chord from text ([`split_text`]), such as AMD's `Ctrl+Shift,S` or the plan's
+    /// `Alt+Shift+F8`. `None` when a modifier or the key ([`parse_key`]) isn't one it knows.
     pub fn parse(text: &str) -> Option<Chord> {
-        let text = text.trim();
-        let (mods_text, key_text) = match text.rsplit_once(',') {
+        let (mods, key) = split_text(text)?;
+        parse_key(key).map(|vk| Chord { mods, vk })
+    }
+}
+
+/// Splits a hotkey's text into its modifiers and its key's name: modifiers joined by `+`, then
+/// the key after a comma (AMD's form, `Mod+Mod,Key`) or a last `+`, in any case and with spaces
+/// around the parts. A key alone, or after a comma with nothing before it, has no modifiers.
+/// `None` for an unknown modifier or an empty part.
+pub fn split_text(text: &str) -> Option<(Mods, &str)> {
+    let text = text.trim();
+    let (mods_text, key) = match text.rsplit_once(',') {
+        Some(split) => split,
+        None => match text.rsplit_once('+') {
+            // `+S`: an empty modifier.
+            Some((mods, _)) if mods.trim().is_empty() => return None,
             Some(split) => split,
-            None => match text.rsplit_once('+') {
-                // `+S`: an empty modifier.
-                Some((mods, _)) if mods.trim().is_empty() => return None,
-                Some(split) => split,
-                None => ("", text),
-            },
-        };
-        let vk = parse_key(key_text)?;
-        let mut mods = Mods::NONE;
-        if !mods_text.trim().is_empty() {
-            for part in mods_text.split('+') {
-                match squeeze(part).as_str() {
-                    "ctrl" | "control" => mods.ctrl = true,
-                    "alt" => mods.alt = true,
-                    "shift" => mods.shift = true,
-                    "win" | "windows" => mods.win = true,
-                    _ => return None,
-                }
+            None => ("", text),
+        },
+    };
+    let mut mods = Mods::NONE;
+    if !mods_text.trim().is_empty() {
+        for part in mods_text.split('+') {
+            match squeeze(part).as_str() {
+                "ctrl" | "control" => mods.ctrl = true,
+                "alt" => mods.alt = true,
+                "shift" => mods.shift = true,
+                "win" | "windows" => mods.win = true,
+                _ => return None,
             }
         }
-        Some(Chord { mods, vk })
     }
+    Some((mods, key.trim()))
 }
 
 impl fmt::Display for Chord {
     /// `Win+Ctrl+Alt+Shift+Key`, the modifiers it has in that order; a key without a name here
     /// shows as its code (`0xBA`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Mods {
-            win,
-            ctrl,
-            alt,
-            shift,
-        } = self.mods;
-        for (on, name) in [(win, "Win"), (ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")] {
-            if on {
-                write!(f, "{name}+")?;
-            }
-        }
+        write!(f, "{}", self.mods)?;
         match key_name(self.vk) {
             Some(name) => f.write_str(&name),
             None => write!(f, "0x{:02X}", self.vk),
@@ -209,9 +222,79 @@ pub fn key_name(vk: u16) -> Option<String> {
     Some(named.to_owned())
 }
 
-/// The virtual-key code of a key's name: [`key_name`]'s names in any case, and a few other
-/// spellings (`Escape`, `Return`, `PgUp`, `Del`, `Up Arrow`, `Numpad5`).
+/// Windows' names for keys (`winuser.h`), without their `VK_`, where [`parse_key`] has no such
+/// name otherwise. A Windows test checks the codes against the `windows` crate's.
+pub const WINUSER_NAMES: [(&str, u16); 45] = [
+    ("BACK", 0x08),
+    ("CLEAR", 0x0C),
+    ("CAPITAL", 0x14),
+    ("PRIOR", 0x21),
+    ("NEXT", 0x22),
+    ("SELECT", 0x29),
+    ("PRINT", 0x2A),
+    ("EXECUTE", 0x2B),
+    ("SNAPSHOT", 0x2C),
+    ("HELP", 0x2F),
+    ("APPS", 0x5D),
+    ("SLEEP", 0x5F),
+    ("MULTIPLY", 0x6A),
+    ("ADD", 0x6B),
+    ("SEPARATOR", 0x6C),
+    ("SUBTRACT", 0x6D),
+    ("DECIMAL", 0x6E),
+    ("DIVIDE", 0x6F),
+    ("NUMLOCK", 0x90),
+    ("SCROLL", 0x91),
+    ("BROWSER_BACK", 0xA6),
+    ("BROWSER_FORWARD", 0xA7),
+    ("BROWSER_REFRESH", 0xA8),
+    ("BROWSER_STOP", 0xA9),
+    ("BROWSER_SEARCH", 0xAA),
+    ("BROWSER_FAVORITES", 0xAB),
+    ("BROWSER_HOME", 0xAC),
+    ("VOLUME_MUTE", 0xAD),
+    ("VOLUME_DOWN", 0xAE),
+    ("VOLUME_UP", 0xAF),
+    ("MEDIA_NEXT_TRACK", 0xB0),
+    ("MEDIA_PREV_TRACK", 0xB1),
+    ("MEDIA_STOP", 0xB2),
+    ("MEDIA_PLAY_PAUSE", 0xB3),
+    ("OEM_1", 0xBA),
+    ("OEM_PLUS", 0xBB),
+    ("OEM_COMMA", 0xBC),
+    ("OEM_MINUS", 0xBD),
+    ("OEM_PERIOD", 0xBE),
+    ("OEM_2", 0xBF),
+    ("OEM_3", 0xC0),
+    ("OEM_4", 0xDB),
+    ("OEM_5", 0xDC),
+    ("OEM_6", 0xDD),
+    ("OEM_7", 0xDE),
+];
+
+/// The virtual-key code of a key's name: [`key_name`]'s names in any case, a few other spellings
+/// (`Escape`, `Return`, `PgUp`, `Del`, `Up Arrow`, `Numpad5`), and Windows' own after `VK_`
+/// (`VK_UP`, `VK_F8`, `VK_PRIOR`), which AMD writes for its arrow keys.
 pub fn parse_key(text: &str) -> Option<u16> {
+    let text = text.trim();
+    let windows = text
+        .get(..3)
+        .is_some_and(|start| start.eq_ignore_ascii_case("VK_"));
+    if windows {
+        let name = &text[3..];
+        let listed = WINUSER_NAMES
+            .iter()
+            .find(|(own, _)| own.eq_ignore_ascii_case(name));
+        return match listed {
+            Some(&(_, vk)) => Some(vk),
+            None => parse_plain_key(name),
+        };
+    }
+    parse_plain_key(text)
+}
+
+/// A key's name without `VK_`.
+fn parse_plain_key(text: &str) -> Option<u16> {
     let name = squeeze(text);
     let vk = match name.as_str() {
         "backspace" => 0x08,
@@ -464,6 +547,23 @@ mod tests {
             ("Shift+Alt,F8", Chord::new(Mods::ALT_SHIFT, vk::F8)),
             ("Alt+Alt,F8", Chord::new(Mods::ALT, vk::F8)),
             (
+                "Ctrl+Alt,VK_UP",
+                Chord::new(
+                    Mods {
+                        ctrl: true,
+                        alt: true,
+                        ..Mods::NONE
+                    },
+                    0x26,
+                ),
+            ),
+            ("Alt,VK_F8", Chord::new(Mods::ALT, vk::F8)),
+            ("alt+shift, vk_f8", Chord::new(Mods::ALT_SHIFT, vk::F8)),
+            ("Alt,VK_S", Chord::new(Mods::ALT, 0x53)),
+            ("Alt,VK_NUMPAD5", Chord::new(Mods::ALT, 0x65)),
+            ("Alt,VK_PRIOR", Chord::new(Mods::ALT, 0x21)),
+            ("VK_OEM_3", Chord::new(Mods::NONE, 0xC0)),
+            (
                 "Control+Alt,Up Arrow",
                 Chord::new(
                     Mods {
@@ -522,6 +622,14 @@ mod tests {
             "Alt,Num10",
             "Alt,é",
             "Ctrl Shift,S",
+            // Windows' names only as Windows writes them, and only after VK_.
+            "Alt,VK_",
+            "Alt,VK_VK_UP",
+            "Alt,VK_NOSUCHKEY",
+            "Alt,VKUP",
+            "Alt,Prior",
+            "Alt,OEM_3",
+            "Alt,VK_XBUTTON1",
         ] {
             assert_eq!(Chord::parse(text), None, "{text:?}");
         }
