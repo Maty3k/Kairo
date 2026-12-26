@@ -553,6 +553,11 @@ fn the_pc_calibrates_and_manifests_round_trip() {
     assert_eq!(calibrated_limit(0.0), 4.0);
     assert_eq!(calibrated_limit(1.9), 4.0);
     assert_eq!(calibrated_limit(3.0), 6.0);
+    // Never above the ceiling, whatever the good clips read, and the words say the same numbers.
+    assert_eq!(calibrated_limit(4.0), LINES_CEILING_CODES);
+    assert_eq!(calibrated_limit(14.7), LINES_CEILING_CODES);
+    let words = format!("at least {LINES_FLOOR_CODES} and at most {LINES_CEILING_CODES} codes");
+    assert!(CALIBRATION.contains(&words), "{CALIBRATION}");
     let manifest = Manifest {
         kairo_corpus: VERSION,
         pattern: 1,
@@ -736,26 +741,77 @@ fn a_manifest_must_hold_this_builds_recipes() {
         why: "no B-frames".to_owned(),
     });
     let (_, entries) = expected(&pc).unwrap();
-    let bframes = entries.iter().find(|e| e.file == "bframes.mp4").unwrap();
-    assert_eq!(bframes.encoder.as_deref(), Some("h264_videotoolbox"));
+    assert!(entries.iter().any(|e| e.file == "bframes.mp4"));
     let mut mac = manifest(Encoder::VideoToolbox);
     mac.clips.retain(|e| e.file != "bframes.mp4");
     mac.missing = pc.missing.clone();
     assert!(expected(&mac).unwrap_err().contains("bframes.mp4: missing"));
-    // An entry the PC's Media Foundation made is its own, and only bframes may be.
-    let mut mf = manifest(Encoder::Amf);
-    for e in &mut mf.clips {
-        if e.file == "bframes.mp4" {
-            e.encoder = Some("h264_mf".to_owned());
-        }
-    }
-    assert!(expected(&mf).is_ok());
-    mf.clips[0].encoder = Some("h264_mf".to_owned());
-    assert!(
-        expected(&mf)
-            .unwrap_err()
-            .contains("made by another encoder")
+    // Every clip of a manifest is its encoder's: one that names another, as `bframes` on
+    // `h264_mf` once did, doesn't read.
+    let amf = serde_json::to_string(&manifest(Encoder::Amf)).unwrap();
+    assert!(serde_json::from_str::<Manifest>(&amf).is_ok());
+    let mixed = amf.replace(
+        r#"{"file":"bframes.mp4","#,
+        r#"{"file":"bframes.mp4","encoder":"h264_mf","#,
     );
+    let refused = serde_json::from_str::<Manifest>(&mixed).unwrap_err();
+    assert!(refused.to_string().contains("encoder"), "{refused}");
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn a_failed_session_stops_the_build_whichever_video_it_was_for() {
+    use super::build::{BuildError, run_sessions};
+
+    let videos = [Video::Good, Video::Bframes, Video::Gop2s];
+    // The sessions of `videos` in turn, the one of `failing` ending with FFmpeg's error, and the
+    // `bframes` file holding B-frames or not: which ran, and what came of them.
+    let run = |encoder, failing: Option<Video>, b_frames: bool| {
+        let mut ran = Vec::new();
+        let result = run_sessions(
+            encoder,
+            &videos,
+            &mut |video| {
+                ran.push(video);
+                if Some(video) == failing {
+                    return Err(BuildError {
+                        code: 3,
+                        message: format!("{}: FFmpeg ended with exit code: 1", video.file()),
+                    });
+                }
+                Ok(Some("abcd:1234".to_owned()))
+            },
+            &|| Ok(b_frames),
+        );
+        (ran, result)
+    };
+    // AMF crashing on `bframes` isn't a card without B-frames: no session follows it.
+    for (i, &failing) in videos.iter().enumerate() {
+        let (ran, result) = run(Encoder::Amf, Some(failing), true);
+        assert_eq!(ran, videos[..=i]);
+        let error = result.unwrap_err();
+        assert_eq!(error.code, 3);
+        assert!(error.message.starts_with(&failing.file()), "{error}");
+    }
+    let (ran, result) = run(Encoder::Amf, None, true);
+    assert_eq!(ran, videos);
+    assert_eq!(result, Ok((Some("abcd:1234".to_owned()), Vec::new())));
+    // A session that succeeds without them: the clip is missing, and the rest is still made.
+    let (ran, result) = run(Encoder::Amf, None, false);
+    assert_eq!(ran, videos);
+    let (adapter, missing) = result.unwrap();
+    assert_eq!(adapter.as_deref(), Some("abcd:1234"));
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].file, "bframes.mp4");
+    assert!(
+        missing[0].why.starts_with("this card makes no B-frames"),
+        "{}",
+        missing[0].why
+    );
+    // The Mac's clip is the one the PC borrows: without it there is no Mac corpus.
+    let (ran, result) = run(Encoder::VideoToolbox, None, false);
+    assert_eq!(ran, videos[..2]);
+    assert_eq!(result.map_err(|e| e.code), Err(3));
 }
 
 #[test]
@@ -835,6 +891,18 @@ fn presets_choose_the_clips() {
         assert!(!p1080.contains(&"good-1440p60"));
         assert_eq!(p1080[..2], ["good-1080p60", "good-hdr-1080p60"]);
     }
+    // What a preset takes, encoder sessions, clips and good clips: kairo-harness's
+    // corpus::budget holds these numbers, so change both together.
+    let takes = |presets: &[Preset]| {
+        let recipes = recipes_for(Encoder::Amf, presets);
+        let mut videos: Vec<String> = recipes.iter().map(|r| r.video().name()).collect();
+        videos.sort();
+        videos.dedup();
+        let good = recipes.iter().filter(|r| r.must_fail.is_empty()).count();
+        (videos.len(), recipes.len(), good)
+    };
+    assert_eq!(takes(&[Preset::P1080]), (12, 27, 2));
+    assert_eq!(takes(&[Preset::P1440]), (1, 1, 1));
 }
 
 #[test]
@@ -921,8 +989,50 @@ fn each_encoder_session_has_its_own_log() {
         "logs/hdr-natural-h264_amf.log"
     );
     assert_eq!(
-        encode_log_name(Video::Bframes, Encoder::Mf),
-        "logs/bframes-h264_mf.log"
+        encode_log_name(Video::Bframes, Encoder::Amf),
+        "logs/bframes-h264_amf.log"
+    );
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn the_report_names_each_clips_encoder_and_session() {
+    let entry = |name: &str| {
+        recipes(Encoder::Amf)
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .entry(Encoder::Amf)
+    };
+    let judged = |name: &str, copied| {
+        let entry = entry(name);
+        let report = synthetic_report(&entry.file, 48.0, None, Value::Null);
+        let judged = check::judged(Encoder::Amf, &entry, copied, &report);
+        assert_eq!(
+            (judged.file.as_str(), judged.copied_in),
+            (entry.file.as_str(), copied)
+        );
+        (judged.encoder, judged.session_log)
+    };
+    // A clip with its own video, one muxed from the good clip's with other sound, a box edit of
+    // the good clip, and two whose names aren't their video's.
+    for (name, log) in [
+        ("bframes", "logs/bframes-h264_amf.log"),
+        ("av50", "logs/good-h264_amf.log"),
+        ("colr", "logs/good-h264_amf.log"),
+        ("bars", "logs/corrupt-bars-h264_amf.log"),
+        ("curve-swap", "logs/hdr-match-h264_amf.log"),
+    ] {
+        assert_eq!(
+            judged(name, false),
+            ("h264_amf".to_owned(), Some(log.to_owned())),
+            "{name}"
+        );
+    }
+    // The Mac's clip, copied in: VideoToolbox made it, and its log stayed on the Mac.
+    assert_eq!(
+        judged("bframes", true),
+        ("h264_videotoolbox".to_owned(), None)
     );
 }
 
@@ -968,7 +1078,7 @@ fn synthetic_report(file: &str, bars_min_db: f64, line_codes: Option<f64>, sps: 
 }
 
 /// Checks clips as `check_in_order` asks, recording each call and line, every clip reporting
-/// the line error `codes` gives it.
+/// the line error `codes` gives it, and failing above the limit it is checked with.
 #[cfg(feature = "dev-tools")]
 struct Recorder {
     codes: BTreeMap<&'static str, f64>,
@@ -988,7 +1098,14 @@ impl check::Checker for Recorder {
             });
         }
         let codes = self.codes.get(entry.file.as_str()).copied();
-        Ok(synthetic_report(&entry.file, 48.0, codes, Value::Null))
+        let mut report = synthetic_report(&entry.file, 48.0, codes, Value::Null);
+        if codes.is_some_and(|c| c > limit.unwrap_or(LINES_FLOOR_CODES)) {
+            report.verdict = Verdict::Fail;
+            if let Some(lines) = report.checks.last_mut() {
+                lines.status = Status::Fail;
+            }
+        }
+        Ok(report)
     }
 
     fn say(&mut self, line: &str) {
@@ -1000,8 +1117,8 @@ impl check::Checker for Recorder {
 #[cfg(feature = "dev-tools")]
 #[test]
 fn the_pc_calibrates_from_its_good_clips_first() {
-    // README §7.4: the good clips first, the limit max(4, 2 × their worst), the good clips again
-    // under it if it moved, then the bad clips under it.
+    // README §7.4: the good clips first, the limit 2 × their worst but at least 4 and at most 8
+    // codes, the good clips again under it if it moved, then the bad clips under it.
     let entries: Vec<Entry> = recipes(Encoder::Amf)
         .iter()
         .map(|r| r.entry(Encoder::Amf))
@@ -1046,7 +1163,7 @@ fn the_pc_calibrates_from_its_good_clips_first() {
         (lines.limit_codes, lines.worst_good_codes),
         (6.0, Some(3.0))
     );
-    assert!(lines.source.contains("max(4, 2 × the worst good clip)"));
+    assert_eq!(lines.source, CALIBRATION);
     // One report per clip, the good clips' the ones checked under the new limit.
     assert_eq!(reports.len(), entries.len());
     assert_eq!(reports[0].0, "good-1080p60.mp4");
@@ -1060,6 +1177,29 @@ fn the_pc_calibrates_from_its_good_clips_first() {
         (lines.limit_codes, lines.worst_good_codes),
         (4.0, Some(1.9))
     );
+    // Gridlines in every session are in the good clips too: the ceiling keeps them from raising
+    // the limit out of their own reach, and the good clip above it fails by its own name.
+    let mut r = recorder(&[
+        ("good-1080p60.mp4", 14.0),
+        ("good-1440p60.mp4", 2.4),
+        ("good-hdr-1080p60.mp4", 2.5),
+        ("bars-sparse.mp4", 38.0),
+    ]);
+    let (reports, lines) = run(true, &mut r);
+    assert_eq!(
+        (lines.limit_codes, lines.worst_good_codes),
+        (LINES_CEILING_CODES, Some(14.0))
+    );
+    let fails: Vec<&str> = reports
+        .iter()
+        .filter(|(_, report)| report.verdict == Verdict::Fail)
+        .map(|(file, _)| file.as_str())
+        .collect();
+    assert_eq!(fails, ["good-1080p60.mp4", "bars-sparse.mp4"]);
+    let good_clip = check::judged(Encoder::Amf, order[0], false, &reports[0].1);
+    assert_eq!(good_clip.file, "good-1080p60.mp4");
+    assert_eq!(good_clip.failed, ["content.bars_lines"]);
+    assert!(!good_clip.problems.is_empty());
     // The Mac and CI corpora keep 4 codes whatever their good clips read; the worst is kept.
     let mut r = recorder(&[("good-1080p60.mp4", 3.0)]);
     let (_, lines) = run(false, &mut r);
@@ -1152,8 +1292,7 @@ fn the_corpus_summary_names_presets_evidence_and_ffprobe() {
         decoder: "linked",
         lines: check::Lines {
             limit_codes: 6.0,
-            source: "max(4, 2 × the worst good clip), the PC's calibration (README §7.4)"
-                .to_owned(),
+            source: CALIBRATION.to_owned(),
             worst_good_codes: Some(3.0),
         },
         complete: true,

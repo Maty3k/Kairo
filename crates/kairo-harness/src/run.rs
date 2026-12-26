@@ -969,19 +969,20 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
         .write_all(text.as_bytes())
 }
 
-/// A file's text, if it is a regular file of at most `max` bytes.
+/// A file's text, if it is a regular file of at most `max` bytes. A byte that isn't UTF-8, as
+/// AMF's trace may hold, is replaced: it doesn't make the rest of a log unreadable.
 pub(crate) fn read_capped(path: &Path, max: u64) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > max {
         return None;
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     File::open(path)
         .ok()?
         .take(max)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .ok()?;
-    Some(text)
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The names of the files in the run folder, sorted.
@@ -1028,6 +1029,9 @@ mod tests {
         write_new(&path, "{}").unwrap();
         assert!(write_new(&path, "{}").is_err(), "never replaced");
         assert_eq!(read_capped(&path, 10).as_deref(), Some("{}"));
+        // One byte of a log that isn't UTF-8 doesn't hide the rest.
+        fs::write(&path, b"a\xa9b").unwrap();
+        assert_eq!(read_capped(&path, 10).as_deref(), Some("a\u{fffd}b"));
         assert_eq!(read_capped(&path, 1), None);
         assert_eq!(read_capped(&dir, 10), None);
         assert_eq!(files(&dir), ["a.json"]);
