@@ -229,7 +229,7 @@ pub(crate) fn desktop() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kairo_window::platform::{CaptureExclusion, Cover};
+    use kairo_window::platform::{CaptureExclusion, Cover, Frame, Window};
 
     #[test]
     fn only_shown_windows_above_and_over_it_count() {
@@ -315,7 +315,8 @@ mod tests {
             bottom: d.top + 200,
         };
         let start = std::time::Instant::now();
-        while start.elapsed().as_secs() < 420 {
+        let long: u64 = std::env::var("DIAG_S").unwrap().parse().unwrap();
+        while start.elapsed().as_secs() < long {
             let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount() } / 1000;
             let (idle, lock) = (idle_ms() / 1000, foreground_lock_timeout_ms() / 1000);
             let mut image = String::new();
@@ -335,16 +336,18 @@ mod tests {
             let with_over = count();
             let overs_own = windows_over(over.hwnd());
             let raised = window.keep_on_top();
+            let style = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(HWND(window.hwnd() as *mut _), windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE) };
             let back = count();
             let last = who_is_over(window.hwnd());
             drop(over);
             let gone = count();
             drop(beside);
             eprintln!(
-                "DIAG up {up} s, idle {idle} s, lock {lock} s, front [{image}]: shown {plain}, sequence {before} {with_beside} {with_over} {back} (raised {raised}), over's own {overs_own:?}, over gone {gone}; first {first:?}; last {last:?}"
+                "DIAG process {} s, own style {style:#x}, up {up} s, idle {idle} s, lock {lock} s, front [{image}]: shown {plain}, sequence {before} {with_beside} {with_over} {back} (raised {raised}), over's own {overs_own:?}, over gone {gone}; first {first:?}; last {last:?}",
+                start.elapsed().as_secs()
             );
             drop(window);
-            std::thread::sleep(std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_secs(5));
         }
     }
 
