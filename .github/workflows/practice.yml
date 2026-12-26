@@ -32,7 +32,7 @@ jobs:
           Move-Item -LiteralPath (Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'x') -Directory)[0].FullName -Destination (Join-Path $env:RUNNER_TEMP 'ffmpeg')
           "FFMPEG_DIR=$(Join-Path $env:RUNNER_TEMP 'ffmpeg')" >> $env:GITHUB_ENV
       - name: Build
-        run: cargo build -p kairo-harness -p kairo-testbed --all-targets --locked
+        run: cargo build -p kairo-harness -p kairo-testbed -p kairo-capture --all-targets --locked
       - name: Test
         env:
           KAIRO_CI_DESKTOP: "1"
@@ -128,40 +128,52 @@ jobs:
           printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /c/ProgramData/ssh/ssh_host_ed25519_key.pub)" >>~/.ssh/known_hosts
           { echo "KAIRO_PC=$USERNAME@127.0.0.1"; echo "KAIRO_PC_KEY=$(cygpath -u "$RUNNER_TEMP")/e2e-ssh/id"; } >>"$GITHUB_ENV"
 
+      # A PC without a kairo-devrun can't build as its owner yet: the first one is put in place by hand.
+      - name: The first kairo-devrun
+        shell: pwsh
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p kairo-devrun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $null = New-Item -ItemType Directory -Path 'C:\kairo\bin\first'
+          Copy-Item target\release\kairo-devrun.exe 'C:\kairo\bin\first\'
+          $null = New-Item -ItemType Junction -Path 'C:\kairo\bin\current' -Target 'C:\kairo\bin\first'
+
       - name: FFmpeg, sync, build, deploy
+        id: deploy
         shell: bash
         run: |
           set -e
           tools/mac/pc ffmpeg --force
           tools/mac/pc sync --force
-          tools/mac/pc build --force --tail 5
+          tools/mac/pc build --force --tail 5 -p kairo-devrun -p kairo-harness -p kairo-testbed
           tools/mac/pc deploy --force
 
       - name: The machine
         shell: bash
         run: bash practice/practice.sh prepare
       - name: Both GPU chains, as far as software graphics take them
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
         run: bash practice/practice.sh chains
       - name: Six runs of 60 s
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
         run: bash practice/practice.sh full
       - name: Another window comes to the front
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
         run: bash practice/practice.sh void
       - name: The game ends in the middle
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
         run: bash practice/practice.sh ends
       - name: The job is stopped in the middle
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
         run: bash practice/practice.sh killed
       - name: No game at all
-        if: success() || failure()
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
         run: bash practice/practice.sh absent
       - name: The PC's own log
