@@ -432,8 +432,14 @@ fn asked(
     })
 }
 
+/// The times of the pictures that have come, by the tests' clock.
+type Arrivals = Arc<Mutex<Vec<Stamp>>>;
+
 /// The made-up game's pictures by the tests' clock.
-struct ByClock(Box<dyn Pictures>);
+struct ByClock {
+    pictures: Box<dyn Pictures>,
+    came: Arrivals,
+}
 
 impl Pictures for ByClock {
     fn next(
@@ -443,25 +449,65 @@ impl Pictures for ByClock {
     ) -> Result<Option<Received>, Ended> {
         stand(Place::Pictures);
         let ahead = AHEAD_HNS.load(Ordering::Relaxed);
-        let mut next = self.0.next(until_hns - ahead, held)?;
+        let mut next = self.pictures.next(until_hns - ahead, held)?;
         if let Some(Received { stamp, .. }) = &mut next {
             stamp.ts_hns += ahead;
             stamp.arr_hns += ahead;
+            self.came.lock().unwrap().push(*stamp);
         }
         Ok(next)
     }
 
     fn texture(&self, slot: u32) -> Option<&ID3D11Texture2D> {
-        self.0.texture(slot)
+        self.pictures.texture(slot)
     }
 
     fn shape(&self) -> Shape {
-        self.0.shape()
+        self.pictures.shape()
     }
 }
 
-fn by_clock(mut open: OpenPictures) -> OpenPictures {
-    Box::new(move |gpu| Ok(Box::new(ByClock(open(gpu)?))))
+fn by_clock(mut open: OpenPictures, came: &Arrivals) -> OpenPictures {
+    let came = Arc::clone(came);
+    Box::new(move |gpu| {
+        let (pictures, came) = (open(gpu)?, Arc::clone(&came));
+        Ok(Box::new(ByClock { pictures, came }))
+    })
+}
+
+/// Holds the made-up game's clip against what `came` of it: each tick shows the newest picture that
+/// was there by then. On a busy machine that isn't always the one of its time, since the game paints
+/// late. A tick may only show an older one if the encoder had no place (`filled`), or after the last
+/// picture, which may have come together with the stop.
+fn check_shown(
+    shown: &[(i64, Option<u32>)],
+    show: &Show,
+    came: &Arrivals,
+    start: i64,
+    filled: u64,
+) {
+    let ahead = AHEAD_HNS.load(Ordering::Relaxed);
+    let time_of = |number| show.time_of(number) + ahead;
+    let came = came.lock().unwrap();
+    let (mut late, mut older) = (0, 0);
+    for &(tick, number) in shown {
+        let number = u64::from(number.unwrap());
+        let by_then = |hns| timeline::at_or_before(hns, tick, start, RATE);
+        let there = came
+            .iter()
+            .filter(|at| by_then(at.ts_hns) && by_then(at.arr_hns));
+        let newest_hns = there.map(|at| at.ts_hns).max().unwrap();
+        assert!(
+            time_of(number) <= newest_hns,
+            "tick {tick} shows picture {number}, too early"
+        );
+        late += u32::from(by_then(time_of(number + 1)));
+        let over = by_then(came[came.len() - 1].arr_hns);
+        older += u64::from(time_of(number) < newest_hns && !over);
+    }
+    let all = shown.len();
+    eprintln!("NUMBERS {late} of {all} ticks show an older picture than that of their time");
+    assert!(older <= filled, "{older}, {filled}");
 }
 
 /// A picture that a test makes itself: it comes this many ticks after the pictures were opened, is
@@ -591,8 +637,9 @@ impl Pictures for Slides {
 #[test]
 fn every_tick_of_a_game_gets_its_packet_in_time_with_the_right_picture() {
     let _alone = alone();
-    let show = Show::start();
-    let run = Run::start(GAME, open_encoder(), show.pictures());
+    let (show, came) = (Show::start(), Arrivals::default());
+    let pictures = by_clock(show.pictures(), &came);
+    let run = Run::start(GAME, open_encoder(), pictures);
     assert_eq!(run.told(), Told::Records);
     let first_hns = now_hns() - run.start_hns;
     thread::sleep(Duration::from_secs(3));
@@ -610,25 +657,8 @@ fn every_tick_of_a_game_gets_its_packet_in_time_with_the_right_picture() {
     assert!(last >= pressed, "{last}, {pressed}");
     assert_eq!((counts.epoch, counts.left_out), (EPOCH, 0));
     assert!(counts.longest_delay_hns < IN_TIME_HNS);
-
-    // The newest picture whose time is not after the tick's.
-    let (mut right, mut late) = (0, 0);
-    for (tick, number) in shelf.shown(GAME, last) {
-        let number = u64::from(number.unwrap());
-        let is_due = |n| timeline::at_or_before(show.time_of(n), tick, start_hns, RATE);
-        assert!(
-            is_due(number),
-            "tick {tick} shows picture {number}, too early"
-        );
-        if is_due(number + 1) {
-            late += 1;
-        } else {
-            right += 1;
-        }
-    }
-    eprintln!("NUMBERS {right} ticks with their picture, {late} with an older one");
-    // A busy machine may lose a few.
-    assert!(right > 20 * late, "{right}, {late}");
+    let shown = shelf.shown(GAME, last);
+    check_shown(&shown, &show, &came, start_hns, counts.filled);
 }
 
 /// The display that shows the tests' windows, on GitHub's machine only.
@@ -1242,8 +1272,9 @@ fn a_picture_that_never_comes_out_of_the_encoder_is_counted() {
 #[test]
 fn hours_of_sleep_are_a_hole_wherever_the_video_thread_was() {
     let _alone = alone();
-    let show = Show::start();
-    let run = Run::start(GAME, open_encoder(), by_clock(show.pictures()));
+    let (show, came) = (Show::start(), Arrivals::default());
+    let pictures = by_clock(show.pictures(), &came);
+    let run = Run::start(GAME, open_encoder(), pictures);
     assert_eq!(run.told(), Told::Records);
     let mut sleeps = Vec::new();
     for place in [Place::Pictures, Place::Clock] {
@@ -1270,15 +1301,16 @@ fn hours_of_sleep_are_a_hole_wherever_the_video_thread_was() {
     let holes: Vec<&[Came]> = holes.filter(|two| two[1].tick != two[0].tick + 1).collect();
     assert_eq!(holes.len(), sleeps.len(), "{holes:?}");
     for (hole, (asleep, awake)) in holes.iter().zip(sleeps) {
-        // Nothing was made up for the time in between, and the ticks have the right numbers.
+        // Nothing was made up for the time in between, and the ticks have the right numbers. Those
+        // since the thread's last round can be missing, and a busy machine takes long for one.
         let (last, first) = (hole[0].tick, hole[1].tick);
         eprintln!(
             "NUMBERS sleep: last tick {}, first tick {}",
             last - asleep,
             first - awake
         );
-        assert!((asleep - 10..=asleep + 1).contains(&last));
-        assert!((awake..awake + 30).contains(&first));
+        assert!((asleep - RATE.hz()..=asleep + 1).contains(&last));
+        assert!((awake..awake + RATE.hz()).contains(&first));
         assert_eq!(hole[1].epoch, EPOCH);
     }
     let resumed = holes[1][1].tick;
@@ -1286,18 +1318,9 @@ fn hours_of_sleep_are_a_hole_wherever_the_video_thread_was() {
     let key = keys.find(|came| came.tick >= resumed).unwrap().tick;
     assert!(key - resumed < RATE.hz(), "{key}, {resumed}");
     // A clip from after it, with the right pictures.
-    let last = pictures[pictures.len() - 1].tick;
-    let ahead = AHEAD_HNS.load(Ordering::Relaxed);
-    let shown = shelf.shown(GAME, last);
+    let shown = shelf.shown(GAME, pictures[pictures.len() - 1].tick);
     assert_eq!(shown[0].0, key);
-    for (tick, number) in shown {
-        let number = u64::from(number.unwrap());
-        let is_due = |n| timeline::at_or_before(show.time_of(n) + ahead, tick, start_hns, RATE);
-        assert!(
-            is_due(number) && !is_due(number + 3),
-            "tick {tick}: {number}"
-        );
-    }
+    check_shown(&shown, &show, &came, start_hns, counts.filled);
 }
 
 /// Without a hold, as when a debugger stops the thread or the PC is too busy: it makes up for a
@@ -1305,7 +1328,8 @@ fn hours_of_sleep_are_a_hole_wherever_the_video_thread_was() {
 #[test]
 fn what_a_late_thread_missed_is_left_out_beyond_a_second() {
     let _alone = alone();
-    let run = Run::start(GAME, open_encoder(), by_clock(Show::start().pictures()));
+    let pictures = by_clock(Show::start().pictures(), &Arrivals::default());
+    let run = Run::start(GAME, open_encoder(), pictures);
     assert_eq!(run.told(), Told::Records);
     for late_ms in [500, 1_500, 3 * 3_600_000] {
         thread::sleep(Duration::from_millis(400));
@@ -1412,7 +1436,7 @@ fn nothing_waits_for_an_encoder_that_is_opening() {
         });
         let run = Run::start(GAME, slow, Show::start().pictures());
         thread::sleep(Duration::from_secs(1));
-        let (counts, present) = (run.video.counts(), run.tick_at(now_hns()));
+        let counts = run.video.counts();
         assert!(
             counts.ticks > 40 && counts.ticks == counts.empty,
             "{counts:?}"
@@ -1422,7 +1446,7 @@ fn nothing_waits_for_an_encoder_that_is_opening() {
             assert_eq!(run.told(), Told::Records);
             let (_, shelf) = run.stop(End::Stopped, Duration::from_secs(1));
             // It begins with the present picture, not with those from before.
-            assert!(shelf.ticks()[0] >= present);
+            assert!(shelf.ticks()[0] >= counts.ticks as i64);
             check_whole(&shelf.pictures());
         } else {
             let (counts, shelf) = run.stop(End::Stopped, Duration::from_millis(1_500));
