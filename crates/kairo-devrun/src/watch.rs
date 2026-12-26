@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use kairo_core::layout::Layout;
 use kairo_core::time;
 use kairo_core::watch::{self, WatchStatus};
+use kairo_window::platform::foreground_window;
 
 use crate::app::{self, EXIT_FAILED};
 use crate::{devlog, platform, run};
@@ -79,11 +80,11 @@ fn sample(names: &mut ExeNames) -> WatchStatus {
     // in front, such as a browser or a chat app, is not reported (house rules: no non-game
     // window titles), and its process is never opened. The running job's own window, such as the
     // testbed's, is Claude's and not the owner's.
-    let (fullscreen, exe) = match platform::foreground_window() {
+    let (fullscreen, exe) = match foreground_window() {
         Ok(Some(window))
             if window.fullscreen && !platform::job_holds(run::JOB_OBJECT, window.pid) =>
         {
-            (true, names.lookup(window.window_id, window.pid))
+            (true, names.lookup(window.window, window.pid))
         }
         _ => (false, None),
     };
@@ -94,14 +95,14 @@ fn sample(names: &mut ExeNames) -> WatchStatus {
 /// rather than every second.
 #[derive(Default)]
 struct ExeNames {
-    key: Option<(usize, u32)>,
+    key: Option<(isize, u32)>,
     name: Option<String>,
 }
 
 impl ExeNames {
-    fn lookup(&mut self, window_id: usize, pid: u32) -> Option<String> {
-        if self.key != Some((window_id, pid)) {
-            self.key = Some((window_id, pid));
+    fn lookup(&mut self, window: isize, pid: u32) -> Option<String> {
+        if self.key != Some((window, pid)) {
+            self.key = Some((window, pid));
             self.name = platform::process_exe_name(pid);
         }
         self.name.clone()
