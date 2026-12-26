@@ -68,3 +68,14 @@ unimplemented = "deny"
 [profile.dev]
 # docs/PLAN.md §3.1: smaller debug info for the 8 GB Mac and faster PC builds.
 debug = "line-tables-only"
+
+# Their tests draw and judge whole pictures and minutes of sound: 11 times faster with the lightest
+# optimisation, and a debug build's overflow checks and assertions stay on.
+[profile.dev.package.kairo-core]
+opt-level = 1
+
+[profile.dev.package.kairo-verify]
+opt-level = 1
+
+[profile.dev.package.kairo-testbed]
+opt-level = 1

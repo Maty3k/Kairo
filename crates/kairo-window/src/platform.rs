@@ -411,6 +411,14 @@ fn handle_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
 /// §4.1).
 pub const ACTIVATE_FOR: Duration = Duration::from_secs(10);
 
+/// How old the session's last input must be, in ms, before a window asks for the foreground under a
+/// foreground lock of `lock_ms`: 5 s more than the lock, or than Windows' default lock of 200 s if
+/// that is less. A lock can be set to weeks (GitHub's runners have one of 24.8 days), which no run
+/// can wait for; asking anyway shows whether Windows allows it.
+fn quiet_ms(lock_ms: u32) -> u32 {
+    lock_ms.min(200_000) + 5_000
+}
+
 /// How a wait for the foreground lock ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockWait {
@@ -424,8 +432,8 @@ pub enum LockWait {
 }
 
 /// Waits, handling `window`'s messages, until the session's last input is older than the
-/// foreground lock time-out plus 5 s (research 16 §4.1), or the window is asked to close, or
-/// `stdin_eof` is set.
+/// foreground lock time-out plus 5 s, at most 205 s (research 16 §4.1), or the window is asked to
+/// close, or `stdin_eof` is set.
 pub fn wait_for_foreground_lock(window: &Window, stdin_eof: &AtomicBool) -> LockWait {
     loop {
         window.pump();
@@ -435,8 +443,7 @@ pub fn wait_for_foreground_lock(window: &Window, stdin_eof: &AtomicBool) -> Lock
         if stdin_eof.load(Ordering::Relaxed) {
             return LockWait::StdinEof;
         }
-        let need = u64::from(foreground_lock_timeout_ms()) + 5_000;
-        if u64::from(idle_ms()) >= need {
+        if idle_ms() >= quiet_ms(foreground_lock_timeout_ms()) {
             return LockWait::Ready;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -757,6 +764,16 @@ mod tests {
         GCLP_HBRBACKGROUND, GWL_EXSTYLE, GWL_STYLE, GetClassLongPtrW, GetWindowLongPtrW, IsWindow,
         WDA_NONE, WS_VISIBLE,
     };
+
+    #[test]
+    fn the_wait_for_the_foreground_ends() {
+        // Shorter locks are waited out, longer ones up to Windows' default.
+        for (lock_ms, quiet) in [(0, 5_000), (30_000, 35_000), (200_000, 205_000)] {
+            assert_eq!(quiet_ms(lock_ms), quiet);
+        }
+        assert_eq!(quiet_ms(200_001), 205_000);
+        assert_eq!(quiet_ms(u32::MAX), 205_000);
+    }
 
     #[test]
     fn qpc_time_moves_forward_in_100_ns() {

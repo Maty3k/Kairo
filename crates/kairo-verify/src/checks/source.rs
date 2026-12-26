@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kairo_core::testbed_log::{Pace, TestbedLog, TestbedRecord, ToneLog};
 
+use crate::analyze::cadence::Event;
+
 /// A testbed log, read for the checks.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Source {
@@ -70,7 +72,7 @@ impl Stability {
     }
 }
 
-fn seconds(hns: i64) -> f64 {
+pub(super) fn seconds(hns: i64) -> f64 {
     hns as f64 / 10_000_000.0
 }
 
@@ -322,17 +324,17 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    /// The capture delay around the step at output frame `at`, from the clean frames nearest it
-    /// on each side: before frame `at - 1` and after `at`, within `span` output frames. A
+    /// The capture delay around the step `e`, from the clean frames nearest it on each side,
+    /// before the output frame it starts from and after the one it ends on, within `span`. A
     /// capture's delay drifts slowly, so one delay fits each side's nearest frames, and the two
     /// sides too; where they miss each other by up to a vblank (jitter), the gap between them.
     /// `None` without any; `Some(None)` where the two sides disagree by more: the delay jumped
     /// at the step, as when the capture dropped or repeated a picture there and closed up its
     /// timeline. A jump further out on one side (the capture's own drop or repeat a few frames
     /// away) ends that side's frames before it ([`Screen::side`]), so it says nothing here.
-    fn delay_near(&self, at: usize, span: usize) -> Option<Option<(f64, f64)>> {
-        let before = self.side((at.saturating_sub(1 + span)..at.saturating_sub(1)).rev());
-        let after = self.side(at + 1..=at.saturating_add(span));
+    fn delay_near(&self, e: &Event, span: usize) -> Option<Option<(f64, f64)>> {
+        let before = self.side((e.before.saturating_sub(span)..e.before).rev());
+        let after = self.side(e.frame + 1..=e.frame.saturating_add(span));
         let (low, high) = before
             .into_iter()
             .chain(after)
@@ -445,9 +447,9 @@ impl<'a> Excuses<'a> {
         }
     }
 
-    /// Whether the testbed's misses explain the step from testbed frame `from`, at output frame
-    /// `at - 1`, to `to`, at output frame `at`.
-    pub fn excuse(&mut self, at: usize, from: i64, to: i64) -> bool {
+    /// Whether the testbed's misses explain the step `e`.
+    pub fn explains(&mut self, e: &Event) -> bool {
+        let (from, to) = (e.from, e.to);
         if to < from {
             return false;
         }
@@ -463,7 +465,7 @@ impl<'a> Excuses<'a> {
             .iter()
             .map(|r| r.last)
             .max();
-        match self.on_screen(at, from, to) {
+        match self.on_screen(e) {
             Some(true) => {
                 self.used_until = self.used_until.max(last);
                 return true;
@@ -473,9 +475,10 @@ impl<'a> Excuses<'a> {
         }
         let runs = &mut self.runs[first..first + touched];
         let step = (to - from) as f64;
-        let off = (step - self.nominal).abs();
+        let nominal = self.nominal * (e.frame - e.before) as f64;
+        let off = (step - nominal).abs();
         // The step into the frame a run held: a hold can only shorten it.
-        if runs.len() == 1 && runs[0].first == to + 1 && step > self.nominal.ceil() {
+        if runs.len() == 1 && runs[0].first == to + 1 && step > nominal.ceil() {
             return false;
         }
         let bound: f64 = runs.iter().map(|r| r.bound).sum();
@@ -490,11 +493,12 @@ impl<'a> Excuses<'a> {
         true
     }
 
-    /// Whether the log puts `from` on screen at output frame `at - 1` and `to` at `at` at one
+    /// Whether the log puts each side's testbed frame on screen at its output frame, at one
     /// capture delay the clean frames around the step allow; `None` where it can't say.
-    fn on_screen(&self, at: usize, from: i64, to: i64) -> Option<bool> {
+    fn on_screen(&self, e: &Event) -> Option<bool> {
+        let (from, to) = (e.from, e.to);
         let screen = self.screen.as_ref()?;
-        let (p0, p1) = (*screen.pts.get(at.checked_sub(1)?)?, *screen.pts.get(at)?);
+        let (p0, p1) = (*screen.pts.get(e.before)?, *screen.pts.get(e.frame)?);
         // A frame never drawn was never shown: the picture isn't the testbed's.
         if self.source.never_drawn(from) || self.source.never_drawn(to) {
             return Some(false);
@@ -507,7 +511,7 @@ impl<'a> Excuses<'a> {
         // At delay D a picture at clip time p shows QPC time p − D, and frame n was on screen
         // within a vblank s of that when from_n − s ≤ p − D ≤ until_n + s.
         // Clean frames on the two sides that disagree about the delay: the capture jumped there.
-        let Some((near_low, near_high)) = screen.delay_near(at, self.span)? else {
+        let Some((near_low, near_high)) = screen.delay_near(e, self.span)? else {
             return Some(false);
         };
         let s = screen.slack;
@@ -532,6 +536,20 @@ pub(crate) fn voices(log: &ToneLog) -> Vec<(i64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyze::cadence::count_excluding;
+
+    impl Excuses<'_> {
+        /// Whether the misses explain the step into output frame `at` from the one before it.
+        fn excuse(&mut self, at: usize, from: i64, to: i64) -> bool {
+            self.explains(&Event {
+                before: at - 1,
+                frame: at,
+                from,
+                to,
+                over: 0,
+            })
+        }
+    }
 
     fn log(lines: &str, fps: u32, pace: &str) -> TestbedLog {
         let text = format!(
@@ -593,6 +611,21 @@ mod tests {
         assert!(x.excuse(1, 1_120, 1_124));
         assert!(!x.excuse(1, 1_120, 1_124), "used up");
         assert_eq!(x.used_until(), Some(1_121));
+        // Nor does it explain more across three unreadable frames: a step of four ticks may be
+        // two frames off, but a picture lost or held behind them is the capture's.
+        let mut x = Excuses::new(&one, 60, None);
+        let mut across = |from, to| {
+            x.explains(&Event {
+                before: 1,
+                frame: 5,
+                from,
+                to,
+                over: 0,
+            })
+        };
+        assert!(across(1_118, 1_132));
+        assert!(!across(1_118, 1_133), "one lost");
+        assert!(!across(1_119, 1_122), "held");
         // A stall of 30 frames held the frame half a second: its repeats at 60 fps and the jump
         // after them are the testbed's, up to ⌈31/3⌉ + 1 = 12 steps.
         let stall = missing(|n| (1_121..=1_150).contains(&n));
@@ -809,12 +842,8 @@ mod tests {
     fn unexplained(source: &Source, numbers: &[Option<i64>], pts: &[i64], fps: u32) -> usize {
         let screen = source.screen(numbers, pts, 15_360);
         let mut x = Excuses::new(source, fps, Some(screen));
-        let counts =
-            crate::analyze::cadence::count_excluding(numbers, source.fps, fps, |at, from, to| {
-                x.excuse(at, from, to)
-            })
-            .unwrap();
-        let touches = |e: &&crate::analyze::cadence::Event| {
+        let counts = count_excluding(numbers, source.fps, fps, |e| x.explains(e)).unwrap();
+        let touches = |e: &&Event| {
             let (a, b) = (e.from.min(e.to), e.from.max(e.to));
             source.misses.range(a + 1..=b + 1).next().is_some()
         };
@@ -968,6 +997,40 @@ mod tests {
                             "k {k} jump {jump} late {late} phase {p}/36 offset {offset} repeat {repeat}"
                         );
                         assert_eq!(unexplained(&source, &numbers, &pts, fps), 0, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_frames_beside_a_miss_hide_no_loss_and_blame_no_one() {
+        // Output frames that don't read where the screen held a frame or caught up: the
+        // testbed's miss still explains what the screen did, and not a second lost there.
+        for (k, jump, late) in [(1, 7, true), (1, 9, false), (2, 10, false), (3, 11, false)] {
+            for fps in [60, 120] {
+                let outputs = 20 * fps as usize;
+                let after = (10.0 * 180.0 / k as f64) as i64;
+                let (source, shown) = vsync_run(k, 20 * 180 / k + 60, after, jump, late);
+                for p in 0..12 {
+                    let phase = p as f64 / 12.0 / f64::from(fps) + 0.002;
+                    let (perfect, pts) = capture(&shown, fps, outputs, phase, |_| 0.0);
+                    let first = perfect
+                        .iter()
+                        .position(|n| n.is_some_and(|n| n > after))
+                        .unwrap();
+                    for hidden in [first - 1..first, first..first + 1, first - 2..first + 2] {
+                        let what =
+                            format!("k {k} jump {jump} late {late} {fps} fps {p}/12 {hidden:?}");
+                        let mut numbers = perfect.clone();
+                        numbers[hidden.clone()].fill(None);
+                        assert_eq!(unexplained(&source, &numbers, &pts, fps), 0, "{what}");
+                        numbers.drain(hidden.end..hidden.end + fps as usize);
+                        numbers.resize(outputs, None);
+                        assert!(
+                            unexplained(&source, &numbers, &pts, fps) > 0,
+                            "{what}: lost"
+                        );
                     }
                 }
             }

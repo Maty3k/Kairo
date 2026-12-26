@@ -4,14 +4,19 @@
 //! `engine`. A good clip passes every content check this build runs; each content defect
 //! (drop, duplicate, judder, unreadable, torn, wrong run tag, wrong flash) fails its own.
 
+use std::ops::ControlFlow;
+
 use kairo_core::testsig::{Curve, Load, Matrix, Options, Patches, Pattern, Range, Size};
 
 use crate::checks::Status;
 use crate::decode::synthetic::{Damage, Sound, Synthetic, SyntheticAudio};
+use crate::decode::{DecodeError, DecodeStats, Decoder, Planes};
 use crate::expect::Expect;
-use crate::profile::{Plan, Profile};
+use crate::profile::{Length, Plan, Press, Profile};
 use crate::testkit::Spec;
-use crate::{Report, check_with};
+use crate::{Report, Verdict, check_with};
+
+mod senses;
 
 const FRAMES: u64 = 120;
 
@@ -242,6 +247,19 @@ fn each_content_defect_fails_its_own_check() {
             &["content.barcode"],
         ),
         (
+            "two dropped frames behind an unreadable one",
+            (0..FRAMES)
+                .map(|k| 1_000 + 3 * (k + 2 * u64::from(k > 30)))
+                .collect(),
+            Damage {
+                garble: vec![30],
+                ..Damage::default()
+            },
+            options(),
+            5,
+            &["content.barcode", "cadence.drops_dups"],
+        ),
+        (
             "a torn frame",
             content(),
             Damage {
@@ -437,6 +455,162 @@ fn engine_plan() -> Plan {
     Plan::new(Profile::Engine, false, Some(Expect::parse(text).unwrap())).unwrap()
 }
 
+/// The m3 gate's plan, with the builder's 2 s clip in place of a 30 s save.
+fn gate_plan() -> Plan {
+    let mut plan = Plan::new(Profile::Engine, true, None).unwrap();
+    plan.length = Length::WithinGop { seconds: 2 };
+    plan
+}
+
+/// A synthetic decode that turns black at a frame and counts these decode errors.
+struct Spoiled {
+    inner: Synthetic,
+    black_from: usize,
+    errors: usize,
+}
+
+impl Decoder for Spoiled {
+    fn kind(&self) -> &'static str {
+        "synthetic"
+    }
+
+    fn video(
+        &mut self,
+        each: &mut dyn FnMut(usize, &Planes<'_>) -> ControlFlow<()>,
+    ) -> Result<DecodeStats, DecodeError> {
+        let (y, c) = (vec![16; 320 * 180], vec![128; 160 * 90]);
+        let black = Planes::new((320, 180), (&y, 320), (&c, &c, 160))?;
+        let from = self.black_from;
+        let mut stats = self
+            .inner
+            .video(&mut |i, picture| each(i, if i < from { picture } else { &black }))?;
+        stats.errors = self.errors;
+        Ok(stats)
+    }
+
+    fn audio(
+        &mut self,
+        track: usize,
+        channels: usize,
+        each: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+    ) -> Result<DecodeStats, DecodeError> {
+        self.inner.audio(track, channels, each)
+    }
+}
+
+#[test]
+fn the_m3_gate_fails_saves_that_look_or_sound_wrong() {
+    let spec = Spec::good();
+    let bytes = spec.build();
+    let judge = |pictures, sound, black_from, errors| {
+        let size = Size::new(320, 180).unwrap();
+        let mut decoder = Spoiled {
+            inner: Synthetic::new(size, options(), pictures, Damage::default()).with_audio(sound),
+            black_from,
+            errors,
+        };
+        let decoder: &mut dyn Decoder = &mut decoder;
+        check_with(
+            &mut bytes.as_slice(),
+            "clip.mp4",
+            &gate_plan(),
+            Some(decoder),
+        )
+    };
+    let good = audio(&spec, true, 0.0);
+    let without = |track: usize, noise_db| {
+        let mut tracks = good.clone();
+        tracks[track].sounds.clear();
+        tracks[track].noise_db = noise_db;
+        tracks
+    };
+    // A save made while no mic marker played: only the microphone's own noise, if any.
+    let unmarked = |noise_db| {
+        let mut tracks = without(2, noise_db);
+        tracks[0].sounds.retain(|s| s.0 != Sound::Beep(3_000.0));
+        tracks
+    };
+    let never = FRAMES as usize;
+    // The faintest microphone peaks 2 dB above the limit, and "no mic" below 2 dB under it.
+    for sound in [good.clone(), unmarked(Some(-101.0))] {
+        let report = judge(content(), sound, never, 0);
+        assert_eq!(report.verdict, Verdict::Pass, "{}", report.to_text());
+    }
+    let frozen = (0..FRAMES).map(|k| 1_000 + 3 * k.min(60)).collect();
+    let silent = audio(&spec, false, 0.0);
+    for (name, report, id) in [
+        ("black", judge(content(), silent, 0, 0), "content.barcode"),
+        (
+            "black after 1 s",
+            judge(content(), good.clone(), 60, 0),
+            "content.bars",
+        ),
+        (
+            "frozen after 1 s",
+            judge(frozen, good.clone(), never, 0),
+            "cadence.drops_dups",
+        ),
+        (
+            "no game",
+            judge(content(), without(1, None), never, 0),
+            "audio.routing",
+        ),
+        (
+            "no mic",
+            judge(content(), unmarked(Some(-105.0)), never, 0),
+            "audio.routing",
+        ),
+        (
+            "undecodable",
+            judge(content(), good.clone(), never, 500),
+            "decode.clean",
+        ),
+    ] {
+        assert_eq!(
+            report.verdict,
+            Verdict::Fail,
+            "{name}: {}",
+            report.to_text()
+        );
+        assert!(failing(&report).contains(&id), "{}", report.to_text());
+    }
+    // Anywhere else a mic muted for the whole clip is its owner's choice.
+    let report = run_audio(&spec, &engine_plan(), unmarked(None));
+    assert!(failing(&report).is_empty(), "{}", report.to_text());
+}
+
+#[test]
+fn under_the_gate_a_required_check_that_did_not_run_is_an_error() {
+    // A decoder that fails and a broken container each leave required checks unrun.
+    struct Broken;
+    impl Decoder for Broken {
+        fn kind(&self) -> &'static str {
+            "cli"
+        }
+        fn video(
+            &mut self,
+            _: &mut dyn FnMut(usize, &Planes<'_>) -> ControlFlow<()>,
+        ) -> Result<DecodeStats, DecodeError> {
+            Err(DecodeError::Start("no FFmpeg".to_owned()))
+        }
+    }
+    let good = Spec::good().build();
+    let cut = &good[..good.len() - 100];
+    for (bytes, verdict) in [(good.as_slice(), Verdict::Error), (cut, Verdict::Fail)] {
+        let mut source = bytes;
+        let report = check_with(&mut source, "clip.mp4", &gate_plan(), Some(&mut Broken));
+        assert_eq!(report.verdict, verdict, "{}", report.to_text());
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|f| f.required && f.status == Status::Skip),
+            "{}",
+            report.to_text()
+        );
+    }
+}
+
 #[test]
 fn stalled_and_backward_clips_fail_drops_dups() {
     // A capture that stops delivering, one that stops after frame 0, a last frame that shows
@@ -480,12 +654,17 @@ fn stalled_and_backward_clips_fail_drops_dups() {
                 .map(|k| if k < 60 { 1_000 + 3 * k } else { 3 * (k - 60) })
                 .collect(),
         ),
+        (
+            "one new picture a second",
+            (0..FRAMES).map(|k| 1_000 + 180 * (k / 60)).collect(),
+        ),
     ];
     for (name, content) in cases {
         for plan in [
             engine_plan(),
             plan(Profile::Test, 5),
             plan(Profile::Capture, 5),
+            plan(Profile::Smoke, 5),
         ] {
             let report = run(content.clone(), Damage::default(), options(), &plan);
             assert_eq!(
@@ -498,6 +677,35 @@ fn stalled_and_backward_clips_fail_drops_dups() {
             assert_eq!(report.verdict, crate::Verdict::Fail, "{name}");
         }
     }
+}
+
+#[test]
+fn smoke_forgives_small_stalls_only() {
+    let smoke = |content, plan: &Plan| {
+        let report = run(content, Damage::default(), options(), plan);
+        let drops = status(&report, "cadence.drops_dups");
+        (drops, report.verdict, report.to_text())
+    };
+    // The picture stands still for some of the 120 frames, then catches up: 9.2% and 10.1%.
+    let stall = |held: u64| {
+        let shown = |k| if (60..60 + held).contains(&k) { 59 } else { k };
+        (0..FRAMES).map(|k| 1_000 + 3 * shown(k)).collect()
+    };
+    let plain = plan(Profile::Smoke, 5);
+    let (drops, verdict, text) = smoke(stall(11), &plain);
+    assert_eq!((drops, verdict), (Status::Warn, Verdict::Pass), "{text}");
+    let (drops, verdict, text) = smoke(stall(12), &plain);
+    assert_eq!((drops, verdict), (Status::Fail, Verdict::Fail), "{text}");
+    // The same when the testbed's log takes the blame: a still picture tests nothing.
+    let mut logged = plan(Profile::Smoke, 5);
+    let missed: Vec<u64> = (1_178..1_216).collect();
+    logged.testbed_log = Some(testbed_log(1_000, 1_400, &missed, 0.0, 5));
+    let (drops, verdict, text) = smoke(stall(12), &logged);
+    assert_eq!((drops, verdict), (Status::Fail, Verdict::Fail), "{text}");
+    // A testbed at half the clip's rate shows every picture twice.
+    let twice = (0..FRAMES).map(|k| 1_000 + k / 2).collect();
+    let (drops, verdict, text) = smoke(twice, &plan_for(Profile::Smoke, 60, 2, 30));
+    assert_eq!((drops, verdict), (Status::Pass, Verdict::Pass), "{text}");
 }
 
 #[test]
@@ -540,7 +748,8 @@ fn each_audio_defect_fails_its_own_check() {
                 let at = shown_at(1_080.0) + 0.5;
                 tracks[1].sounds.push((Sound::Beep(2_000.0), at, -10.0));
             },
-            &["audio.routing"],
+            // No track has a voice beep, so it is also sound between the game's.
+            &["audio.tone_snr", "audio.routing"],
         ),
         (
             "noise at −55 dBFS RMS in Game",
@@ -705,7 +914,8 @@ fn tracks_off_the_mix_by_more_than_five_ms_fail() {
 #[test]
 fn audio_far_from_its_pictures_fails_av_offset() {
     // Review F3: a beep more than 250 ms off is found up to half the flash period away, and a
-    // flash without its beep on a track that carries the game beep fails too.
+    // flash without its beep on a track that carries the game beep fails too. Each also loses a
+    // beep, the late ones the last marker past the clip's end, which is routing's.
     let (spec, plan) = four_tracks();
     let flash7 = shown_at(1_260.0);
     type Change = fn(&mut Vec<SyntheticAudio>, f64);
@@ -744,7 +954,7 @@ fn audio_far_from_its_pictures_fails_av_offset() {
         let report = run_audio(&spec, &plan, tracks);
         assert_eq!(
             failing(&report),
-            ["av.offset"],
+            ["av.offset", "audio.routing"],
             "{name}: {}",
             report.to_text()
         );
@@ -873,14 +1083,13 @@ fn routes_hold_for_saves_copies_and_short_tracks() {
         "{}",
         report.to_text()
     );
-    // Review F7: a Game track that stops after 1 s of a 2 s copy: its second window is silence,
-    // so its beep is only partly there, which warns.
+    // Review F7: a Game track that stops after 1 s of a 2 s copy: its second beep is missing.
     let spec = Spec::with(|s| s.audio[1] = AudioSpec::new("Game", 2, false, 47));
     let original = Plan::new(Profile::Original, false, None).unwrap();
     let report = run_audio(&spec, &original, audio(&spec, true, 0.0));
     assert_eq!(
         status(&report, "audio.routing"),
-        Status::Warn,
+        Status::Fail,
         "{}",
         report.to_text()
     );
@@ -1517,7 +1726,12 @@ fn aac_clips_from_synth_behave() {
             None,
             &["audio.routing"],
         ),
-        ("cue", Some(Defect::Cue), None, &["audio.cue"]),
+        (
+            "cue",
+            Some(Defect::Cue),
+            None,
+            &["audio.tone_snr", "audio.cue"],
+        ),
         ("leak", Some(Defect::Leak), None, &["audio.routing"]),
         ("noisy", Some(Defect::Noisy), None, &["audio.tone_snr"]),
         (
@@ -1546,7 +1760,8 @@ fn aac_clips_from_synth_behave() {
             }
             let file = std::fs::File::create(folder.join(track.file())).unwrap();
             let mut file = std::io::BufWriter::new(file);
-            crate::wav::write_float(&mut file, 48_000, track.channels(), &audio.render()).unwrap();
+            let gains = &[1.0; 2][..usize::from(track.channels())];
+            crate::wav::write_float(&mut file, 48_000, gains, &audio.render()).unwrap();
             file.flush().unwrap();
         }
         let mut mux = Command::new(&ffmpeg);
@@ -1636,7 +1851,8 @@ fn three_khz_markers_keep_their_cycle_through_aac() {
     .render();
     for (channels, kbps) in [(2_u16, "96k"), (2, "160k"), (1, "128k")] {
         let mut wav = Vec::new();
-        crate::wav::write_float(&mut wav, 48_000, channels, &mono).unwrap();
+        let gains = &[1.0; 2][..usize::from(channels)];
+        crate::wav::write_float(&mut wav, 48_000, gains, &mono).unwrap();
         std::fs::write(dir.0.join("m.wav"), wav).unwrap();
         let encoded = Command::new(&ffmpeg)
             .current_dir(&dir.0)
@@ -1733,6 +1949,71 @@ fn testbed_log(
     kairo_core::testbed_log::TestbedLog::parse(&text).unwrap()
 }
 
+#[test]
+fn an_engine_clip_has_the_tracks_its_expect_file_lists() {
+    let text = r#"{"kairo_expect":1,"fps":60,"seconds":2,"tracks":[
+        {"title":"Mix","channels":2,"default":true},
+        {"title":"Game","channels":2,"default":false}]}"#;
+    let no_mic = Plan::new(Profile::Engine, false, Some(Expect::parse(text).unwrap())).unwrap();
+    let with_mic = engine_plan();
+    let layout = ["tracks.layout"].as_slice();
+    for (plan, tracks, fails) in [
+        (&with_mic, 3, [].as_slice()),
+        (&no_mic, 2, &[]),
+        // A mic that got lost, and one nobody asked for.
+        (&with_mic, 2, layout),
+        (&no_mic, 3, layout),
+    ] {
+        let mut spec = Spec::good();
+        spec.audio.truncate(tracks);
+        let report = run_audio(&spec, plan, audio(&spec, true, 0.0));
+        assert_eq!(failing(&report), fails, "{}", report.to_text());
+        assert_eq!(status(&report, "audio.routing"), Status::Pass);
+    }
+}
+
+#[test]
+fn a_save_of_the_wrong_moment_fails() {
+    // The clip shows testbed frames 1,000 to 1,357, the last 1.98 s after the first.
+    let spec = Spec::good();
+    let judge = |mut plan: Plan, press: Option<Press>| {
+        plan.testbed_log = Some(testbed_log(1_000, 1_500, &[], 0.0, 5));
+        plan.press = press;
+        let bytes = spec.build();
+        let size = Size::new(320, 180).unwrap();
+        let mut decoder = Synthetic::new(size, options(), content(), Damage::default())
+            .with_audio(audio(&spec, true, 0.0));
+        check_with(&mut bytes.as_slice(), "clip.mp4", &plan, Some(&mut decoder))
+    };
+    let pressed = |frame: i64| {
+        let at_hns = LOG_BASE_HNS + (frame - 1_000) * 10_000_000 / 180;
+        Some(Press {
+            at_hns,
+            seconds: 2,
+            shortened: false,
+        })
+    };
+    for plan in [engine_plan, gate_plan] {
+        let right = judge(plan(), pressed(1_360));
+        assert_eq!(right.verdict, Verdict::Pass, "{}", right.to_text());
+        // Saved from a buffer that ended 90 s before the press, and one of 2 s a second early.
+        for late in [90, 1] {
+            let stale = judge(plan(), pressed(1_360 + late * 180));
+            assert_eq!(failing(&stale), ["content.window"], "{}", stale.to_text());
+            assert_eq!(stale.verdict, Verdict::Fail);
+        }
+    }
+    // Without the press the moment isn't judged, except that the gate can't pass without it.
+    for (plan, verdict, moment) in [
+        (engine_plan(), Verdict::Pass, Status::Skip),
+        (gate_plan(), Verdict::Error, Status::Error),
+    ] {
+        let report = judge(plan, None);
+        assert_eq!(report.verdict, verdict, "{}", report.to_text());
+        assert_eq!(status(&report, "content.window"), moment);
+    }
+}
+
 /// Each `av.offset` track's median, in ms, of the measured tracks.
 fn medians(report: &Report) -> Vec<f64> {
     offsets(report)
@@ -1771,7 +2052,7 @@ fn with_the_testbed_log_av_is_exact_and_the_source_is_judged() {
     plan.testbed_log = Some(testbed_log(1_000, 1_400, &[], aim, 5));
     let exact = check(&plan);
     let m = medians(&exact);
-    assert_eq!(m.len(), 2, "{}", exact.to_text());
+    assert_eq!(m.len(), 3, "{}", exact.to_text());
     assert!(m.iter().all(|m| m.abs() < 1.0), "{m:?}");
     assert_eq!(
         status(&exact, "source.stability"),

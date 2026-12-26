@@ -6,15 +6,17 @@
 //!
 //! It runs, in the clip's folder so that FFmpeg's messages name the file only:
 //! `ffmpeg -v warning -nostdin -protocol_whitelist file,pipe -err_detect
-//! +crccheck+bitstream+buffer -flags2 +skip_manual -ignore_editlist 1 -c:v h264
+//! +crccheck+bitstream+buffer -flags2 +skip_manual -ignore_editlist 1 -noautorotate -c:v h264
 //! -i file:<file name> -map 0:v:0
 //! -fps_mode passthrough -enc_time_base:v demux -pix_fmt yuv420p -f yuv4mpegpipe -`, and for
 //! audio track N `… -c:a aac -i file:<file name> -map 0:a:N -f f32le -` at the track's own
 //! channel count, every decoded sample (`skip_manual`, as in the linked decoder). YUV4MPEG2
 //! states the picture size in its header, and its frames are packed
-//! yuv420p. No filter runs: it only decodes. Any line FFmpeg prints counts as a decode error,
+//! yuv420p. No filter runs, and none turns a rotated track's pictures (`-noautorotate`): it only
+//! decodes. Any line FFmpeg prints counts as a decode error,
 //! warnings included: FFmpeg reports a frame it had to conceal (the flags the linked backend
-//! reads) only as the warning `corrupt decoded frame`. The pipe keeps the clip's time base, so
+//! reads) only as the warning `corrupt decoded frame`. The one exception is [`TRACK_NAME`]'s.
+//! The pipe keeps the clip's time base, so
 //! pictures less than a frame apart don't trip FFmpeg's warnings about its own output; that
 //! needs an FFmpeg whose `-enc_time_base` takes `demux` (8.0.1 and the PC's 9.0.2 do, 6.0
 //! doesn't), and one that can't start decoding is an error, never a failed clip.
@@ -27,6 +29,12 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 
 use super::{DecodeError, DecodeStats, Decoder, Picture, Planes};
+
+/// What FFmpeg 9 prints for every track with a name, which its own MP4 writer gives them (`udta` >
+/// `name`): it tries the QuickTime form of a text first, and then reads the plain one as it should
+/// (mov.c, `mov_read_udta_string`). 8.0.1 doesn't read these names. It says nothing about the
+/// pictures or the sound.
+const TRACK_NAME: &str = "] UDTA parsing failed retrying raw";
 
 /// The longest YUV4MPEG2 header or frame line read.
 const MAX_LINE: u64 = 1_024;
@@ -77,7 +85,7 @@ impl Cli {
     }
 
     /// The command: the decoder `codec` forces (`-c:v h264`), then `output`.
-    fn command(&self, codec: [&str; 2], output: &[&str]) -> Result<Command, DecodeError> {
+    fn command(&self, codec: &[&str], output: &[&str]) -> Result<Command, DecodeError> {
         let name = self
             .clip
             .file_name()
@@ -112,11 +120,12 @@ impl Cli {
     }
 
     /// Runs FFmpeg with `codec` and `output`, letting `read` take its stdout: `read` returns how
-    /// many frames it handed over and whether it stopped early. Every message line is a decode
-    /// error, and so is a failed exit; an FFmpeg that fails before giving anything didn't start.
+    /// many frames it handed over and whether it stopped early. Every message line but
+    /// [`TRACK_NAME`]'s is a decode error, and so is a failed exit; an FFmpeg that fails before
+    /// giving anything didn't start.
     fn run(
         &self,
-        codec: [&str; 2],
+        codec: &[&str],
         output: &[&str],
         read: &mut ReadOutput<'_>,
     ) -> Result<DecodeStats, DecodeError> {
@@ -148,7 +157,7 @@ impl Cli {
         let text = messages.join().unwrap_or_default();
         let lines: Vec<String> = text
             .lines()
-            .filter(|l| !l.trim().is_empty())
+            .filter(|l| !l.trim().is_empty() && !l.trim_end().ends_with(TRACK_NAME))
             .map(|l| self.sanitize(l))
             .collect();
         let last = lines.last().cloned();
@@ -262,9 +271,8 @@ impl Decoder for Cli {
             "yuv4mpegpipe",
             "-",
         ];
-        self.run(["-c:v", "h264"], &output, &mut |reader| {
-            read_y4m(reader, each)
-        })
+        let codec = ["-noautorotate", "-c:v", "h264"];
+        self.run(&codec, &output, &mut |reader| read_y4m(reader, each))
     }
 
     fn audio(
@@ -275,7 +283,7 @@ impl Decoder for Cli {
     ) -> Result<DecodeStats, DecodeError> {
         let map = format!("0:a:{track}");
         let output = ["-map", map.as_str(), "-f", "f32le", "-"];
-        self.run(["-c:a", "aac"], &output, &mut |reader| {
+        self.run(&["-c:a", "aac"], &output, &mut |reader| {
             read_f32(reader, channels, each)
         })
     }
@@ -546,6 +554,29 @@ while true; do printf 'FRAME\n\020\020\020\020\020\020\020\020\200\200\200\200' 
             }
         });
         assert_eq!(stats.map(|s| (s.frames, s.errors)).ok(), Some((10, 0)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_about_a_tracks_name_is_no_decode_error() {
+        let frame = r"printf 'YUV4MPEG2 W4 H2 C420jpeg\nFRAME\n\020\020\020\020\020\020\020\020\200\200\200\200'";
+        let line = "[in#0 @ 0x7b99018000] UDTA parsing failed retrying raw";
+        let errors = |name: &str, lines: &str| {
+            let fake = Fake::new(name, &format!("{frame}\ncat >&2 <<'END'\n{lines}\nEND"));
+            let stats = fake.cli().video(&mut |_, _| ControlFlow::Continue(()));
+            let stats = stats.unwrap();
+            (stats.errors, stats.last_error)
+        };
+        assert_eq!(errors("names", &format!("{line}\n{line}")), (0, None));
+        // Only that line, and nothing beside it.
+        let damage = "[h264 @ 0x1] corrupt decoded frame";
+        for (name, lines) in [
+            ("after", format!("{line}\n{damage}")),
+            ("before", format!("{damage}\n{line}")),
+        ] {
+            assert_eq!(errors(name, &lines), (1, Some(damage.to_owned())));
+        }
+        assert_eq!(errors("longer", &format!("{line}: damaged")).0, 1);
     }
 
     #[test]

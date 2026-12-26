@@ -11,6 +11,7 @@ pub mod bars;
 pub mod cadence;
 pub mod flash;
 pub mod levels;
+pub mod rest;
 
 use kairo_core::testsig::{
     self, Barcode, BarcodeError, CODE_COLS, CODE_ROWS, CodeCopy, Load, Options, Part, Patches,

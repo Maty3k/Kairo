@@ -37,6 +37,11 @@ fn every_corpus_holds_research_16s_clips() {
         "leak",
         "noisy",
         "curve-swap",
+        "av1000",
+        "voice-stops",
+        "dead-right",
+        "bottom-edge",
+        "rotated",
     ];
     for encoder in [
         Encoder::Amf,
