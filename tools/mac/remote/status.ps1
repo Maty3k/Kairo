@@ -7,7 +7,8 @@ $tasks = @((Get-KairoTask 'Run'), (Get-KairoTask 'Ensure'), (Get-KairoTask 'Engi
 $build = Get-CurrentBuildId
 $commit = ''
 if ($build) { $commit = Get-BuildCommit $build }
-# TODO(verify): LogonUI.exe runs while the session is locked or at the sign-in screen (a heuristic).
+# LogonUI.exe runs while the session is locked (seen on Windows Server 2025, 2026-12-26) or at the sign-in
+# screen. A heuristic.
 $logonUi = [bool](Get-Process -Name 'LogonUI' -ErrorAction SilentlyContinue)
 $consoleUser = $false
 try { $consoleUser = [bool](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName } catch { }
