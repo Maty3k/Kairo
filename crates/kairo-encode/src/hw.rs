@@ -108,7 +108,13 @@ impl Drop for Ref {
 
 /// `gpu` as FFmpeg's device, which takes `lock` when it uses the graphics context.
 pub(crate) fn device(gpu: &Gpu, lock: &Arc<GpuLock>) -> Result<Ref, String> {
-    ready(new_device(gpu, lock)?)
+    let device = new_device(gpu, lock)?;
+    // Set by the tests that have a stand-in for AMD's driver (`tests/stand-in/orders.rs`).
+    #[cfg(any(test, feature = "stand-in"))]
+    if std::env::var_os("KAIRO_AMF_ANY_DEVICE").is_some_and(|any| any == "1") {
+        pretend_video_support(gpu, &device);
+    }
+    ready(device)
 }
 
 /// FFmpeg's device, filled in but not ready yet.
@@ -130,6 +136,20 @@ fn new_device(gpu: &Gpu, lock: &Arc<GpuLock>) -> Result<Ref, String> {
         (*context).free = Some(give_lock_back);
     }
     Ok(device)
+}
+
+/// For tests only: lets FFmpeg take Windows' software renderer, which has no video support. Neither
+/// textures nor AMD's encoder use that part of a device, so any object will do in its place, and
+/// the rest is the same as on a card.
+#[cfg(any(test, feature = "stand-in"))]
+fn pretend_video_support(gpu: &Gpu, device: &Ref) {
+    let context: *mut AVHWDeviceContext = device.thing();
+    // SAFETY: as in `new_device`. FFmpeg only gives the two references back.
+    unsafe {
+        let d3d11: *mut D3d11Device = (*context).hwctx.cast();
+        (*d3d11).video_device = gpu.device().clone().into_raw();
+        (*d3d11).video_context = gpu.context().clone().into_raw();
+    }
 }
 
 /// The last thing that FFmpeg's device does.
@@ -406,24 +426,17 @@ mod tests {
 
     const SIZE: (u32, u32) = (320, 180);
 
-    /// Windows' software renderer as FFmpeg's device. It has no video support, so FFmpeg doesn't
-    /// take it. But nothing here uses that part of a device, so any object will do in its place,
-    /// and the rest is the same as on a card.
+    /// Windows' software renderer as FFmpeg's device.
     fn software(lock: &Arc<GpuLock>) -> (Gpu, Ref) {
         let gpu = Gpu::software().unwrap();
         let device = new_device(&gpu, lock).unwrap();
-        let context: *mut AVHWDeviceContext = device.thing();
-        // SAFETY: as in `new_device`. FFmpeg only gives the two references back.
-        let d3d11: *mut D3d11Device = unsafe { (*context).hwctx }.cast();
-        // SAFETY: as above.
-        unsafe {
-            (*d3d11).video_device = gpu.device().clone().into_raw();
-            (*d3d11).video_context = gpu.context().clone().into_raw();
-        }
+        pretend_video_support(&gpu, &device);
         let device = ready(device).unwrap();
-        // SAFETY: as above. FFmpeg has filled in the graphics context, and would have put a lock
-        // of its own where it found none.
+        let context: *mut AVHWDeviceContext = device.thing();
+        // SAFETY: as in `new_device`. FFmpeg has filled in the graphics context, and would have put
+        // a lock of its own where it found none.
         unsafe {
+            let d3d11: *mut D3d11Device = (*context).hwctx.cast();
             assert_eq!((*d3d11).device_context, gpu.context().as_raw());
             assert_eq!((*d3d11).lock_ctx, lock.as_ptr());
         }

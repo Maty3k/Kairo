@@ -179,6 +179,13 @@ jobs:
           KAIRO_CI_DESKTOP: "1"
         run: cargo test --workspace --locked
 
+      # No runner has an AMD card. These tests run FFmpeg's h264_amf with a stand-in for AMD's driver,
+      # in a folder of its own: the tests above have to find a PC without one.
+      - name: AMD's encoder with a stand-in for its driver (tools/ci/amf_stand_in.py)
+        if: matrix.part == 'build, tests'
+        timeout-minutes: 5
+        run: python tools/ci/amf_stand_in.py
+
       - name: Clippy
         if: matrix.part != 'build, tests'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

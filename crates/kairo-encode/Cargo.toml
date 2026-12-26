@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# For tests of other crates only: AMD's encoder on a PC without an AMD card (tests/stand-in/orders.rs).
+stand-in = []
+
 [dependencies]
 kairo-core = { workspace = true }
 
@@ -22,6 +26,13 @@ windows = { workspace = true, features = [
 # Its tests judge what comes out with the clip checker, whose test pictures and sound they also use.
 [target.'cfg(windows)'.dev-dependencies]
 kairo-verify = { workspace = true }
+
+# A stand-in for AMD's driver, for tests only. As an example it is built with the tests, and never
+# with what is released or deployed (its first lines say more).
+[[example]]
+name = "amf-stand-in"
+path = "tests/stand-in/driver.rs"
+crate-type = ["cdylib"]
 
 [lints]
 workspace = true
