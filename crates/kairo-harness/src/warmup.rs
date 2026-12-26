@@ -5,6 +5,8 @@
 //! phase's limit has passed. So a few late frames while Windows settles the new window cost a
 //! second, not the run. A display that has gone dark gives no display times, and nothing wakes
 //! it: the harness stops with "display off" (exit 3).
+//!
+//! `sweep` has the same judgement made over each of its captures ([`judge_capture`]).
 
 use std::cmp::Reverse;
 use std::time::Duration;
@@ -20,6 +22,9 @@ pub const SETTLE_S: u32 = 3;
 pub const STEP_TOLERANCE: f64 = 0.01;
 /// The most frames in the window that may be missed, as a share.
 pub const MISSED_MAX: f64 = 0.01;
+/// The most frames that may be missed over a whole capture, as a share: what research 16 §4.12
+/// asks of the testbed over a run.
+pub const CAPTURE_MISSED_MAX: f64 = 0.001;
 /// The least share of the window's frames that must have display times.
 pub const DISPLAY_SHARE_MIN: f64 = 0.9;
 
@@ -59,7 +64,7 @@ pub struct Steady {
     pub misses: usize,
 }
 
-/// A second that wasn't steady: why, and its frames.
+/// A window that wasn't steady: why, and its frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsteady {
     /// Why.
@@ -70,6 +75,16 @@ pub struct Unsteady {
     pub missed: u64,
     /// Those with a display time.
     pub shown: u64,
+}
+
+impl Unsteady {
+    /// Its frames, in words.
+    pub fn figures(&self) -> String {
+        format!(
+            "{} frames due, {} missed, {} displayed",
+            self.due, self.missed, self.shown
+        )
+    }
 }
 
 /// The judgement.
@@ -91,8 +106,17 @@ fn median(mut values: Vec<f64>) -> f64 {
     values[values.len() / 2]
 }
 
-/// Judges `log`, a testbed drawing one frame every `k` vblanks.
+/// Judges the last second of `log`, a testbed drawing one frame every `k` vblanks.
 pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
+    judge_last(log, k, 1, MISSED_MAX)
+}
+
+/// Judges the last `seconds` of `log`, a capture that has just ended.
+pub fn judge_capture(log: &TestbedLog, k: u32, seconds: u32) -> Judgement {
+    judge_last(log, k, seconds, CAPTURE_MISSED_MAX)
+}
+
+fn judge_last(log: &TestbedLog, k: u32, seconds: u32, missed_max: f64) -> Judgement {
     let mut no_statistics = false;
     for record in &log.records {
         if let TestbedRecord::Event(e) = record {
@@ -111,17 +135,17 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
             }
         }
     }
-    let fps = log.header.fps.max(1) as usize;
+    let due = log.header.fps.max(1) as usize * seconds as usize;
     let frames: Vec<_> = log.frames().filter(|f| f.frame >= 1).collect();
-    if frames.len() < fps {
+    if frames.len() < due {
         return Judgement::Unsteady(Unsteady {
             reason: "display off: too few frames",
-            due: fps as u64,
-            missed: (fps - frames.len()) as u64,
+            due: due as u64,
+            missed: (due - frames.len()) as u64,
             shown: frames.iter().filter(|f| f.display_hns.is_some()).count() as u64,
         });
     }
-    let window = &frames[frames.len() - fps..];
+    let window = &frames[frames.len() - due..];
     let (first, last) = (window[0].frame, window[window.len() - 1].frame);
     let misses = log
         .records
@@ -137,7 +161,7 @@ pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
             shown: shown as u64,
         })
     };
-    if misses as f64 > MISSED_MAX * window.len() as f64 {
+    if misses as f64 > missed_max * window.len() as f64 {
         return unsteady("the testbed misses frames");
     }
     let step_hns = f64::from(k) * 1e10 / log.header.refresh_mhz.max(1) as f64;
@@ -242,16 +266,10 @@ impl WarmUp {
             let reason = "the testbed's log doesn't read";
             return Next::Stop(Outcome::new(exit::FAILED, reason));
         };
-        let figures = |s: &Unsteady| {
-            format!(
-                "{} frames due, {} missed, {} displayed",
-                s.due, s.missed, s.shown
-            )
-        };
         Next::NeverSteady(Outcome::new(exit::REFUSED, last.reason).with(format!(
             "{} in the last second; {} in the best of {}",
-            figures(last),
-            figures(best),
+            last.figures(),
+            best.figures(),
             self.unsteady.len()
         )))
     }
@@ -368,6 +386,35 @@ mod tests {
         let torn = TestbedLog::parse(&text).unwrap();
         assert!(torn.torn_tail());
         assert_eq!(steady(&judge(&torn, 1)).frames, 180);
+    }
+
+    /// A capture's length is judged as a whole, and by a stricter limit than a second is.
+    #[test]
+    fn a_capture_may_miss_a_thousandth_of_its_frames() {
+        // 20 s, or 3,600 frames, after a second that lost 40.
+        let missing = |last: u64| {
+            log(180, 3_841, "", |n, line| match n {
+                100..=139 => Some(format!("m {n} vblank\n")),
+                _ if n > 1_000 && n <= 1_000 + last => Some(format!("m {n} vblank\n")),
+                _ => Some(line),
+            })
+        };
+        let judged = steady(&judge_capture(&missing(3), 1, 20));
+        assert_eq!((judged.frames, judged.misses), (3_600, 3));
+        assert_eq!(
+            judge_capture(&missing(4), 1, 20),
+            unsteady("the testbed misses frames", 3_604, 4, 3_600)
+        );
+        // Longer than it ran, and the lost second counts.
+        let longer = judge_capture(&missing(0), 1, 21);
+        assert_eq!(
+            longer,
+            unsteady("the testbed misses frames", 3_820, 40, 3_780)
+        );
+        let Judgement::Unsteady(too_long) = judge_capture(&missing(0), 1, 22) else {
+            panic!("it only ran for 21 s");
+        };
+        assert_eq!(too_long.reason, "display off: too few frames");
     }
 
     /// Looks every 100 ms, as the harness does, until the warm-up is over: when that was, how

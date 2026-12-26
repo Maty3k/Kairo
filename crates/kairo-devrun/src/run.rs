@@ -144,17 +144,18 @@ fn program_name(cmd: &[String]) -> &str {
 }
 
 /// Jobs whose old logs are pruned, by id prefix, with how many earlier ones to keep: builds,
-/// `pc cli` calls, harness runs, corpus runs and probe runs (tools/mac/remote/build.ps1, cli.ps1
-/// and `pc harness` name them `<prefix><UTC>`, so their ids sort by time). Only ids with a digit
-/// after the prefix count, so `harness-displays` is never pruned. The elevated side never deletes
+/// `pc cli` calls, harness runs, corpus runs, probe runs and sweeps (tools/mac/remote/build.ps1,
+/// cli.ps1 and `pc harness` name them `<prefix><UTC>`, so their ids sort by time). Only ids with a
+/// digit after the prefix count, so `harness-displays` is never pruned. The elevated side never deletes
 /// anything in the logs folder, which the owner's account can write (M1 contract, Builds), so this
 /// owner-side process does.
-const PRUNED: [(&str, usize); 5] = [
+const PRUNED: [(&str, usize); 6] = [
     ("build-", 10),
     ("cli-", 3),
     ("harness-", 5),
     ("corpus-", 2),
     ("probe-", 5),
+    ("sweep-", 5),
 ];
 
 /// Whether `id` is one of the timed jobs named `prefix` and a UTC stamp.
@@ -627,6 +628,7 @@ mod tests {
                 layout.job_result_file(&format!("harness-20261101-0000{n:02}")),
                 layout.job_stderr_file(&format!("corpus-20261101-0000{n:02}")),
                 layout.job_result_file(&format!("probe-20261101-0000{n:02}")),
+                layout.job_result_file(&format!("sweep-20261101-0000{n:02}")),
                 layout.job_stdout_file(&format!("hello{n}")),
             ] {
                 fs::write(path, "x").unwrap();
@@ -651,14 +653,15 @@ mod tests {
                 "cli-20261101-000013.out.log"
             ]
         );
-        // Five harness runs are kept, five probe runs too, and `pc harness displays`'s job is never
-        // pruned.
+        // Five harness runs are kept, five probe runs and sweeps too, and `pc harness displays`'s
+        // job is never pruned.
         let harness = left
             .iter()
             .filter(|n| n.starts_with("harness-2026"))
             .count();
         assert_eq!(harness, 5);
         assert_eq!(left.iter().filter(|n| n.starts_with("probe-")).count(), 5);
+        assert_eq!(left.iter().filter(|n| n.starts_with("sweep-")).count(), 5);
         assert!(left.contains(&"harness-displays.result.json".to_owned()));
         // Two corpus runs, the newest.
         let corpora: Vec<&String> = left.iter().filter(|n| n.starts_with("corpus-")).collect();

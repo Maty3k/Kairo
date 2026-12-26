@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The testbed on Windows, for `run` and `probe` (docs/research/16-verify-testbed/README.md §8.3,
+//! The testbed on Windows, for `run`, `probe` and `sweep` (docs/research/16-verify-testbed/README.md §8.3,
 //! phases 0, 1, 2 and 4): the monitor it can run on, its start in the run folder, its ready file
 //! and log checked, its warm-up, its stop, and what its end was. It is killed and reaped if it is
 //! dropped while it runs.
@@ -20,7 +20,7 @@ use crate::ready::{Expected, Ready};
 use crate::report::{AdapterFacts, ChildFacts, DisplayFacts, WarmupFacts, last_line};
 use crate::run::{Guarded, LOG_MAX, POLL, code, output_file, read_capped};
 use crate::testbed::{self, Start};
-use crate::warmup::{self, Next, WarmUp};
+use crate::warmup::{self, Judgement, Next, WarmUp};
 
 /// A monitor the testbed can run on, and the adapter that drives it.
 pub(crate) struct Monitor {
@@ -235,6 +235,12 @@ impl Testbed {
                 }
             }
         }
+    }
+
+    /// Whether its frames, one every `k` vblanks, were steady over the last `seconds`; `None` if
+    /// its log doesn't read.
+    pub(crate) fn judge_capture(&self, k: u32, seconds: u32) -> Option<Judgement> {
+        self.log().map(|l| warmup::judge_capture(&l, k, seconds))
     }
 
     /// Whether it still runs.

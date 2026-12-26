@@ -15,7 +15,9 @@
 //! `harness.json`. The last three name the PC's screens or graphics card, so they stay on the PC
 //! and in `.dogfood/`; standard output gets counts and verdicts.
 //!
-//! Everything here is pure and tested everywhere; `probe_run` ties it together on Windows.
+//! Everything here is pure and tested everywhere; `probe_run` ties it together on Windows. `sweep`
+//! (`crate::sweep`) takes several traces the same way: the phases, the command line, the reading of
+//! a summary and a trace, and [`StageFacts`] are both verbs'.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -49,7 +51,7 @@ const PROBE_GRACE_S: u32 = 65;
 /// The trace.
 pub const TRACE: &str = "probe.trace";
 
-/// A phase of `probe`.
+/// A phase of `probe` or `sweep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     /// Folder, pruning, disk, the programs, the monitor.
@@ -60,6 +62,8 @@ pub enum Phase {
     Warmup,
     /// `kairo-wgc-probe trace`.
     Trace,
+    /// `sweep`'s traces, one after the other.
+    Captures,
     /// The testbed ends.
     Stop,
     /// `kairo-wgc-probe caps`.
@@ -69,8 +73,8 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// Every phase, in order.
-    pub const ALL: [Phase; 7] = [
+    /// `probe`'s phases, in order.
+    pub const PROBE: [Phase; 7] = [
         Phase::Setup,
         Phase::Testbed,
         Phase::Warmup,
@@ -80,6 +84,15 @@ impl Phase {
         Phase::Check,
     ];
 
+    /// `sweep`'s phases, in order.
+    pub const SWEEP: [Phase; 5] = [
+        Phase::Setup,
+        Phase::Testbed,
+        Phase::Warmup,
+        Phase::Captures,
+        Phase::Stop,
+    ];
+
     /// Its name in the report.
     pub fn name(self) -> &'static str {
         match self {
@@ -87,6 +100,7 @@ impl Phase {
             Self::Testbed => "testbed",
             Self::Warmup => "warmup",
             Self::Trace => "trace",
+            Self::Captures => "captures",
             Self::Stop => "stop",
             Self::Caps => "caps",
             Self::Check => "check",
@@ -94,13 +108,15 @@ impl Phase {
     }
 
     /// Its limit in seconds for a trace of `seconds`; the testbed's phases have `run`'s. The
-    /// setup's and the check's are recorded, not enforced: nothing runs beside them.
+    /// setup's and the check's are recorded, not enforced: nothing runs beside them. The testbed's
+    /// own end is the captures' limit.
     pub fn limit_s(self, seconds: u32) -> u32 {
         match self {
             Self::Setup => phases::Phase::Setup.limit_s(0),
             Self::Testbed => phases::Phase::Testbed.limit_s(0),
             Self::Warmup => phases::Phase::Warmup.limit_s(0),
             Self::Trace => seconds + PROBE_GRACE_S,
+            Self::Captures => OLED_SECONDS_MAX,
             Self::Stop => phases::Phase::Stop.limit_s(0),
             Self::Caps => PROBE_GRACE_S,
             Self::Check => 5,
@@ -108,9 +124,9 @@ impl Phase {
     }
 }
 
-/// The sum of every phase's limit.
-pub fn total_limit_s(seconds: u32) -> u32 {
-    Phase::ALL.iter().map(|p| p.limit_s(seconds)).sum()
+/// The sum of the limits of `phases`.
+pub fn total_limit_s(phases: &[Phase], seconds: u32) -> u32 {
+    phases.iter().map(|p| p.limit_s(seconds)).sum()
 }
 
 /// The job's `max_seconds` that `pc harness probe` gives `kairo-devrun`: every limit, the kills'
@@ -122,19 +138,36 @@ pub fn max_seconds(seconds: u32) -> u32 {
 /// How long the trace is, `since_start` after the testbed started: what was asked, and on the OLED
 /// no more than the testbed's own limit there leaves.
 pub fn trace_seconds(asked: u32, oled: bool, since_start: Duration) -> u32 {
-    if !oled {
-        return asked;
+    if oled {
+        share_of_seconds(asked, since_start, 1)
+    } else {
+        asked
     }
-    let gone = u32::try_from(since_start.as_secs()).unwrap_or(OLED_SECONDS_MAX) + 1;
-    asked.min(OLED_SECONDS_MAX.saturating_sub(gone + OLED_MARGIN_S).max(1))
 }
 
-/// kairo-wgc-probe's arguments for the trace; `extra` are the caller's own
-/// (`cli::parse_probe_args`).
-pub fn trace_args(monitor: &str, seconds: u32, extra: &[String]) -> Vec<String> {
+/// How long the next of `left` traces is, `since_start` after the testbed started, if all of them
+/// are to end before the testbed's limit on the OLED does: what was asked, or an equal share of
+/// what is left.
+pub fn share_of_seconds(asked: u32, since_start: Duration, left: u32) -> u32 {
+    let gone = u32::try_from(since_start.as_secs()).unwrap_or(OLED_SECONDS_MAX) + 1;
+    let rest = OLED_SECONDS_MAX.saturating_sub(gone + OLED_MARGIN_S);
+    asked.min((rest / left.max(1)).max(1))
+}
+
+/// kairo-wgc-probe's arguments for a trace of `target`, its flag and value, into the file `trace`;
+/// `extra` are the caller's own (`cli::parse_probe_args`).
+pub fn trace_args(target: [&str; 2], seconds: u32, trace: &str, extra: &[String]) -> Vec<String> {
+    let [flag, value] = target;
     let seconds = seconds.to_string();
-    let mut args = ["trace", "--monitor", monitor, "--seconds", &seconds].to_vec();
-    args.extend(["--trace", TRACE]);
+    let args = [
+        "trace",
+        flag,
+        value,
+        "--seconds",
+        &seconds,
+        "--trace",
+        trace,
+    ];
     let args = args.into_iter().map(str::to_owned);
     args.chain(extra.iter().cloned()).collect()
 }
@@ -147,7 +180,7 @@ pub fn trace_outcome(code: Option<i32>) -> Result<(), Outcome> {
         Some(0 | 1) => Ok(()),
         Some(2) => fail("kairo-wgc-probe refused its command line, or couldn't write its trace"),
         Some(3) => Err(Outcome::new(exit::REFUSED, "the monitor went away")),
-        Some(4) => fail("the capture failed: probe.err says why"),
+        Some(4) => fail("the capture failed: harness.json has its message"),
         Some(DLL_NOT_FOUND) => fail("kairo-wgc-probe couldn't load a DLL"),
         Some(_) => fail("kairo-wgc-probe failed"),
         None => fail("the trace ran past its limit"),
@@ -177,9 +210,12 @@ pub struct Summary {
     /// No usable frame for 3 s or more, or none at all.
     pub possibly_frozen: bool,
     fps: u32,
-    phase_hns: i64,
+    /// The replay's phase that gives `ticks` again.
+    pub phase_hns: i64,
     delivered: u64,
     ticks: Ticks,
+    /// How long WGC's callback ran.
+    pub callback: Callback,
     /// What was captured, and how.
     pub setup: Setup,
 }
@@ -195,11 +231,20 @@ struct Ticks {
     max_staleness_ms: f64,
 }
 
+/// What the harness reads of the summary's `callback`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Callback {
+    /// Per call, one for each frame.
+    pub mean_ms: f64,
+}
+
 /// What the harness reads of the summary's `setup`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Setup {
     /// The adapter it captured on.
     pub adapter_luid: String,
+    /// The interval as Windows gave it back.
+    pub interval_ms: Option<f64>,
     /// Windows' answer about capture without the yellow border.
     pub borderless: String,
 }
@@ -295,13 +340,13 @@ pub struct ProbeFacts {
     pub message: Option<String>,
 }
 
-/// `harness.json` of a `probe` run. It names the adapter and its LUID, so it stays on the PC and in
-/// `.dogfood/`.
+/// What `probe` and `sweep` report alike, first in `harness.json`; each verb's own part follows. The
+/// file names the adapter and its LUID, so it stays on the PC and in `.dogfood/`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ProbeReport {
+pub struct StageFacts {
     /// The format's version: 1.
     pub kairo_harness: u32,
-    /// The verb that wrote it: `probe`.
+    /// The verb that wrote it.
     pub verb: &'static str,
     /// This program's version.
     pub tool: &'static str,
@@ -333,40 +378,30 @@ pub struct ProbeReport {
     /// Why no second was steady, if the trace was taken without one: the testbed's own frames were
     /// late then, not only the capture's.
     pub unsteady: Option<String>,
-    /// `kairo-wgc-probe trace`.
-    pub trace: Option<ProbeFacts>,
-    /// How long that trace was to be: less than asked where the OLED's limit cuts it.
-    pub trace_seconds: Option<u32>,
-    /// Whether the probe went 3 s or more without a new frame.
-    pub possibly_frozen: Option<bool>,
-    /// Windows' answer about capture without the yellow border.
-    pub borderless: Option<String>,
-    /// `kairo-wgc-probe caps`.
-    pub caps: Option<ProbeFacts>,
-    /// The trace, parsed and replayed.
-    pub check: Option<TraceCheck>,
-    /// Whether the trace is one gate 3 can use: whole, replaying to its summary, and not possibly
-    /// frozen. `unsteady` doesn't change it, but nothing can be said of the capture's own cadence
-    /// then.
-    pub pass: bool,
     /// What pruning did.
     pub prune: Pruned,
     /// The files in the run folder.
     pub files: Vec<String>,
 }
 
-impl ProbeReport {
-    /// A report of a run that has just started.
-    pub fn new(run_id: &str, started_utc: String, request: Asked) -> ProbeReport {
-        ProbeReport {
+impl StageFacts {
+    /// The facts of a run of `verb` that has just started. Until it ends, its reason says that it
+    /// didn't: `sweep` writes its report as it goes.
+    pub fn new(
+        verb: &'static str,
+        run_id: &str,
+        started_utc: String,
+        request: Asked,
+    ) -> StageFacts {
+        StageFacts {
             kairo_harness: 1,
-            verb: "probe",
+            verb,
             tool: env!("CARGO_PKG_VERSION"),
             run_id: run_id.to_owned(),
             started_utc,
             ended_utc: String::new(),
             exit_code: exit::INTERNAL,
-            reason: String::new(),
+            reason: "stopped before its end".to_owned(),
             request,
             run_tag: None,
             display: None,
@@ -375,13 +410,6 @@ impl ProbeReport {
             testbed: None,
             warmup: None,
             unsteady: None,
-            trace: None,
-            trace_seconds: None,
-            possibly_frozen: None,
-            borderless: None,
-            caps: None,
-            check: None,
-            pass: false,
             prune: Pruned::default(),
             files: Vec::new(),
         }
@@ -397,10 +425,11 @@ impl ProbeReport {
         });
     }
 
-    /// Adds the phases that never ran, each in its place: `caps` runs after a trace that didn't.
-    pub fn skip_the_rest(&mut self) {
+    /// Adds those of the verb's `phases` that never ran, each in its place: `caps` runs after a
+    /// trace that didn't.
+    pub fn skip_the_rest(&mut self, phases: &[Phase]) {
         let ran = std::mem::take(&mut self.phases);
-        for phase in Phase::ALL {
+        for &phase in phases {
             match ran.iter().find(|p| p.name == phase.name()) {
                 Some(record) => self.phases.push(record.clone()),
                 None => self.phase(phase, 0.0, PhaseOutcome::Skipped),
@@ -425,25 +454,56 @@ impl ProbeReport {
         ))
     }
 
+    /// The JSON text, with the verb's `own` part.
+    pub fn json(&self, own: &impl Serialize) -> String {
+        #[derive(Serialize)]
+        struct Report<'a, T> {
+            #[serde(flatten)]
+            stage: &'a StageFacts,
+            #[serde(flatten)]
+            own: &'a T,
+        }
+        let report = Report { stage: self, own };
+        serde_json::to_string_pretty(&report).unwrap_or_default() + "\n"
+    }
+
+    /// Writes the report into `folder`, whole or not at all.
+    pub fn write(&self, own: &impl Serialize, folder: &Path) -> std::io::Result<()> {
+        write_report(folder, &self.json(own))
+    }
+}
+
+/// `probe`'s own part of `harness.json`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct ProbeReport {
+    /// `kairo-wgc-probe trace`.
+    pub trace: Option<ProbeFacts>,
+    /// How long that trace was to be: less than asked where the OLED's limit cuts it.
+    pub trace_seconds: Option<u32>,
+    /// Whether the probe went 3 s or more without a new frame.
+    pub possibly_frozen: Option<bool>,
+    /// Windows' answer about capture without the yellow border.
+    pub borderless: Option<String>,
+    /// `kairo-wgc-probe caps`.
+    pub caps: Option<ProbeFacts>,
+    /// The trace, parsed and replayed.
+    pub check: Option<TraceCheck>,
+    /// Whether the trace is one gate 3 can use: whole, replaying to its summary, and not possibly
+    /// frozen. `unsteady` doesn't change it, but nothing can be said of the capture's own cadence
+    /// then.
+    pub pass: bool,
+}
+
+impl ProbeReport {
     /// Keeps what checking the trace found, and judges it.
     pub fn judge(&mut self, check: TraceCheck) {
         self.pass = check.whole && check.replays && self.possibly_frozen == Some(false);
         self.check = Some(check);
     }
 
-    /// The JSON text.
-    pub fn json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
-    }
-
-    /// Writes the report into `folder`, whole or not at all.
-    pub fn write(&self, folder: &Path) -> std::io::Result<()> {
-        write_report(folder, &self.json())
-    }
-
     /// The summary for standard output: no path, device, LUID, size, refresh rate or message.
-    pub fn summary(&self) -> String {
-        let mut text = summary_head(&self.run_id, self.exit_code, &self.reason, &self.phases);
+    pub fn summary(&self, stage: &StageFacts) -> String {
+        let mut text = summary_head(&stage.run_id, stage.exit_code, &stage.reason, &stage.phases);
         if let Some(check) = &self.check {
             let frames = check.frames;
             let seconds = self.trace_seconds.unwrap_or_default();
@@ -454,7 +514,7 @@ impl ProbeReport {
             };
             let _ = writeln!(text, "trace: {frames} frames in {seconds} s, {verdict}");
         }
-        if let Some(why) = &self.unsteady {
+        if let Some(why) = &stage.unsteady {
             let _ = writeln!(text, "the testbed's own frames were not steady: {why}");
         }
         if let Some(answer) = &self.borderless {
@@ -463,13 +523,13 @@ impl ProbeReport {
                 "yellow border: Windows' answer to hiding it: {answer}"
             );
         }
-        let _ = writeln!(text, "files: {}", self.files.join(", "));
+        let _ = writeln!(text, "files: {}", stage.files.join(", "));
         text
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cli::{self, Command};
     use crate::report::REPORT;
@@ -487,7 +547,7 @@ mod tests {
         for seconds in [1, 60, SECONDS_MAX] {
             assert_eq!(max_seconds(seconds), seconds + 200);
             // Three kills (the testbed's and kairo-wgc-probe's two) wait up to 2 s more each.
-            assert!(total_limit_s(seconds) + 3 * 2 < max_seconds(seconds));
+            assert!(total_limit_s(&Phase::PROBE, seconds) + 3 * 2 < max_seconds(seconds));
             // The testbed outlives every phase up to its stop.
             let through_the_stop = [Phase::Testbed, Phase::Warmup, Phase::Trace, Phase::Stop];
             let through_the_stop: u32 = through_the_stop.iter().map(|p| p.limit_s(seconds)).sum();
@@ -496,7 +556,7 @@ mod tests {
         let names = [
             "setup", "testbed", "warmup", "trace", "stop", "caps", "check",
         ];
-        assert_eq!(Phase::ALL.map(Phase::name), names);
+        assert_eq!(Phase::PROBE.map(Phase::name), names);
     }
 
     #[test]
@@ -536,7 +596,8 @@ mod tests {
             let Ok(Command::Probe(request)) = cli::parse(&words) else {
                 panic!("{line}");
             };
-            let args = trace_args(&request.monitor, request.seconds, &request.probe_args);
+            let monitor = ["--monitor", &request.monitor];
+            let args = trace_args(monitor, request.seconds, TRACE, &request.probe_args);
             let Ok(wgc_cli::Command::Trace(config)) = wgc_cli::parse(&args) else {
                 panic!("kairo-wgc-probe refuses {args:?}");
             };
@@ -548,30 +609,32 @@ mod tests {
         }
     }
 
+    /// When the made-up captures start: tick 0.
+    pub(crate) const START: i64 = 77_000_000_000;
+
     /// What kairo-wgc-probe writes and prints for a run, by its own code: the trace and its summary.
-    /// Frames come `every_hns`, some late, some replaced before they were taken; none come after
-    /// `quiet_after`.
-    fn recorded(rate: FrameRate, every_hns: i64, frames: i64, quiet_after: i64) -> (String, Value) {
-        const START: i64 = 77_000_000_000;
+    /// `frames` are their times, and whether each was replaced before it was taken.
+    pub(crate) fn written(
+        rate: FrameRate,
+        frames: impl IntoIterator<Item = (Stamp, bool)>,
+        end_hns: i64,
+        callback: wgc::CallbackTime,
+    ) -> (String, Value) {
         let mut live = Live::new(rate, START);
         let mut trace = format!("{TRACE_HEADER}\n");
         let mut counts = wgc::Counts::default();
-        for n in 0..frames {
-            let ts_hns = START + 123_456 + n * every_hns;
-            let arr_hns = ts_hns + 9_000 + (n * n * 7_919) % every_hns;
-            let stamp = Stamp { ts_hns, arr_hns };
-            live.run_until(arr_hns);
-            let line = if n % 41 == 40 {
+        for (stamp, replaced) in frames {
+            live.run_until(stamp.arr_hns);
+            let line = if replaced {
                 counts.replaced += 1;
                 live.unused(stamp)
             } else {
                 counts.copied += 1;
-                live.ready(stamp, 0, arr_hns + 3_000)
+                live.ready(stamp, 0, stamp.arr_hns + 3_000)
             };
             trace.push_str(&format!("{line}\n"));
         }
-        let end = START + frames * every_hns + 400_000 + quiet_after;
-        trace.push_str(&format!("{}\n", live.finish(end)));
+        trace.push_str(&format!("{}\n", live.finish(end_hns)));
         let setup = wgc::Setup {
             target: "monitor",
             device: "monitor",
@@ -583,12 +646,27 @@ mod tests {
             interval_ms: Some(8.335),
             borderless: "allowed",
         };
-        let callback = wgc::CallbackTime::default();
         let summary = wgc::Summary::new(&wgc::End::Seconds, rate, &live, counts, callback, setup);
         (trace, serde_json::to_value(&summary).unwrap())
     }
 
-    fn read(summary: &Value) -> Summary {
+    /// The same with frames `every_hns`, some late, some replaced; none come after `quiet_after`.
+    fn recorded(rate: FrameRate, every_hns: i64, frames: i64, quiet_after: i64) -> (String, Value) {
+        let frame = |n: i64| {
+            let ts_hns = START + 123_456 + n * every_hns;
+            let arr_hns = ts_hns + 9_000 + (n * n * 7_919) % every_hns;
+            (Stamp { ts_hns, arr_hns }, n % 41 == 40)
+        };
+        let end = START + frames * every_hns + 400_000 + quiet_after;
+        written(
+            rate,
+            (0..frames).map(frame),
+            end,
+            wgc::CallbackTime::default(),
+        )
+    }
+
+    pub(crate) fn read(summary: &Value) -> Summary {
         // As the harness does: from the text the probe prints.
         Summary::parse(&serde_json::to_string_pretty(summary).unwrap()).unwrap()
     }
@@ -712,48 +790,54 @@ mod tests {
         );
     }
 
-    /// A report whose every field holds a PC detail somewhere.
-    fn full() -> ProbeReport {
+    /// The facts of a run that went well, with a PC detail in every field that can hold one.
+    pub(crate) fn stage(verb: &'static str, run_id: &str, phases: &[Phase]) -> StageFacts {
         let asked = Asked {
             seconds: 60,
             oled: true,
             probe_args: Vec::new(),
         };
-        let started = "2026-12-26T20:15:00.000Z".to_owned();
-        let mut r = ProbeReport::new("probe-20261226-201500", started, asked);
-        r.exit_code = exit::OK;
-        r.reason = "the trace was checked".to_owned();
-        r.display = Some(DisplayFacts {
+        let mut stage = StageFacts::new(verb, run_id, "2026-12-26T20:15:00.000Z".to_owned(), asked);
+        stage.exit_code = exit::OK;
+        stage.reason = "the trace was checked".to_owned();
+        stage.display = Some(DisplayFacts {
             refresh_mhz: 359_979,
             source_hz: 360,
             vsync_k: 1,
             color_mode: Some("hdr".to_owned()),
         });
-        r.adapter = Some(AdapterFacts {
+        stage.adapter = Some(AdapterFacts {
             luid: "0x00000000000abcde".to_owned(),
             dxgi_index: 1,
             device: "abcd:1234".to_owned(),
             log_device: None,
             matches: Some(true),
         });
-        let message = Some("monitor \\\\?\\DISPLAY#ABC1234#5&1 refused".to_owned());
-        r.testbed = Some(ChildFacts {
-            message: message.clone(),
+        stage.testbed = Some(ChildFacts {
+            message: Some("monitor \\\\?\\DISPLAY#ABC1234#5&1 refused".to_owned()),
             ..ChildFacts::default()
         });
-        r.trace = Some(ProbeFacts {
-            message,
-            ..ProbeFacts::default()
-        });
-        r.trace_seconds = Some(60);
-        r.possibly_frozen = Some(false);
-        r.borderless = Some("allowed".to_owned());
-        for phase in Phase::ALL {
-            r.phase(phase, 1.25, PhaseOutcome::Ok);
+        for &phase in phases {
+            stage.phase(phase, 1.25, PhaseOutcome::Ok);
         }
-        r.files = vec!["caps.json".to_owned(), REPORT.to_owned()];
-        r.judge(good());
-        r
+        stage.files = vec!["caps.json".to_owned(), REPORT.to_owned()];
+        stage
+    }
+
+    fn full() -> (StageFacts, ProbeReport) {
+        let stage = stage("probe", "probe-20261226-201500", &Phase::PROBE);
+        let mut report = ProbeReport {
+            trace: Some(ProbeFacts {
+                message: stage.testbed.as_ref().unwrap().message.clone(),
+                ..ProbeFacts::default()
+            }),
+            trace_seconds: Some(60),
+            possibly_frozen: Some(false),
+            borderless: Some("allowed".to_owned()),
+            ..ProbeReport::default()
+        };
+        report.judge(good());
+        (stage, report)
     }
 
     fn good() -> TraceCheck {
@@ -767,27 +851,24 @@ mod tests {
 
     #[test]
     fn an_unsteady_testbed_is_said_and_the_trace_still_counts() {
-        let mut report = full();
-        assert!(!report.summary().contains("steady"));
-        report.warmup = None;
-        report.unsteady = Some("the testbed misses frames: 368 frames due, 8 missed".to_owned());
+        let (mut stage, report) = full();
+        assert!(!report.summary(&stage).contains("steady"));
+        stage.unsteady = Some("the testbed misses frames: 368 frames due, 8 missed".to_owned());
         assert!(report.pass);
-        let text = report.summary();
+        let text = report.summary(&stage);
         assert!(text.contains(
             "PASS: whole, and it replays to its summary\n\
              the testbed's own frames were not steady: the testbed misses frames: 368 frames due, \
              8 missed\n"
         ));
-        assert!(
-            report
-                .json()
-                .contains("\"unsteady\": \"the testbed misses frames: 368")
-        );
+        let json = stage.json(&report);
+        assert!(json.contains("\"unsteady\": \"the testbed misses frames: 368"));
     }
 
     #[test]
     fn the_summary_names_nothing_of_the_pc() {
-        let text = full().summary();
+        let (stage, report) = full();
+        let text = report.summary(&stage);
         assert!(text.starts_with("probe-20261226-201500: exit 0 (the trace was checked)\n"));
         assert!(text.contains("  trace        1.2 s  ok\n"), "{text}");
         assert!(
@@ -808,10 +889,10 @@ mod tests {
     #[test]
     fn a_trace_from_another_adapter_ends_the_run() {
         let on = |used: &str, software| {
-            let mut r = full();
-            r.adapter.as_mut().unwrap().matches = None;
-            let how = r.captured_on(used, software).map_err(|o| o.code);
-            (how, r.adapter.unwrap().matches)
+            let (mut stage, _) = full();
+            stage.adapter.as_mut().unwrap().matches = None;
+            let how = stage.captured_on(used, software).map_err(|o| o.code);
+            (how, stage.adapter.unwrap().matches)
         };
         assert_eq!(on("0x00000000000ABCDE", false), (Ok(()), Some(true)));
         let other = "0x00000000000abcdf";
@@ -822,12 +903,13 @@ mod tests {
 
     #[test]
     fn a_verdict_needs_a_whole_trace_that_replays_and_never_froze() {
-        assert!(full().pass);
+        let (stage, _) = full();
+        assert!(full().1.pass);
         let judged = |change: &dyn Fn(&mut ProbeReport, &mut TraceCheck)| {
-            let (mut r, mut c) = (full(), good());
+            let (mut r, mut c) = (full().1, good());
             change(&mut r, &mut c);
             r.judge(c);
-            (r.pass, r.summary())
+            (r.pass, r.summary(&stage))
         };
         let why = || Some("why".to_owned());
         for (pass, text) in [
@@ -843,9 +925,7 @@ mod tests {
         );
         assert!(!judged(&|r, _| r.possibly_frozen = None).0);
         // Before anything was checked.
-        let mut early = full();
-        (early.check, early.pass, early.borderless) = (None, false, None);
-        let text = early.summary();
+        let text = ProbeReport::default().summary(&stage);
         assert!(
             !text.contains("frames") && !text.contains("border"),
             "{text}"
@@ -854,18 +934,18 @@ mod tests {
 
     #[test]
     fn the_report_round_trips_and_lists_every_phase_in_order() {
-        let mut r = full();
-        // The testbed was never steady: no trace, but still a stop and the capability report.
-        r.phases.retain(|p| !["trace", "check"].contains(&p.name));
-        r.skip_the_rest();
-        let names: Vec<&str> = r.phases.iter().map(|p| p.name).collect();
-        assert_eq!(names, Phase::ALL.map(Phase::name));
-        let skipped = |r: &ProbeReport| -> Vec<&str> {
-            let skipped = |p: &&PhaseRecord| p.outcome == PhaseOutcome::Skipped;
-            r.phases.iter().filter(skipped).map(|p| p.name).collect()
-        };
-        assert_eq!(skipped(&r), ["trace", "check"]);
-        let value: Value = serde_json::from_str(&r.json()).unwrap();
+        let (mut stage, report) = full();
+        // The warm-up went wrong: no trace, but still a stop and the capability report.
+        stage
+            .phases
+            .retain(|p| !["trace", "check"].contains(&p.name));
+        stage.skip_the_rest(&Phase::PROBE);
+        let names: Vec<&str> = stage.phases.iter().map(|p| p.name).collect();
+        assert_eq!(names, Phase::PROBE.map(Phase::name));
+        let skipped = |p: &&PhaseRecord| p.outcome == PhaseOutcome::Skipped;
+        let skipped = stage.phases.iter().filter(skipped).map(|p| p.name);
+        assert_eq!(skipped.collect::<Vec<_>>(), ["trace", "check"]);
+        let value: Value = serde_json::from_str(&stage.json(&report)).unwrap();
         assert_eq!(
             (&value["kairo_harness"], &value["verb"]),
             (&json!(1), &json!("probe"))
@@ -878,7 +958,7 @@ mod tests {
         );
         let dir = std::env::temp_dir().join(format!("kairo-harness-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        r.write(&dir).unwrap();
+        stage.write(&report, &dir).unwrap();
         assert!(dir.join(REPORT).is_file() && !dir.join("harness.json.tmp").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

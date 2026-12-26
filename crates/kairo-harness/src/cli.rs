@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::probe;
+use crate::{probe, sweep};
 
 /// The usage text.
 pub const USAGE: &str =
@@ -16,6 +16,8 @@ pub const USAGE: &str =
        kairo-harness probe --run-id probe-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
            --seconds 1..600 [--oled] [-- [--fps 30|60|120] [--interval rule|default|MS]
            [--device monitor|software]]
+       kairo-harness sweep --run-id sweep-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
+           --seconds 1..60 [--oled] [-- --device monitor|software]
        kairo-harness displays --out FILE
        kairo-harness --version | --help
 run starts the testbed on the monitor, records it with FFmpeg into AMF and has kairo-verify judge
@@ -23,12 +25,15 @@ the clip, all in the folder <logs>\\<run id>. --run-id is the job's own id. Only
 in this version. corpus has kairo-verify build gate 1's PC corpus with AMF on the adapter that
 drives the monitor, then judge it, ffprobe cross-checking its parser, all in <logs>\\<run id>;
 it shows nothing on any screen. --oled is refused by both: the OLED shows moving content only.
-probe is the one that takes it. It shows the testbed's motion pattern, silently, has
+probe and sweep take it. probe shows the testbed's motion pattern, silently, has
 kairo-wgc-probe trace when Windows.Graphics.Capture delivers the frames, replays that trace and
 compares it with the probe's own summary, and keeps the probe's capability report, all in
 <logs>\\<run id>; with --oled the pattern is gone after 600 s, warm-up included. What follows --
 goes to kairo-wgc-probe. Without a steady second of the testbed's frames it traces all the same and
-says so.
+says so. sweep has it take one trace after the other of the same pattern, each at most --seconds
+long and all of them within the 600 s, on any monitor: at Kairo's interval rule, at Windows'
+default, at the intervals research 08 and 13 name, and of the testbed's window. It judges each by
+the plan's gate for SP2 and prints a table and the cheapest interval that passes.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
 3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, run's unsteady
 frames, a window over the testbed's with ddagrab, a missing program), 4 the encoder's read-back failed,
@@ -179,15 +184,16 @@ pub struct CorpusRequest {
     pub oled: bool,
 }
 
-/// What `probe` was asked for.
+/// What `probe` or `sweep` was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeRequest {
-    /// `probe-<yyyyMMdd-HHmmss>`: the job's id and the run folder's name.
+    /// `probe-<yyyyMMdd-HHmmss>` or `sweep-<yyyyMMdd-HHmmss>`: the job's id and the run folder's
+    /// name.
     pub run_id: String,
     /// The monitor's `monitorDevicePath`.
     pub monitor: String,
     /// How long to trace: at most [`probe::SECONDS_MAX`] on any monitor, so that a forgotten
-    /// `--oled` can't wear it.
+    /// `--oled` can't wear it. Each of `sweep`'s traces is at most this long.
     pub seconds: u32,
     /// The monitor is the OLED.
     pub oled: bool,
@@ -211,6 +217,8 @@ pub enum Command {
     Corpus(CorpusRequest),
     /// Gate 3's trace.
     Probe(ProbeRequest),
+    /// SP2's traces, one interval after the other.
+    Sweep(ProbeRequest),
     /// The displays and adapters, written to a file.
     Displays {
         /// Where.
@@ -251,6 +259,11 @@ pub fn valid_probe_id(id: &str) -> bool {
     stamped(id, "probe-")
 }
 
+/// The sweep run id's shape: `sweep-` and a UTC stamp, `yyyyMMdd-HHmmss`.
+pub fn valid_sweep_id(id: &str) -> bool {
+    stamped(id, "sweep-")
+}
+
 /// The value after flag `name` at `i`: a missing, empty or `--` value is an error.
 fn value<'a>(args: &'a [String], i: usize, name: &str) -> Result<&'a str, String> {
     match args.get(i + 1) {
@@ -272,7 +285,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     match args.first().map(String::as_str) {
         Some("run") => parse_run(&args[1..]).map(Command::Run),
         Some("corpus") => parse_corpus(&args[1..]).map(Command::Corpus),
-        Some("probe") => parse_probe(&args[1..]).map(Command::Probe),
+        Some("probe") => parse_traces(&args[1..], "probe-", probe::SECONDS_MAX).map(Command::Probe),
+        Some("sweep") => parse_sweep(&args[1..]).map(Command::Sweep),
         Some("displays") => match &args[1..] {
             [flag, out] if flag == "--out" && !out.is_empty() => Ok(Command::Displays {
                 out: PathBuf::from(out),
@@ -449,7 +463,19 @@ fn parse_corpus(args: &[String]) -> Result<CorpusRequest, String> {
     })
 }
 
-fn parse_probe(args: &[String]) -> Result<ProbeRequest, String> {
+/// `sweep`'s command line: `probe`'s, with the rate and the intervals left to it.
+fn parse_sweep(args: &[String]) -> Result<ProbeRequest, String> {
+    let request = parse_traces(args, "sweep-", sweep::SECONDS_MAX)?;
+    let own = |arg: &String| arg == "--fps" || arg == "--interval";
+    if request.probe_args.iter().any(own) {
+        return Err("sweep picks --fps and --interval itself".to_owned());
+    }
+    Ok(request)
+}
+
+/// The command line of a verb whose run ids start with `prefix`, for traces of at most `longest`
+/// seconds.
+fn parse_traces(args: &[String], prefix: &str, longest: u32) -> Result<ProbeRequest, String> {
     let own = args.split(|a| a == "--").next().unwrap_or_default();
     let probe_args = parse_probe_args(args.get(own.len() + 1..).unwrap_or_default())?;
     let (mut run_id, mut monitor, mut seconds, mut oled) = (None, None, None, None);
@@ -461,8 +487,10 @@ fn parse_probe(args: &[String]) -> Result<ProbeRequest, String> {
             "--monitor" => once(&mut monitor, value(own, i, flag)?.to_owned(), flag)?,
             "--seconds" => {
                 let given = value(own, i, flag)?.parse().ok();
-                let s = given.filter(|s| (1..=probe::SECONDS_MAX).contains(s));
-                let s = s.ok_or("--seconds takes 1 to 600: no OLED shows it for longer")?;
+                let s = given.filter(|s| (1..=longest).contains(s));
+                let s = s.ok_or_else(|| {
+                    format!("--seconds takes 1 to {longest}: no OLED shows it for over 600")
+                })?;
                 once(&mut seconds, s, flag)?;
             }
             "--oled" => {
@@ -475,8 +503,10 @@ fn parse_probe(args: &[String]) -> Result<ProbeRequest, String> {
         i += 2;
     }
     let run_id = run_id.ok_or("--run-id is required")?;
-    if !valid_probe_id(&run_id) {
-        return Err("--run-id takes probe-<yyyyMMdd-HHmmss>, the job's id".to_owned());
+    if !stamped(&run_id, prefix) {
+        return Err(format!(
+            "--run-id takes {prefix}<yyyyMMdd-HHmmss>, the job's id"
+        ));
     }
     Ok(ProbeRequest {
         run_id,
@@ -487,7 +517,7 @@ fn parse_probe(args: &[String]) -> Result<ProbeRequest, String> {
     })
 }
 
-/// kairo-wgc-probe's arguments that `probe` passes on, each with a value it takes. The monitor, the
+/// kairo-wgc-probe's arguments that both verbs pass on, each with a value it takes. The monitor, the
 /// length and the trace's file are the harness's own to give.
 fn parse_probe_args(words: &[String]) -> Result<Vec<String>, String> {
     for (i, pair) in words.chunks(2).enumerate() {
@@ -780,6 +810,29 @@ mod tests {
         }
         for line in bad {
             assert!(parse(&args(&line)).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_sweep_takes_what_a_probe_does_and_picks_the_rest() {
+        const SWEEP: &str =
+            "sweep --run-id sweep-20261226-201500 --monitor \\\\?\\DISPLAY#X --seconds 60";
+        let line = format!("{SWEEP} --oled -- --device software");
+        let Ok(Command::Sweep(r)) = parse(&args(&line)) else {
+            panic!("{line}");
+        };
+        assert!(r.oled && r.software() && r.seconds == 60);
+        assert_eq!(r.run_id, "sweep-20261226-201500");
+        for bad in [
+            SWEEP.replace("--seconds 60", ""),
+            SWEEP.replace("--seconds 60", "--seconds 0"),
+            SWEEP.replace("--seconds 60", "--seconds 61"),
+            SWEEP.replace("sweep-2", "probe-2"),
+            format!("{SWEEP} -- --interval rule"),
+            format!("{SWEEP} -- --device software --fps 60"),
+            format!("{SWEEP} -- --device warp"),
+        ] {
+            assert!(parse(&args(&bad)).is_err(), "{bad}");
         }
     }
 

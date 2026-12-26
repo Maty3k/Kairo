@@ -35,6 +35,38 @@ fn harness(verb: &str, run_id: &str, monitor: &str, more: &[&str]) -> Output {
         .unwrap()
 }
 
+/// A whole run of `verb` with traces of `seconds`, in its folder: what it printed, which names
+/// nothing of the PC, and its report.
+fn whole(verb: &str, folder: &Path, monitor: &str, seconds: &str) -> (String, Value) {
+    let _ = fs::remove_dir_all(folder);
+    let id = folder.file_name().unwrap().to_str().unwrap();
+    let more = ["--seconds", seconds, "--oled", "--", "--device", "software"];
+    let ended = harness(verb, id, monitor, &more);
+    let said = String::from_utf8(ended.stdout).unwrap() + &String::from_utf8(ended.stderr).unwrap();
+    let report = read(&folder.join("harness.json"));
+    eprintln!("{said}\n{report:#}");
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(
+        (&report["exit_code"], &report["verb"]),
+        (&0.into(), &verb.into())
+    );
+    let steady = report["warmup"]["misses"].is_u64();
+    assert_ne!(steady, report["unsteady"].is_string());
+    let luid = report["adapter"]["luid"].as_str().unwrap();
+    let device = report["adapter"]["device"].as_str().unwrap();
+    for detail in [monitor, luid, device, "DISPLAY#", "C:\\"] {
+        assert!(!said.contains(detail), "{detail}: {said}");
+    }
+    // The id is taken now.
+    let again = harness(verb, id, monitor, &more);
+    assert_eq!(again.status.code(), Some(2));
+    (said, report)
+}
+
+fn read(file: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+}
+
 /// The real program from start to end. GitHub's machine loses frames, so the report has either a
 /// steady second or why there was none; the trace comes either way.
 #[test]
@@ -44,34 +76,44 @@ fn probe_leaves_its_reports_and_prints_nothing_of_the_pc() {
     };
     let id = "probe-20261226-201501";
     let folder = logs.join(id);
-    let _ = fs::remove_dir_all(&folder);
-    let more = ["--seconds", "3", "--oled", "--", "--device", "software"];
-    let ended = harness("probe", id, &monitor, &more);
-    let said = String::from_utf8(ended.stdout).unwrap() + &String::from_utf8(ended.stderr).unwrap();
-    let read = |name: &str| -> Value {
-        serde_json::from_str(&fs::read_to_string(folder.join(name)).unwrap()).unwrap()
-    };
-    let report = read("harness.json");
-    eprintln!("{said}\n{report:#}");
-    assert_eq!(ended.status.code(), Some(0));
-    assert_eq!(
-        (&report["exit_code"], &report["verb"]),
-        (&0.into(), &"probe".into())
-    );
+    let (said, report) = whole("probe", &folder, &monitor, "3");
     assert_eq!(report["check"]["replays"], true);
-    let steady = report["warmup"]["misses"].is_u64();
-    assert_ne!(steady, report["unsteady"].is_string());
+    let steady = report["unsteady"].is_null();
     assert_ne!(steady, said.contains("frames were not steady"), "{said}");
-    assert_eq!(read("caps.json")["kairo_wgc_caps"], 1);
+    assert_eq!(read(&folder.join("caps.json"))["kairo_wgc_caps"], 1);
     assert!(said.starts_with(&format!("{id}: exit 0 (")), "{said}");
-    let luid = report["adapter"]["luid"].as_str().unwrap();
-    let device = report["adapter"]["device"].as_str().unwrap();
-    for detail in [&monitor, luid, device, "DISPLAY#", "C:\\"] {
-        assert!(!said.contains(detail), "{detail}: {said}");
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+/// SP2's list for GitHub's monitor beside one testbed. Whatever its verdicts are there, every
+/// capture has its row and its trace, and the last line says what passed.
+#[test]
+fn sweep_prints_a_row_for_each_capture_and_a_last_line() {
+    let Some((monitor, logs)) = desktop() else {
+        return;
+    };
+    let id = "sweep-20261226-201504";
+    let folder = logs.join(id);
+    let (said, report) = whole("sweep", &folder, &monitor, "2");
+    let captures = report["captures"].as_array().unwrap();
+    assert_eq!(report["planned"], captures.len());
+    let lines: Vec<&str> = said.lines().collect();
+    let [title, head, rows @ .., last] = &lines[..] else {
+        panic!("{said}");
+    };
+    let count = captures.len();
+    assert!(title.starts_with(&format!("{id}: {count} captures")));
+    assert!(head.starts_with("target") && rows.len() == count, "{said}");
+    assert!(last.contains("interval"), "{said}");
+    for (row, capture) in rows.iter().zip(captures) {
+        let name = capture["name"].as_str().unwrap();
+        let target = capture["target"].as_str().unwrap();
+        assert!(row.starts_with(target), "{row}");
+        assert_eq!(capture["check"]["replays"], true, "{name}");
+        assert_eq!(capture["summary"]["setup"]["target"], target, "{name}");
+        assert!(folder.join(format!("{name}.trace")).is_file());
     }
-    // The id is taken now.
-    let again = harness("probe", id, &monitor, &more);
-    assert_eq!(again.status.code(), Some(2));
+    assert_eq!(captures[count - 1]["target"], "window");
     fs::remove_dir_all(&folder).unwrap();
 }
 

@@ -38,6 +38,9 @@ pub mod ready;
 pub mod report;
 #[cfg(windows)]
 pub mod run;
+pub mod sweep;
+#[cfg(windows)]
+pub mod sweep_run;
 pub mod testbed;
 #[cfg(windows)]
 mod testbed_run;

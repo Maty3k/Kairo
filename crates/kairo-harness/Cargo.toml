@@ -1,6 +1,6 @@
 [package]
 name = "kairo-harness"
-description = "M1's Windows orchestrator behind pc harness: displays, gate 2's capture, gate 1's PC corpus and gate 3's traces (research 16 §7-8)."
+description = "M1's Windows orchestrator behind pc harness: displays, gate 2's capture, gate 1's PC corpus, gate 3's traces and SP2's (research 16 §7-8)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The interval rule, which a sweep's list is built on. Nothing else of it is called.
+kairo-capture = { workspace = true }
 kairo-core = { workspace = true }
 kairo-display = { workspace = true }
 serde = { workspace = true }
@@ -28,9 +30,9 @@ windows = { workspace = true, features = [
 ] }
 
 # The command lines the harness writes are tested against the programs' own parsers, and its reading
-# of kairo-wgc-probe's summary against the code that writes it. Nothing of them ships in it.
+# of kairo-wgc-probe's summary against the code that writes it (kairo-capture). Nothing of the
+# testbed ships in it.
 [dev-dependencies]
-kairo-capture = { workspace = true }
 kairo-testbed = { workspace = true }
 
 [lints]
