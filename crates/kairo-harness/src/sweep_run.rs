@@ -123,9 +123,11 @@ mod tests {
     use super::*;
     use crate::platform;
     use crate::probe_run::tests::{Run, kill_the_testbed, monitor, once_there, outcomes};
+    use crate::report::REPORT;
 
     /// The second capture finds a file in its trace's place and fails: the third starts all the
-    /// same. The testbed dies during that one: there is no fourth.
+    /// same. The testbed dies during that one: there is no fourth. A sweep that is stopped at any
+    /// point has left the captures before it.
     #[test]
     fn a_capture_may_fail_but_the_testbed_may_not_end() {
         let _alone = platform::desktop();
@@ -134,11 +136,18 @@ mod tests {
         let trace = |n: u32| run.folder().join(format!("0{n}.trace"));
         let taken = trace(2);
         let spoiler = once_there(trace(1), || std::fs::write(taken, "taken"));
-        let killer = once_there(trace(3), kill_the_testbed);
+        let so_far = run.folder().join(REPORT);
+        let killer = once_there(trace(3), || {
+            let left = std::fs::read_to_string(so_far);
+            kill_the_testbed().and(left)
+        });
         let (code, report) = run.go(run_in);
         spoiler.join().unwrap().unwrap();
-        killer.join().unwrap().unwrap();
+        let left: serde_json::Value =
+            serde_json::from_str(&killer.join().unwrap().unwrap()).unwrap();
         eprintln!("{report:#}");
+        assert_eq!(left["reason"], "stopped before its end");
+        assert_eq!(left["captures"].as_array().map(Vec::len), Some(2));
         assert_eq!(code, exit::FAILED);
         assert_eq!(report["reason"], "the testbed ended during the run");
         assert_eq!(outcomes(&report), ["ok", "ok", "ok", "failed", "ok"]);

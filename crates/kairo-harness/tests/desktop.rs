@@ -111,6 +111,7 @@ fn sweep_prints_a_row_for_each_capture_and_a_last_line() {
         assert!(row.starts_with(target), "{row}");
         assert_eq!(capture["check"]["replays"], true, "{name}");
         assert_eq!(capture["summary"]["setup"]["target"], target, "{name}");
+        assert_ne!(capture["why"], "the testbed's log doesn't read", "{name}");
         assert!(folder.join(format!("{name}.trace")).is_file());
     }
     assert_eq!(captures[count - 1]["target"], "window");
