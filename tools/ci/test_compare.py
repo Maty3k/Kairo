@@ -411,6 +411,7 @@ class Pc(unittest.TestCase):
         code, said, calls = self.pc(*self.GAME)
         self.assertEqual(code, 0, said)
         self.assertEqual(said.splitlines()[-1], 'VERDICT: at most 5%: fine for a quick look')
+        self.assertIn('hands off for about 9 minutes;', said)
         self.assertEqual([c[0] for c in calls], ['harness-pre', 'run', 'harness-events', 'harness-fetch', 'harness-compare'])
         stamp = self.kept().name
         run = calls[1][1]
@@ -446,6 +447,11 @@ class Pc(unittest.TestCase):
         code, said, _ = self.pc(*self.GAME)
         self.assertEqual(code, 3, said)
         self.assertIn("VERDICT: can't be judged", said.splitlines()[-1])
+
+    def test_a_short_try_keeps_the_owners_hands_off_for_less(self):
+        # The stand-in's report is a full run's whatever was asked for, so the verdict says nothing here.
+        _, said, _ = self.pc(*self.GAME, '--seconds', '5')
+        self.assertIn('hands off for about 3 minutes;', said)
 
     def test_a_job_that_never_started_is_no_verdict(self):
         self.plan['run'] = [[['error: the task is missing'], 1]]

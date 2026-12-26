@@ -1867,7 +1867,8 @@ harness_compare() {
 
     harness_note_pc "$dir"
     say "job $id ($seconds s a run, the game's $target, $encoder, max_seconds $max)"
-    say "the owner has 2 minutes to bring the game to the front; one beep: hands off for about 9 minutes; two beeps: done"
+    # Six runs, each with its gap, its programs' starts and PresentMon's delay, and half a minute around them.
+    say "the owner has 2 minutes to bring the game to the front; one beep: hands off for about $(((6 * seconds + 180) / 60)) minutes; two beeps: done"
     harness_job compare "$id" "$encoded" 1 "$((max + 30))" harness.json
     rc=$?
     case "$rc" in
