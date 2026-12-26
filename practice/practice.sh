@@ -59,7 +59,7 @@ compare() { # compare ARGS...: pc harness compare, its output here and in $work/
     echo "pc exited with $code"
 }
 
-on_the_pc() { ls -dt /c/kairo/logs/compare-* 2>/dev/null | head -1; }
+on_the_pc() { ls -dt /c/kairo/logs/compare-*/ 2>/dev/null | head -1; }
 
 on_the_mac() { ls -d .dogfood/harness/*/ | tail -1; }
 
@@ -101,6 +101,7 @@ runs() { /usr/bin/jq -r '[.runs[] | "\(.n)\(.condition)\(.attempt):\(.outcome)"]
 nothing_runs() {
     check "no FFmpeg runs on" not running ffmpeg.exe
     check "no PresentMon runs on" not running PresentMon-2.6.0-x64.exe
+    check "nor the real one" not running real.exe
     check "no harness runs on" not running kairo-harness.exe
     check "no trace session is left" not session
 }
@@ -119,7 +120,7 @@ wait_for() { # wait_for FILE SECONDS: in the folder of the comparison that start
 phase_prepare() {
     tools/mac/pc harness displays --force
     /usr/bin/jq . .dogfood/pc/displays.json
-    MSYS_NO_PATHCONV=1 whoami /groups | grep -i 'performance\|mandatory\|administrators'
+    MSYS_NO_PATHCONV=1 /c/Windows/System32/whoami.exe /groups | grep -i 'performance\|mandatory\|administrators'
     ls -l /c/kairo/tools/presentmon /c/kairo/bin/current/
     local f=/c/kairo/tools/ffmpeg/bin/ffmpeg.exe what
     "$f" -hide_banner -version | head -1
@@ -127,6 +128,26 @@ phase_prepare() {
         echo "--- $what"
         "$f" -hide_banner -h "$what"
     done
+}
+
+# PresentMon as it is: on this machine Windows reports no frame that reaches the screen.
+phase_noframes() {
+    start_game 300
+    compare --encoder h264_mf --picture test --seconds 5
+    stop_game
+    show
+    check "one run was enough" test "$(runs)" = '1a1:no_frames'
+    check "it says so" grep -q "VERDICT: can't be judged: the job didn't finish: PresentMon saw no frame of the game" "$work/said.txt"
+    check "no verdict" test "$code" = 3
+    nothing_runs
+}
+
+# From here on PresentMon doesn't follow frames to the screen (practice/presentmon.rs).
+phase_standin() {
+    rustc -O -o "$work/standin.exe" practice/presentmon.rs || failed=1
+    mv /c/kairo/tools/presentmon/PresentMon-2.6.0-x64.exe /c/kairo/tools/presentmon/real.exe
+    cp "$work/standin.exe" /c/kairo/tools/presentmon/PresentMon-2.6.0-x64.exe
+    ls -l /c/kairo/tools/presentmon
 }
 
 phase_full() {
@@ -138,7 +159,8 @@ phase_full() {
     check "six runs in order" test "$(runs)" = '1a1:ok 2b1:ok 3b1:ok 4a1:ok 5a1:ok 6b1:ok'
     check "the job went well" /usr/bin/jq -e '.exit_code == 0' "$(on_the_mac)harness.json"
     check "all six have numbers near 100 fps" /usr/bin/jq -e '[.runs[].stats | select(.avg_fps > 90 and .avg_fps < 110 and .bad_rows == 0 and (.duration_s - 60 | fabs) <= 1)] | length == 6' "$(on_the_mac)stats.json"
-    check "ab-stats paired them" /usr/bin/jq -e '.ab.n == 3 and .error == null' "$(on_the_mac)stats.json"
+    check "ab-stats paired them" /usr/bin/jq -e '.ab.n == 3 and .error == null and .ab.loss_pct != null' "$(on_the_mac)stats.json"
+    check "every recording got 60 pictures a second" /usr/bin/jq -e '[.runs[] | select(.condition == "b") | .capture.delivery.new_per_second] | length == 3 and all(. >= 59)' "$(on_the_mac)harness.json"
     nothing_runs
 }
 
@@ -152,6 +174,9 @@ phase_chains() {
         compare --encoder "$encoder" --seconds 5
         show
         check "$encoder: no verdict" test "$code" = 3
+        check "$encoder: run 1 was measured, run 2 got no pictures" test "$(runs)" = '1a1:ok 2b1:no_capture'
+        check "$encoder: it says so" grep -q "VERDICT: can't be judged: the job didn't finish: FFmpeg delivered no pictures" "$work/said.txt"
+        check "$encoder: its log, on the Mac, says why" grep -q 'Failed to create Direct3D device (887a0004)' "$(on_the_mac)run2b-1.ffmpeg.log"
         nothing_runs
     done
     stop_game
@@ -189,6 +214,7 @@ phase_ends() {
     wait "$pid"
     show
     check "it says so" grep -q "VERDICT: can't be judged: the job didn't finish: the game ended during the comparison" "$work/said.txt"
+    check "in run 2" test "$(runs)" = '1a1:ok 2b1:game_ended'
     nothing_runs
 }
 
@@ -212,6 +238,7 @@ phase_killed() {
     stop_game
     show
     check "pc stopped the session" grep -q 'stopped the trace session KairoBench' "$work/said.txt"
+    check "it says so" grep -q "VERDICT: can't be judged: the job left no report" "$work/said.txt"
     nothing_runs
 }
 

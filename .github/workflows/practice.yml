@@ -33,10 +33,39 @@ jobs:
           "FFMPEG_DIR=$(Join-Path $env:RUNNER_TEMP 'ffmpeg')" >> $env:GITHUB_ENV
       - name: Build
         run: cargo build -p kairo-harness -p kairo-testbed -p kairo-capture --all-targets --locked
-      - name: Test
+      - name: Test, as CI does
         env:
           KAIRO_CI_DESKTOP: "1"
-        run: cargo test -p kairo-harness -p kairo-testbed --locked -- --nocapture --test-threads 1
+        run: cargo test -p kairo-harness -p kairo-testbed -p kairo-devrun --locked
+      - name: Test, one after another
+        env:
+          KAIRO_CI_DESKTOP: "1"
+        run: cargo test -p kairo-harness --locked -- --test-threads 1
+      - name: The window count's test, broken on purpose
+        env:
+          KAIRO_CI_DESKTOP: "1"
+        shell: bash
+        run: |
+          f=crates/kairo-harness/src/platform.rs
+          cp $f keep.rs
+          missed=0
+          break_it() { # WHAT SED-SCRIPT
+            cp keep.rs $f
+            sed -i "$2" $f
+            if cmp -s keep.rs $f; then echo "::error::$1 changed nothing"; missed=1; return; fi
+            out=$(cargo test -p kairo-harness --lib --locked -- only_shown_windows 2>&1 || true)
+            if grep -q 'only_shown_windows.*FAILED' <<<"$out"; then
+              echo "caught: $1: $(grep 'Some(\|gone' <<<"$out" | head -3 | cut -c1-400)"
+            else
+              echo "::error::MISSED: $1"; missed=1; tail -20 <<<"$out"
+            fi
+          }
+          break_it 'windows beside count, too' 's/is_some_and(|other| overlap(own, other))/is_some_and(|_| true)/'
+          break_it 'windows below count, not those above' '/^fn walk/,/^}/s/GW_HWNDPREV/GW_HWNDNEXT/'
+          break_it 'nothing counts' '/^fn walk/,/^}/s/count += 1;/count += 0;/'
+          break_it 'a window that has gone has none over it' 's/let own = place(window)?;/let Some(own) = place(window) else { return Some(0) };/'
+          cp keep.rs $f
+          exit $missed
 
   practice:
     name: The practice
@@ -152,6 +181,14 @@ jobs:
       - name: The machine
         shell: bash
         run: bash practice/practice.sh prepare
+      - name: PresentMon as it is
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        shell: bash
+        run: bash practice/practice.sh noframes
+      - name: PresentMon without following frames to the screen
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        shell: bash
+        run: bash practice/practice.sh standin
       - name: Both GPU chains, as far as software graphics take them
         if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
         shell: bash
