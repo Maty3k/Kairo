@@ -3,7 +3,8 @@
 //! and read back"). The CLI can't call `av_opt_get`, and `h264_amf` ignores the result of almost
 //! every property it sets, so each option is shown as what proves it: a line of FFmpeg's log,
 //! a fact `kairo-verify` read from the bitstream, or nothing yet ("set, not read back" until M3
-//! task 6). A failed log row stops the run (exit 4) before the clip is judged.
+//! task 6). A failed log row stops the run (exit 4) before the clip is judged. The PC corpus's
+//! AMF sessions get the same table ([`corpus_table`]), less the rows only a capture has.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -168,6 +169,16 @@ fn not_read_back(option: &str, evidence: &str) -> Row {
     }
 }
 
+/// What was encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encode {
+    /// Gate 2's capture from `source` of `seconds`: `-filter_hw_device`, `-r 60 -fps_mode cfr`
+    /// and `-t` are its own.
+    Capture { source: Source, seconds: u32 },
+    /// One of the PC corpus's AMF sessions: `synth`'s NV12 at `-framerate 60` from a pipe.
+    Corpus,
+}
+
 /// The table for a capture from `source`, whose log said `log`, of `seconds`, judged by
 /// `report` (`kairo-verify`'s JSON, if there is one); `finishing`: `h264_metadata` was applied.
 pub fn table(
@@ -177,6 +188,18 @@ pub fn table(
     seconds: u32,
     finishing: bool,
 ) -> Vec<Row> {
+    rows(report, log, Encode::Capture { source, seconds }, finishing)
+}
+
+/// The table for one of the PC corpus's AMF sessions (README §7.2), whose log said `log`,
+/// judged by its good clip's `report`; `finishing`: `h264_metadata` was applied. Its rows are
+/// the capture's, without `-filter_hw_device` and `-t`, and with the input's `-framerate 60` for
+/// the capture's `-r 60 -fps_mode cfr`.
+pub fn corpus_table(report: Option<&Value>, log: &LogCheck, finishing: bool) -> Vec<Row> {
+    rows(report, log, Encode::Corpus, finishing)
+}
+
+fn rows(report: Option<&Value>, log: &LogCheck, encode: Encode, finishing: bool) -> Vec<Row> {
     let int = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64);
     let mut rows = vec![
         from_log(
@@ -194,16 +217,24 @@ pub fn table(
             ],
         ),
     ];
-    rows.push(match source {
-        Source::Window { .. } => from_log(
+    match encode {
+        Encode::Capture {
+            source: Source::Window { .. },
+            ..
+        } => rows.push(from_log(
             log,
             "-filter_hw_device kd",
             &[Problem::CaptureDeviceNotShared],
-        ),
-        Source::Desktop { .. } => {
-            not_read_back("-filter_hw_device kd", "ddagrab names no device in the log")
-        }
-    });
+        )),
+        Encode::Capture {
+            source: Source::Desktop { .. },
+            ..
+        } => rows.push(not_read_back(
+            "-filter_hw_device kd",
+            "ddagrab names no device in the log",
+        )),
+        Encode::Corpus => {}
+    }
     rows.extend([
         from_log(log, "AMF on D3D11", &[Problem::NoAmfD3d11]),
         from_log(log, "-pix_fmt nv12", &[Problem::NotNv12Bt709]),
@@ -320,23 +351,29 @@ pub fn table(
             None => "video.bitrate: not read".to_owned(),
         },
     });
-    rows.extend([
-        bitstream(
-            report,
-            "-r 60 -fps_mode cfr",
-            "video.cfr",
-            "CFR 60",
-            Decides::Check,
-            |s, _| Some(s == "pass"),
-        ),
-        bitstream(
+    let rate = match encode {
+        Encode::Capture { .. } => "-r 60 -fps_mode cfr",
+        Encode::Corpus => "-framerate 60",
+    };
+    rows.push(bitstream(
+        report,
+        rate,
+        "video.cfr",
+        "CFR 60",
+        Decides::Check,
+        |s, _| Some(s == "pass"),
+    ));
+    if let Encode::Capture { seconds, .. } = encode {
+        rows.push(bitstream(
             report,
             &format!("-t {seconds}"),
             "duration",
             "the length",
             Decides::Check,
             |s, _| Some(s == "pass"),
-        ),
+        ));
+    }
+    rows.extend([
         bitstream(
             report,
             "-movflags +faststart",
@@ -506,6 +543,63 @@ mod tests {
         assert_eq!(status(&rows, "-profile:v high"), Status::Unknown);
         assert_eq!(status(&rows, "-bsf:v h264_metadata"), Status::Unknown);
         assert_eq!(status(&rows, "-rc vbr_peak -maxrate"), Status::Unknown);
+    }
+
+    #[test]
+    fn a_corpus_session_reads_back_without_the_captures_rows() {
+        let r = report(|_| {});
+        let capture = table(Some(&r), &LogCheck::default(), window(), 30, false);
+        let corpus = corpus_table(Some(&r), &LogCheck::default(), false);
+        let options = |rows: &[Row]| rows.iter().map(|r| r.option.clone()).collect::<Vec<_>>();
+        // The capture's rows less -filter_hw_device and -t, with the input's rate for -r.
+        let mut want = options(&capture);
+        want.retain(|o| o != "-filter_hw_device kd" && o != "-t 30");
+        for o in &mut want {
+            if o == "-r 60 -fps_mode cfr" {
+                *o = "-framerate 60".to_owned();
+            }
+        }
+        assert_eq!(options(&corpus), want);
+        let c = counts(&corpus);
+        assert_eq!(
+            (c.failed, c.unknown, c.not_read_back),
+            (0, 0, 9),
+            "{corpus:#?}"
+        );
+        assert_eq!(status(&corpus, "-framerate 60"), Status::Verified);
+        // Every AMF option is still a row: set, and read back or said not to be.
+        for option in [
+            "-c:v h264_amf",
+            "-pix_fmt nv12",
+            "-profile:v high",
+            "-coder cabac",
+            "-g 60",
+            "-bf 0",
+            "-max_b_frames 0",
+            "-header_spacing 60",
+            "-filler_data 0",
+            "-frame_skipping 0",
+            "-rc vbr_peak -maxrate",
+            "-b:v",
+            "-bufsize",
+            "-usage transcoding",
+            "-quality balanced",
+            "-vbaq 1",
+            "-preanalysis 0",
+            "-high_motion_quality_boost_enable 0",
+            "-preencode 0",
+            "-async_depth 4",
+        ] {
+            assert!(corpus.iter().any(|r| r.option == option), "{option}");
+        }
+        // A session whose log lacks its adapter line fails that row, as a capture's does.
+        let log = LogCheck {
+            problems: vec![Problem::NoAdapterDevice],
+            ..LogCheck::default()
+        };
+        let rows = corpus_table(Some(&r), &log, true);
+        assert_eq!(status(&rows, "-init_hw_device d3d11va"), Status::Failed);
+        assert_eq!(status(&rows, "-bsf:v h264_metadata"), Status::Verified);
     }
 
     #[test]

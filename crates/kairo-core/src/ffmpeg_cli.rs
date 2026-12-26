@@ -21,6 +21,15 @@ pub const H264_METADATA: &str = "h264_metadata=video_full_range_flag=0:colour_pr
 /// What FFmpeg prints for an option no stream used (EXP-8: a warning, exit 0).
 pub const UNUSED_OPTION: &str = "has not been used for any stream";
 
+/// How `kairo-verify corpus build` says an FFmpeg run itself failed (didn't start, or exited
+/// with an error), as opposed to its log lacking a line the read-back needs: the harness tells
+/// an AMF session that wouldn't run (exit 1) from a read-back that failed (exit 4) by it
+/// (README §8.9).
+pub const FFMPEG_FAILED: &str = "FFmpeg ended with";
+
+/// The same for an FFmpeg that didn't start.
+pub const FFMPEG_DIDNT_START: &str = "FFmpeg didn't start";
+
 /// The average and peak rates of PLAN's Recommended preset (1080p60).
 pub const RECOMMENDED_RATES: (&str, &str) = ("25M", "40M");
 

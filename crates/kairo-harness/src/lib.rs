@@ -6,16 +6,22 @@
 //! `displays` writes what `kairo-display` finds for `pc harness displays`. `run` is gate 2's
 //! capture: it starts the testbed on a monitor, waits until it presents steadily, records it with
 //! FFmpeg into AMF, stops it, has `kairo-verify` judge the clip, and writes `harness.json`, all in
-//! a new folder in `C:\kairo\logs`. The command line, the FFmpeg arguments, the checks of
-//! FFmpeg's log and the testbed's ready file and warm-up, the expect file, the read-back table,
-//! the report and pruning are pure and tested everywhere; the Windows calls are in the `platform`
-//! module, the only one allowed `unsafe` (CLAUDE.md), and `run` ties them together. It never
-//! opens another process, sends input or touches a game (CLAUDE.md, M1:15).
+//! a new folder in `C:\kairo\logs`. `corpus` is gate 1's PC corpus: `kairo-verify` builds it with
+//! AMF on the monitor's adapter and judges it, ffprobe cross-checking the parser, and the harness
+//! reads the AMF sessions back and writes `harness.json`, in a folder of its own. The command
+//! lines, the FFmpeg arguments, the checks of FFmpeg's log and the testbed's ready file and
+//! warm-up, the expect file, the read-back tables, the reports, the phases' limits and pruning
+//! are pure and tested everywhere; the Windows calls are in the `platform` module, the only one
+//! allowed `unsafe` (CLAUDE.md), and `run` and `corpus_run` tie them together. It never opens
+//! another process, sends input or touches a game (CLAUDE.md, M1:15).
 
 #![deny(unsafe_code)]
 
 pub mod capture;
 pub mod cli;
+pub mod corpus;
+#[cfg(windows)]
+pub mod corpus_run;
 pub mod expect;
 pub mod ffmpeg_log;
 pub mod outcome;

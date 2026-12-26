@@ -2,9 +2,12 @@
 //! H.264 headers, never pictures (docs/research/16-verify-testbed/container.md §4; ITU-T H.264
 //! §7.3 and Annex E): `avcC`, the SPS through its VUI, the head of the PPS, slice headers and
 //! SEI payload types. Every reader returns `None` on a stream that ends early or holds an
-//! impossible value; nothing here can panic on bad input.
+//! impossible value; nothing here can panic on bad input. [`sps_syntax`] also reads every
+//! element of an SPS as a field, so a report can carry one without its bytes (README §7.4).
 
 use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 /// An MSB-first bit reader over an RBSP (emulation prevention already removed).
 #[derive(Debug, Clone)]
@@ -150,8 +153,10 @@ pub struct Sps {
 /// The profiles whose SPS carries the chroma format, bit depths and scaling matrices.
 const HIGH_PROFILES: [u8; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
 
-fn skip_scaling_list(bits: &mut Bits<'_>, size: usize) -> Option<()> {
+/// A scaling list's `delta_scale` values, as many as it codes (H.264 7.3.2.1.1.1).
+fn read_scaling_list(bits: &mut Bits<'_>, size: usize) -> Option<Vec<i32>> {
     let (mut last, mut next) = (8_i32, 8_i32);
+    let mut deltas = Vec::new();
     for _ in 0..size {
         if next != 0 {
             // H.264 7.4.2.1.1.1: delta_scale is -128..=127; FFmpeg refuses others too.
@@ -159,13 +164,18 @@ fn skip_scaling_list(bits: &mut Bits<'_>, size: usize) -> Option<()> {
             if !(-128..=127).contains(&delta) {
                 return None;
             }
+            deltas.push(delta);
             next = (last + delta + 256).rem_euclid(256);
         }
         if next != 0 {
             last = next;
         }
     }
-    Some(())
+    Some(deltas)
+}
+
+fn skip_scaling_list(bits: &mut Bits<'_>, size: usize) -> Option<()> {
+    read_scaling_list(bits, size).map(|_| ())
 }
 
 fn skip_hrd(bits: &mut Bits<'_>) -> Option<()> {
@@ -347,6 +357,414 @@ pub fn parse_sps(nal: &[u8]) -> Option<Sps> {
         width: u32::try_from(width).ok()?,
         height: u32::try_from(height).ok()?,
         vui,
+    })
+}
+
+/// Every syntax element of a sequence parameter set, through its VUI and HRD parameters, in
+/// the order H.264 §7.3.2.1.1 and Annex E.1 write them; a part the unit doesn't carry is
+/// `None`. A test's bit writer rebuilds the unit from these fields bit for bit, so a report can
+/// carry an encoder's SPS as fields: the PC corpus reports AMF's this way, and its parser test
+/// vector is rebuilt from them with no bytes from the PC committed (README §7.4, M1:74,
+/// M1:195). The names are the standard's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpsSyntax {
+    /// `nal_ref_idc`, from the NAL unit's header.
+    pub nal_ref_idc: u8,
+    /// `profile_idc`.
+    pub profile_idc: u8,
+    /// `constraint_set0_flag` to `constraint_set5_flag` and `reserved_zero_2bits`, as a byte.
+    pub constraint_flags: u8,
+    /// `level_idc`.
+    pub level_idc: u8,
+    /// `seq_parameter_set_id`.
+    pub seq_parameter_set_id: u32,
+    /// The part only the high profiles carry.
+    pub chroma: Option<ChromaSyntax>,
+    /// `log2_max_frame_num_minus4`.
+    pub log2_max_frame_num_minus4: u32,
+    /// `pic_order_cnt_type`.
+    pub pic_order_cnt_type: u32,
+    /// `log2_max_pic_order_cnt_lsb_minus4`, for type 0.
+    pub log2_max_pic_order_cnt_lsb_minus4: Option<u32>,
+    /// Type 1's cycle.
+    pub poc_cycle: Option<PocCycle>,
+    /// `max_num_ref_frames`.
+    pub max_num_ref_frames: u32,
+    /// `gaps_in_frame_num_value_allowed_flag`.
+    pub gaps_in_frame_num_value_allowed_flag: bool,
+    /// `pic_width_in_mbs_minus1`.
+    pub pic_width_in_mbs_minus1: u32,
+    /// `pic_height_in_map_units_minus1`.
+    pub pic_height_in_map_units_minus1: u32,
+    /// `frame_mbs_only_flag`.
+    pub frame_mbs_only_flag: bool,
+    /// `mb_adaptive_frame_field_flag`, when pictures may be fields.
+    pub mb_adaptive_frame_field_flag: Option<bool>,
+    /// `direct_8x8_inference_flag`.
+    pub direct_8x8_inference_flag: bool,
+    /// `frame_crop_left_offset`, `_right_`, `_top_` and `_bottom_`, when `frame_cropping_flag`
+    /// is set.
+    pub frame_crop: Option<[u32; 4]>,
+    /// The VUI, when `vui_parameters_present_flag` is set.
+    pub vui: Option<VuiSyntax>,
+    /// Zero bytes after the byte that holds the RBSP's stop bit.
+    pub trailing_zero_bytes: u32,
+}
+
+/// The high profiles' part of an SPS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChromaSyntax {
+    /// `chroma_format_idc`.
+    pub chroma_format_idc: u32,
+    /// `separate_colour_plane_flag`, for 4:4:4.
+    pub separate_colour_plane_flag: Option<bool>,
+    /// `bit_depth_luma_minus8`.
+    pub bit_depth_luma_minus8: u32,
+    /// `bit_depth_chroma_minus8`.
+    pub bit_depth_chroma_minus8: u32,
+    /// `qpprime_y_zero_transform_bypass_flag`.
+    pub qpprime_y_zero_transform_bypass_flag: bool,
+    /// When `seq_scaling_matrix_present_flag` is set, each list in order: absent, or the
+    /// `delta_scale` values it codes.
+    pub scaling_lists: Option<Vec<Option<Vec<i32>>>>,
+}
+
+/// Picture order count type 1's fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PocCycle {
+    /// `delta_pic_order_always_zero_flag`.
+    pub delta_pic_order_always_zero_flag: bool,
+    /// `offset_for_non_ref_pic`.
+    pub offset_for_non_ref_pic: i32,
+    /// `offset_for_top_to_bottom_field`.
+    pub offset_for_top_to_bottom_field: i32,
+    /// `offset_for_ref_frame`, one per frame of the cycle.
+    pub offset_for_ref_frame: Vec<i32>,
+}
+
+/// Every element of an SPS's VUI (H.264 E.1.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VuiSyntax {
+    /// `aspect_ratio_idc`, when `aspect_ratio_info_present_flag` is set.
+    pub aspect_ratio_idc: Option<u8>,
+    /// `sar_width` and `sar_height`, for `aspect_ratio_idc` 255.
+    pub sar: Option<[u16; 2]>,
+    /// `overscan_appropriate_flag`, when `overscan_info_present_flag` is set.
+    pub overscan_appropriate_flag: Option<bool>,
+    /// The signal type, when `video_signal_type_present_flag` is set.
+    pub video_signal: Option<VideoSignal>,
+    /// `chroma_sample_loc_type_top_field` and `_bottom_field`, when
+    /// `chroma_loc_info_present_flag` is set.
+    pub chroma_sample_loc_type: Option<[u32; 2]>,
+    /// The timing, when `timing_info_present_flag` is set.
+    pub timing: Option<TimingSyntax>,
+    /// The NAL HRD parameters, when present.
+    pub nal_hrd: Option<HrdSyntax>,
+    /// The VCL HRD parameters, when present.
+    pub vcl_hrd: Option<HrdSyntax>,
+    /// `low_delay_hrd_flag`, which comes with either HRD.
+    pub low_delay_hrd_flag: Option<bool>,
+    /// `pic_struct_present_flag`.
+    pub pic_struct_present_flag: bool,
+    /// The bitstream restriction, when `bitstream_restriction_flag` is set.
+    pub bitstream_restriction: Option<BitstreamRestriction>,
+}
+
+/// A VUI's signal type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoSignal {
+    /// `video_format`.
+    pub video_format: u8,
+    /// `video_full_range_flag`.
+    pub video_full_range_flag: bool,
+    /// `colour_primaries`, `transfer_characteristics` and `matrix_coefficients`, when
+    /// `colour_description_present_flag` is set.
+    pub colour_description: Option<[u8; 3]>,
+}
+
+/// A VUI's timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimingSyntax {
+    /// `num_units_in_tick`.
+    pub num_units_in_tick: u32,
+    /// `time_scale`.
+    pub time_scale: u32,
+    /// `fixed_frame_rate_flag`.
+    pub fixed_frame_rate_flag: bool,
+}
+
+/// HRD parameters (H.264 E.1.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HrdSyntax {
+    /// `bit_rate_scale`.
+    pub bit_rate_scale: u8,
+    /// `cpb_size_scale`.
+    pub cpb_size_scale: u8,
+    /// One per CPB: `cpb_cnt_minus1` + 1 of them.
+    pub cpbs: Vec<CpbSyntax>,
+    /// `initial_cpb_removal_delay_length_minus1`.
+    pub initial_cpb_removal_delay_length_minus1: u8,
+    /// `cpb_removal_delay_length_minus1`.
+    pub cpb_removal_delay_length_minus1: u8,
+    /// `dpb_output_delay_length_minus1`.
+    pub dpb_output_delay_length_minus1: u8,
+    /// `time_offset_length`.
+    pub time_offset_length: u8,
+}
+
+/// One CPB of HRD parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpbSyntax {
+    /// `bit_rate_value_minus1`.
+    pub bit_rate_value_minus1: u32,
+    /// `cpb_size_value_minus1`.
+    pub cpb_size_value_minus1: u32,
+    /// `cbr_flag`.
+    pub cbr_flag: bool,
+}
+
+/// A VUI's bitstream restriction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BitstreamRestriction {
+    /// `motion_vectors_over_pic_boundaries_flag`.
+    pub motion_vectors_over_pic_boundaries_flag: bool,
+    /// `max_bytes_per_pic_denom`.
+    pub max_bytes_per_pic_denom: u32,
+    /// `max_bits_per_mb_denom`.
+    pub max_bits_per_mb_denom: u32,
+    /// `log2_max_mv_length_horizontal`.
+    pub log2_max_mv_length_horizontal: u32,
+    /// `log2_max_mv_length_vertical`.
+    pub log2_max_mv_length_vertical: u32,
+    /// `max_num_reorder_frames`.
+    pub max_num_reorder_frames: u32,
+    /// `max_dec_frame_buffering`.
+    pub max_dec_frame_buffering: u32,
+}
+
+/// An optional part: read by `read` when its presence flag is set.
+fn optional<T>(
+    bits: &mut Bits<'_>,
+    read: impl FnOnce(&mut Bits<'_>) -> Option<T>,
+) -> Option<Option<T>> {
+    Some(if bits.flag()? {
+        Some(read(bits)?)
+    } else {
+        None
+    })
+}
+
+fn read_hrd(bits: &mut Bits<'_>) -> Option<HrdSyntax> {
+    let count = bits.ue()?.checked_add(1)?;
+    if count > 32 {
+        return None;
+    }
+    let bit_rate_scale = bits.u(4)? as u8;
+    let cpb_size_scale = bits.u(4)? as u8;
+    let mut cpbs = Vec::new();
+    for _ in 0..count {
+        cpbs.push(CpbSyntax {
+            bit_rate_value_minus1: bits.ue()?,
+            cpb_size_value_minus1: bits.ue()?,
+            cbr_flag: bits.flag()?,
+        });
+    }
+    Some(HrdSyntax {
+        bit_rate_scale,
+        cpb_size_scale,
+        cpbs,
+        initial_cpb_removal_delay_length_minus1: bits.u(5)? as u8,
+        cpb_removal_delay_length_minus1: bits.u(5)? as u8,
+        dpb_output_delay_length_minus1: bits.u(5)? as u8,
+        time_offset_length: bits.u(5)? as u8,
+    })
+}
+
+fn read_vui(bits: &mut Bits<'_>) -> Option<VuiSyntax> {
+    let aspect_ratio_idc = optional(bits, |b| Some(b.u(8)? as u8))?;
+    let sar = match aspect_ratio_idc {
+        Some(255) => Some([bits.u(16)? as u16, bits.u(16)? as u16]),
+        _ => None,
+    };
+    let overscan_appropriate_flag = optional(bits, |b| b.flag())?;
+    let video_signal = optional(bits, |b| {
+        Some(VideoSignal {
+            video_format: b.u(3)? as u8,
+            video_full_range_flag: b.flag()?,
+            colour_description: optional(b, |b| {
+                Some([b.u(8)? as u8, b.u(8)? as u8, b.u(8)? as u8])
+            })?,
+        })
+    })?;
+    let chroma_sample_loc_type = optional(bits, |b| Some([b.ue()?, b.ue()?]))?;
+    let timing = optional(bits, |b| {
+        Some(TimingSyntax {
+            num_units_in_tick: b.u(32)?,
+            time_scale: b.u(32)?,
+            fixed_frame_rate_flag: b.flag()?,
+        })
+    })?;
+    let nal_hrd = optional(bits, read_hrd)?;
+    let vcl_hrd = optional(bits, read_hrd)?;
+    let low_delay_hrd_flag = if nal_hrd.is_some() || vcl_hrd.is_some() {
+        Some(bits.flag()?)
+    } else {
+        None
+    };
+    let pic_struct_present_flag = bits.flag()?;
+    let bitstream_restriction = optional(bits, |b| {
+        Some(BitstreamRestriction {
+            motion_vectors_over_pic_boundaries_flag: b.flag()?,
+            max_bytes_per_pic_denom: b.ue()?,
+            max_bits_per_mb_denom: b.ue()?,
+            log2_max_mv_length_horizontal: b.ue()?,
+            log2_max_mv_length_vertical: b.ue()?,
+            max_num_reorder_frames: b.ue()?,
+            max_dec_frame_buffering: b.ue()?,
+        })
+    })?;
+    Some(VuiSyntax {
+        aspect_ratio_idc,
+        sar,
+        overscan_appropriate_flag,
+        video_signal,
+        chroma_sample_loc_type,
+        timing,
+        nal_hrd,
+        vcl_hrd,
+        low_delay_hrd_flag,
+        pic_struct_present_flag,
+        bitstream_restriction,
+    })
+}
+
+/// Reads every syntax element of an SPS NAL unit (its header byte included); `None` if it ends
+/// early, holds an impossible value, or anything but the RBSP's stop bit and zero bytes follows
+/// its last element.
+pub fn sps_syntax(nal: &[u8]) -> Option<SpsSyntax> {
+    let header = *nal.first()?;
+    if header & 0x80 != 0 || header & 0x1F != 7 {
+        return None;
+    }
+    let rbsp = unescape(nal.get(1..)?);
+    let mut bits = Bits::new(&rbsp);
+    let profile_idc = bits.u(8)? as u8;
+    let constraint_flags = bits.u(8)? as u8;
+    let level_idc = bits.u(8)? as u8;
+    let seq_parameter_set_id = bits.ue()?;
+    if seq_parameter_set_id > 31 {
+        return None;
+    }
+    let chroma = if HIGH_PROFILES.contains(&profile_idc) {
+        let chroma_format_idc = bits.ue()?;
+        if chroma_format_idc > 3 {
+            return None;
+        }
+        let separate_colour_plane_flag = if chroma_format_idc == 3 {
+            Some(bits.flag()?)
+        } else {
+            None
+        };
+        let bit_depth_luma_minus8 = bits.ue()?;
+        let bit_depth_chroma_minus8 = bits.ue()?;
+        let qpprime_y_zero_transform_bypass_flag = bits.flag()?;
+        let scaling_lists = optional(&mut bits, |b| {
+            let count = if chroma_format_idc == 3 { 12 } else { 8 };
+            (0..count)
+                .map(|i| optional(b, |b| read_scaling_list(b, if i < 6 { 16 } else { 64 })))
+                .collect::<Option<Vec<_>>>()
+        })?;
+        Some(ChromaSyntax {
+            chroma_format_idc,
+            separate_colour_plane_flag,
+            bit_depth_luma_minus8,
+            bit_depth_chroma_minus8,
+            qpprime_y_zero_transform_bypass_flag,
+            scaling_lists,
+        })
+    } else {
+        None
+    };
+    let log2_max_frame_num_minus4 = bits.ue()?;
+    let pic_order_cnt_type = bits.ue()?;
+    let (mut log2_max_pic_order_cnt_lsb_minus4, mut poc_cycle) = (None, None);
+    match pic_order_cnt_type {
+        0 => log2_max_pic_order_cnt_lsb_minus4 = Some(bits.ue()?),
+        1 => {
+            let delta_pic_order_always_zero_flag = bits.flag()?;
+            let offset_for_non_ref_pic = bits.se()?;
+            let offset_for_top_to_bottom_field = bits.se()?;
+            let cycle = bits.ue()?;
+            if cycle > 255 {
+                return None;
+            }
+            let offset_for_ref_frame = (0..cycle).map(|_| bits.se()).collect::<Option<Vec<_>>>()?;
+            poc_cycle = Some(PocCycle {
+                delta_pic_order_always_zero_flag,
+                offset_for_non_ref_pic,
+                offset_for_top_to_bottom_field,
+                offset_for_ref_frame,
+            });
+        }
+        2 => {}
+        _ => return None,
+    }
+    let max_num_ref_frames = bits.ue()?;
+    let gaps_in_frame_num_value_allowed_flag = bits.flag()?;
+    let pic_width_in_mbs_minus1 = bits.ue()?;
+    let pic_height_in_map_units_minus1 = bits.ue()?;
+    let frame_mbs_only_flag = bits.flag()?;
+    let mb_adaptive_frame_field_flag = if frame_mbs_only_flag {
+        None
+    } else {
+        Some(bits.flag()?)
+    };
+    let direct_8x8_inference_flag = bits.flag()?;
+    let frame_crop = optional(&mut bits, |b| Some([b.ue()?, b.ue()?, b.ue()?, b.ue()?]))?;
+    let vui = optional(&mut bits, read_vui)?;
+    // rbsp_trailing_bits: the stop bit, zero bits to the byte's end, then nothing but zeros.
+    if bits.bit()? != 1 {
+        return None;
+    }
+    while !bits.position().is_multiple_of(8) {
+        if bits.bit()? != 0 {
+            return None;
+        }
+    }
+    let rest = rbsp.get(bits.position() / 8..)?;
+    if rest.iter().any(|&b| b != 0) {
+        return None;
+    }
+    Some(SpsSyntax {
+        nal_ref_idc: (header >> 5) & 0x03,
+        profile_idc,
+        constraint_flags,
+        level_idc,
+        seq_parameter_set_id,
+        chroma,
+        log2_max_frame_num_minus4,
+        pic_order_cnt_type,
+        log2_max_pic_order_cnt_lsb_minus4,
+        poc_cycle,
+        max_num_ref_frames,
+        gaps_in_frame_num_value_allowed_flag,
+        pic_width_in_mbs_minus1,
+        pic_height_in_map_units_minus1,
+        frame_mbs_only_flag,
+        mb_adaptive_frame_field_flag,
+        direct_8x8_inference_flag,
+        frame_crop,
+        vui,
+        trailing_zero_bytes: u32::try_from(rest.len()).ok()?,
     })
 }
 

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # pc harness: fetch, read-only, what a harness job wrote in C:\kairo\logs, as Base64 in @@KV lines
-# (research 16 README section 8.7), so no scp path is involved. Three modes:
+# (research 16 README sections 7.5 and 8.7), so no scp path is involved. Three modes:
 #  - File: one file in the logs folder, harness-<name>.json (pc harness displays: it names the
 #    owner's monitors and GPU, so the Mac keeps it in .dogfood/ only).
-#  - Files: a run folder's reports, from a fixed list (harness.json, verify.json, verify.txt),
-#    with the job's result (exit code, reason, seconds).
-#  - Clip: the run folder's capture.mp4 in 48 KiB blocks, with its size and SHA-256.
+#  - Files: a run folder's reports, from a fixed list, with the job's result (exit code, reason,
+#    seconds): a capture's harness-<stamp> folder holds harness.json, verify.json and verify.txt;
+#    a corpus run's corpus-<stamp> folder holds harness.json, and corpus-report.json in its
+#    corpus folder. A corpus's clips never leave the PC (README section 7.5).
+#  - Clip: a capture's capture.mp4 in 48 KiB blocks, with its size and SHA-256.
 # A copy older than the job's start (from C:\kairo\logs\<Id>.result.json) is refused, so a failed
 # job never passes off an earlier run's file. Nothing in the logs folder is created, renamed or
 # deleted. Refuses while the PC is busy unless --force.
@@ -55,7 +57,8 @@ if ($Pc.ContainsKey('File')) {
 }
 
 # A run folder: the job's own id names it.
-if ($id -cnotmatch '^harness-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^harness-<yyyyMMdd>-<HHmmss>$' 2 }
+if ($id -cnotmatch '^(harness|corpus)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus)-<yyyyMMdd>-<HHmmss>$' 2 }
+$corpusRun = $id -cmatch '^corpus-'
 $folder = Join-Path $Kairo.Logs $id
 Send-KV 'result_exit' ([string](Get-Field $result 'exit_code'))
 Send-KV 'result_reason' ([string](Get-Field $result 'reason'))
@@ -65,6 +68,7 @@ if ([DateTime]::TryParse([string](Get-Field $result 'ended_utc'), [Globalization
 }
 
 if ($Pc['Clip']) {
+    if ($corpusRun) { Fail 'a corpus run''s clips stay on the PC' 2 }
     $path = Join-Path $folder 'capture.mp4'
     if (-not (Assert-Fresh $path 'capture.mp4')) { Fail 'the run wrote no capture.mp4' }
     $limit = 512MB
@@ -119,8 +123,45 @@ if ($Pc['Logs']) {
     # A long log keeps both ends: FFmpeg names its device and encoder at the start and what went
     # wrong at the end. In between, its fps filter prints each frame at debug level.
     $fetched = 0
-    foreach ($name in @('harness.json', 'verify.json', 'verify.txt', 'testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')) {
+    $names = @('harness.json', 'verify.json', 'verify.txt', 'testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')
+    $elsewhere = @{}
+    if ($corpusRun) {
+        $sessions = @('good-h264_amf.log', 'high-h264_amf.log')
+        $names = @('harness.json', 'corpus-report.json', 'build.out', 'build.err', 'check.out', 'check.err', 'ffmpeg.log') + $sessions
+        $corpus = Join-Path $folder 'corpus'
+        $logs = Join-Path $corpus 'logs'
+        $elsewhere['corpus-report.json'] = Join-Path $corpus 'corpus-report.json'
+        # The AMF sessions of the good clips, 1080p60's and 1440p60's: their traces are the ones README
+        # section 8.5 step 3 wants, and what there is to read when no clip says where to look.
+        foreach ($name in $sessions) { $elsewhere[$name] = Join-Path $logs $name }
+        # ffmpeg.log is the log that says why, if one does. FFmpeg writes one for each of the build's
+        # steps, one step at a time, and kairo-verify writes the manifest last. So without a manifest the
+        # build stopped, and the newest log is the failed step's. With one the corpus was judged, and the
+        # log is the encoder session's that the report names for the first clip that misbehaved.
+        $why = ''
+        if ([IO.File]::Exists((Join-Path $corpus 'manifest.json'))) {
+            $report = $null
+            try { $report = Read-JsonText (Read-SharedText $elsewhere['corpus-report.json'] 1048576) } catch { $report = $null }
+            foreach ($clip in @(Get-Field $report 'clips')) {
+                if (@(Get-Field $clip 'problems').Count -eq 0) { continue }
+                if ([string](Get-Field $clip 'session_log') -cnotmatch '^logs/([A-Za-z0-9_-]{1,80}\.log)\z') { continue }
+                $why = $Matches[1]
+                break
+            }
+        } else {
+            $last = Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -cmatch '^[A-Za-z0-9_-]{1,80}\.log\z' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+            if ($null -ne $last) { $why = $last.Name }
+        }
+        if ($why.Length -gt 0) { $elsewhere['ffmpeg.log'] = Join-Path $logs $why }
+    }
+    foreach ($name in $names) {
         $path = Join-Path $folder $name
+        $step = ''
+        if ($elsewhere.ContainsKey($name)) {
+            $path = $elsewhere[$name]
+            if ($name -ceq 'ffmpeg.log') { $step = $why + ', ' }
+        }
         if (-not (Assert-Fresh $path $name)) { continue }
         $stream = $null
         try {
@@ -143,7 +184,7 @@ if ($Pc['Logs']) {
         if ($text.Length -eq 0) { continue }
         $key = $name.Replace('.', '_')
         Send-KV $key ([Convert]::ToBase64String($Utf8NoBom.GetBytes($text)))
-        Say ('fetched ' + $name + ' (' + $note + ')')
+        Say ('fetched ' + $name + ' (' + $step + $note + ')')
         $fetched++
     }
     if ($fetched -eq 0) { Say ('no reports or logs in ' + $id) }
@@ -151,10 +192,17 @@ if ($Pc['Logs']) {
 }
 
 $allowed = @('harness.json', 'verify.json', 'verify.txt')
+$inCorpus = @()
+if ($corpusRun) {
+    # kairo-verify judges the corpus in the corpus folder it built.
+    $allowed = @('harness.json', 'corpus-report.json')
+    $inCorpus = @('corpus-report.json')
+}
 $fetched = 0
 foreach ($name in @($Pc['Files'])) {
-    if ($allowed -cnotcontains [string]$name) { Fail ('not a file a run folder holds: ' + $name) 2 }
+    if ($allowed -cnotcontains [string]$name) { Fail ('not a file this run folder holds: ' + $name) 2 }
     $path = Join-Path $folder $name
+    if ($inCorpus -ccontains [string]$name) { $path = Join-Path (Join-Path $folder 'corpus') $name }
     if (-not (Assert-Fresh $path $name)) {
         Say ('missing: ' + $name)
         continue

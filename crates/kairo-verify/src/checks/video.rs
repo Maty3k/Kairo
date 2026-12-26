@@ -363,6 +363,9 @@ pub(crate) fn params(ctx: &Ctx<'_>) -> Outcome {
             )
         });
     }
+    // The avcC SPS's every element as a field, never its bytes: the PC corpus reports AMF's
+    // this way for its parser test vector (README §7.4).
+    let syntax = config.sps.first().and_then(|n| h264::sps_syntax(n));
     outcome.value = json!({
         "profile": sps.profile_idc, "level": sps.level_idc, "size": [sps.width, sps.height],
         "chroma_format_idc": sps.chroma_format_idc, "bit_depth": sps.bit_depth_luma,
@@ -371,6 +374,7 @@ pub(crate) fn params(ctx: &Ctx<'_>) -> Outcome {
         "inband_sps": ctx.clip.scan.as_ref().map(|s| s.inband_sps),
         "inband_pps": ctx.clip.scan.as_ref().map(|s| s.inband_pps),
         "filler_nals": ctx.clip.scan.as_ref().map(|s| s.filler_nals),
+        "sps": syntax,
     });
     outcome.detail = format!(
         "High {}x{} level {}, 4:2:0 8-bit, {}",

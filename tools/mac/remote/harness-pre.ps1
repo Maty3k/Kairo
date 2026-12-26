@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# pc harness capture, before the job: read-only notes for the report (research 16 README section
-# 8.7). AMD's Instant Replay can hold a video-encoder session beside the capture's, so its
-# registry hints are recorded next to the verdict; nothing is ever written and AMD's settings are
-# never toggled (CB:1066 marks both values unverified). Also the pinned FFmpeg build's asset name,
-# which the Mac compares with the bootstrap's pin. Never refuses: it changes nothing, so the busy
-# state is the job's own check to make.
+# pc harness capture and corpus, before the job: read-only notes for the report (research 16
+# README section 8.7). AMD's Instant Replay can hold a video-encoder session beside the job's own,
+# so its registry hints are recorded next to the verdict; nothing is ever written and AMD's
+# settings are never toggled (CB:1066 marks both values unverified). Also the pinned FFmpeg
+# build's asset name, which the Mac compares with the bootstrap's pin. Never refuses: it changes
+# nothing, so the busy state is the job's own check to make.
 
 function Get-RegistryHint([string]$Key, [string]$Name) {
     # An integer, 'absent' or 'unreadable'.

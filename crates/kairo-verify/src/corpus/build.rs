@@ -10,13 +10,14 @@
 //! encoder sessions run one at a time, at least 1.5 s apart (M1:94). An FFmpeg run fails the
 //! build if it exits with an error or leaves an option unused, or if its log lacks the encoder,
 //! the BT.709 limited output or, for AMF, the adapter it was given (never assumed: the log must
-//! name the vendor:device FFmpeg opened, and it goes in the manifest). `bframes` falls back from
-//! AMF to Media Foundation, and if neither makes B-frames it is listed as missing, its expect file
-//! written for the Mac's clip to be copied in. FFmpeg is checked before the folder is made; the
-//! video-only files and WAVs go at the end, or when a step fails; `manifest.json`, with every
-//! clip's size and hash, is written last.
+//! name the vendor:device FFmpeg opened, and it goes in the manifest). That holds for `bframes`
+//! too; only when its session succeeds and the file holds no B-frames, as on a card that can't
+//! make them, is the clip listed as missing, its expect file written for the Mac's clip to be
+//! copied in. FFmpeg is checked before the folder is made; the video-only files and WAVs go at the
+//! end, or when a step fails; `manifest.json`, with every clip's size and hash, is written last.
+//! `--presets` picks which of §7.1's presets the corpus holds ([`super::Preset`]); the manifest
+//! says which.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -24,13 +25,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use kairo_core::ffmpeg_cli::{self, UNUSED_OPTION};
+use kairo_core::ffmpeg_cli::{self, FFMPEG_DIDNT_START, FFMPEG_FAILED, UNUSED_OPTION};
 pub use kairo_core::ffmpeg_cli::{H264_METADATA, adapter_device};
 use serde_json::Value;
 
 use super::{
-    Adapter, CALIBRATED, Calibration, Encoder, GOOD, LINES_FLOOR_CODES, MANIFEST, Make, Manifest,
-    Missing, Recipe, VERSION, Video, fnv1a64, recipes,
+    Adapter, CALIBRATED, CALIBRATION, Calibration, Encoder, GOOD, LINES_FLOOR_CODES, MANIFEST,
+    Make, Manifest, Missing, Preset, Recipe, VERSION, Video, fnv1a64, no_window, recipes_for,
 };
 use crate::profile::{Plan, Profile};
 use crate::synth::{AudioTrack, Defect, Synth};
@@ -83,10 +84,18 @@ pub struct Build<'a> {
     pub hw_index: Option<u32>,
     /// The vendor:device AMF's log must name, as the harness resolves it from the LUID.
     pub hw_device: Option<&'a str>,
+    /// The presets to make, at least one.
+    pub presets: &'a [Preset],
     /// Whether to apply [`H264_METADATA`] to every encode.
     pub finishing: bool,
     /// The corpus folder, which must not exist yet.
     pub out: &'a Path,
+}
+
+/// The log of `video`'s encoder session with `encoder`, in the corpus folder: what the harness
+/// reads back an AMF session from.
+pub fn encode_log_name(video: Video, encoder: Encoder) -> String {
+    format!("logs/{}-{encoder}.log", video.name())
 }
 
 /// FFmpeg's arguments for one encoder session of `video` with `encoder`: `synth`'s frames on
@@ -152,7 +161,8 @@ pub fn encode_args(
         Encoder::Mf => {
             // h264_mf has no named profiles, so High is its number, 100; without it, Media
             // Foundation encodes Baseline, which can't carry B-frames. `-hw_encoding 1` takes
-            // the first hardware MFT, whose adapter FFmpeg doesn't name [Unverified on the PC].
+            // the first hardware MFT that activates; FFmpeg logs its name, never its adapter
+            // (mf_utils.c, ff_instantiate_mf).
             push(&mut args, &SETPARAMS);
             push(
                 &mut args,
@@ -374,6 +384,43 @@ fn holds_b_frames(report: &crate::Report) -> bool {
     count("ctts_nonzero").unwrap_or(0) > 0 || count("b_samples").unwrap_or(0) > 0
 }
 
+/// Runs `session` for each of `videos` with `encoder`, one after the other, and once the one of
+/// `bframes` is done asks whether its file `holds_b_frames`. Returns the vendor:device AMF opened
+/// and, for a card that makes no B-frames, `bframes` as missing.
+///
+/// A session that fails stops the build whichever video it was for: a card without B-frames only
+/// makes FFmpeg warn (amfenc_h264.c), so a failed `bframes` session means something else, like a
+/// crashed driver, and nothing may open an encoder after that. Media Foundation doesn't stand in
+/// (README §7.2).
+pub(crate) fn run_sessions(
+    encoder: Encoder,
+    videos: &[Video],
+    session: &mut dyn FnMut(Video) -> Result<Option<String>, BuildError>,
+    holds_b_frames: &dyn Fn() -> Result<bool, BuildError>,
+) -> Result<(Option<String>, Vec<Missing>), BuildError> {
+    let mut adapter = None;
+    let mut missing = Vec::new();
+    for &video in videos {
+        let device = session(video)?;
+        adapter = adapter.or(device);
+        if video != Video::Bframes || holds_b_frames()? {
+            continue;
+        }
+        // The Mac's clip is the one the PC borrows, so it must exist.
+        if encoder == Encoder::VideoToolbox {
+            return Err(BuildError::step(format!(
+                "bframes.mp4: {encoder} made no B-frames"
+            )));
+        }
+        missing.push(Missing {
+            file: "bframes.mp4".to_owned(),
+            why: "this card makes no B-frames; copy the Mac's VideoToolbox bframes.mp4 in (README §7.3)"
+                .to_owned(),
+        });
+    }
+    Ok((adapter, missing))
+}
+
 /// What a build has made so far that goes if a step fails: the intermediates and the output of
 /// the step under way. Clips already finished, their expect files and the logs stay.
 #[derive(Default)]
@@ -420,6 +467,12 @@ impl Build<'_> {
                 "the folder it goes in doesn't exist",
             ));
         }
+        if self.presets.is_empty() {
+            return Err(BuildError {
+                code: 2,
+                message: "--presets names no preset".to_owned(),
+            });
+        }
         if self.encoder == Encoder::Amf && self.hw_index.is_none() {
             return Err(BuildError {
                 code: 2,
@@ -459,7 +512,7 @@ impl Build<'_> {
         say: &mut dyn FnMut(&str),
     ) -> Result<Manifest, BuildError> {
         let started = Instant::now();
-        let recipes = recipes(self.encoder);
+        let recipes = recipes_for(self.encoder, self.presets);
         let mut last_session: Option<Instant> = None;
         // Each video variant once, in the recipes' order.
         let mut videos: Vec<Video> = Vec::new();
@@ -470,30 +523,15 @@ impl Build<'_> {
                 videos.push(video);
             }
         }
-        let mut made_by: BTreeMap<String, Encoder> = BTreeMap::new();
-        let mut missing: Vec<Missing> = Vec::new();
-        let mut adapter = None;
-        for &video in &videos {
-            made.intermediates.push(video.file());
-            if video == Video::Bframes {
-                match self.bframes(&mut last_session, say)? {
-                    Ok(encoder) => {
-                        made_by.insert(video.name(), encoder);
-                    }
-                    // The Mac's clip is the one the PC falls back on, so it must exist.
-                    Err(why) if self.encoder == Encoder::VideoToolbox => {
-                        return Err(BuildError::step(format!("bframes.mp4: {why}")));
-                    }
-                    Err(why) => missing.push(Missing {
-                        file: "bframes.mp4".to_owned(),
-                        why,
-                    }),
-                }
-                continue;
-            }
-            let device = self.encode(video, self.encoder, &mut last_session, say)?;
-            adapter = adapter.or(device);
-        }
+        let (adapter, missing) = run_sessions(
+            self.encoder,
+            &videos,
+            &mut |video| {
+                made.intermediates.push(video.file());
+                self.encode(video, &mut last_session, say)
+            },
+            &|| self.reorders(),
+        )?;
         // Each set of WAVs once.
         let mut audios: Vec<Option<Defect>> = Vec::new();
         for recipe in &recipes {
@@ -511,10 +549,9 @@ impl Build<'_> {
         }
         let mut entries = Vec::new();
         for recipe in &recipes {
-            // A clip no encoder could make still gets its expect file, for the Mac's clip.
+            // A clip the encoder couldn't make still gets its expect file, for the Mac's clip.
             self.write_expect(recipe)?;
-            let skipped = recipe.is_bframes() && !made_by.contains_key(&Video::Bframes.name());
-            if skipped {
+            if missing.iter().any(|m| m.file == recipe.file()) {
                 continue;
             }
             made.current = Some(recipe.file());
@@ -524,12 +561,6 @@ impl Build<'_> {
             }
             made.current = None;
             let mut entry = recipe.entry(self.encoder);
-            if let Make::Mux { video, .. } = recipe.make
-                && let Some(&encoder) = made_by.get(&video.name())
-                && encoder != self.encoder
-            {
-                entry.encoder = Some(encoder.to_string());
-            }
             let mut clip = File::open(self.out.join(recipe.file()))
                 .map_err(|e| BuildError::step(format!("{}: {e}", recipe.file())))?;
             let bytes = clip
@@ -546,8 +577,7 @@ impl Build<'_> {
         let calibration = if self.encoder.calibrates() {
             Calibration {
                 limit_codes: None,
-                source: "max(4, 2 x worst good clip), set by corpus check into corpus-report.json (README §7.4)"
-                    .to_owned(),
+                source: format!("{CALIBRATION}, set by corpus check into corpus-report.json"),
             }
         } else {
             Calibration {
@@ -565,6 +595,7 @@ impl Build<'_> {
             } else {
                 Vec::new()
             },
+            presets: self.presets.to_vec(),
             adapter: self
                 .hw_index
                 .zip(adapter)
@@ -588,12 +619,11 @@ impl Build<'_> {
 
     /// The first line of `ffmpeg -version`, as a version.
     fn ffmpeg_version(&self) -> Result<String, BuildError> {
-        let output = Command::new(self.program())
-            .arg("-version")
+        let output = no_window(Command::new(self.program()).arg("-version"))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+            .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         let text = String::from_utf8_lossy(&output.stdout);
         text.lines()
             .next()
@@ -603,12 +633,15 @@ impl Build<'_> {
 
     /// Refuses `--finishing` with an FFmpeg that lacks the `h264_metadata` filter.
     fn has_h264_metadata(&self) -> Result<(), BuildError> {
-        let output = Command::new(self.program())
-            .args(["-hide_banner", "-h", "bsf=h264_metadata"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+        let output = no_window(Command::new(self.program()).args([
+            "-hide_banner",
+            "-h",
+            "bsf=h264_metadata",
+        ]))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         let text = String::from_utf8_lossy(&output.stdout);
         if output.status.success() && text.contains("h264_metadata") {
             Ok(())
@@ -629,23 +662,22 @@ impl Build<'_> {
         }
     }
 
-    /// One encoder session: `video`'s frames from `synth` into FFmpeg with `encoder`. Returns
-    /// the vendor:device an AMF session opened.
+    /// One encoder session: `video`'s frames from `synth` into FFmpeg. Returns the
+    /// vendor:device an AMF session opened.
     fn encode(
         &self,
         video: Video,
-        encoder: Encoder,
         last_session: &mut Option<Instant>,
         say: &mut dyn FnMut(&str),
     ) -> Result<Option<String>, BuildError> {
-        let synth = self.encoder.synth(video);
-        let log_name = format!("logs/{}-{encoder}.log", video.name());
+        let encoder = self.encoder;
+        let synth = encoder.synth(video);
+        let log_name = encode_log_name(video, encoder);
         let log = File::create_new(self.out.join(&log_name))
             .map_err(|e| BuildError::write(&log_name, e))?;
         self.space(last_session);
         let started = Instant::now();
-        let mut child = Command::new(self.program())
-            .current_dir(self.out)
+        let mut child = no_window(Command::new(self.program()).current_dir(self.out))
             .args(encode_args(
                 encoder,
                 video,
@@ -657,7 +689,7 @@ impl Build<'_> {
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+            .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         let written = match child.stdin.take() {
             Some(mut stdin) => synth.write(&mut stdin),
             None => Ok(()),
@@ -669,7 +701,7 @@ impl Build<'_> {
         // FFmpeg's own failure explains a closed pipe, so it comes first.
         if !status.success() {
             return Err(BuildError::step(format!(
-                "{}: FFmpeg ended with {status}; see {log_name}",
+                "{}: {FFMPEG_FAILED} {status}; see {log_name}",
                 video.file()
             )));
         }
@@ -696,40 +728,11 @@ impl Build<'_> {
             .flatten())
     }
 
-    /// The `bframes` video: AMF, then Media Foundation on the PC, each kept only if it holds
-    /// B-frames. `Ok(Err(why))` when no encoder made them.
-    fn bframes(
-        &self,
-        last_session: &mut Option<Instant>,
-        say: &mut dyn FnMut(&str),
-    ) -> Result<Result<Encoder, String>, BuildError> {
-        let chain = match self.encoder {
-            Encoder::Amf => vec![Encoder::Amf, Encoder::Mf],
-            other => vec![other],
-        };
-        let mut why = Vec::new();
-        for encoder in chain {
-            let file = self.out.join(Video::Bframes.file());
-            match self.encode(Video::Bframes, encoder, last_session, say) {
-                Ok(_) if self.reorders(&file)? => return Ok(Ok(encoder)),
-                Ok(_) => why.push(format!("{encoder} made no B-frames")),
-                Err(error) if error.code == 3 => why.push(error.message),
-                Err(error) => return Err(error),
-            }
-            let _ = fs::remove_file(&file);
-        }
-        let fallback = if self.encoder == Encoder::VideoToolbox {
-            ""
-        } else {
-            "; copy the Mac's VideoToolbox bframes.mp4 in (README §7.3)"
-        };
-        Ok(Err(format!("{}{fallback}", why.join("; "))))
-    }
-
-    /// Whether a video-only file holds B-frames.
-    fn reorders(&self, path: &Path) -> Result<bool, BuildError> {
+    /// Whether the `bframes` video holds B-frames.
+    fn reorders(&self) -> Result<bool, BuildError> {
         let name = Video::Bframes.file();
-        let mut file = File::open(path).map_err(|e| BuildError::step(format!("{name}: {e}")))?;
+        let mut file = File::open(self.out.join(&name))
+            .map_err(|e| BuildError::step(format!("{name}: {e}")))?;
         let expect = self.encoder.synth(Video::Good).expect(false);
         let plan = Plan::new(Profile::Test, false, Some(expect))
             .map_err(|e| BuildError::step(format!("{name}: {e}")))?;
@@ -765,17 +768,16 @@ impl Build<'_> {
         let log_name = format!("logs/mux-{}.log", recipe.name);
         let log = File::create_new(self.out.join(&log_name))
             .map_err(|e| BuildError::write(&log_name, e))?;
-        let status = Command::new(self.program())
-            .current_dir(self.out)
+        let status = no_window(Command::new(self.program()).current_dir(self.out))
             .args(mux_args(recipe, video, audio))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
             .status()
-            .map_err(|e| BuildError::step(format!("FFmpeg didn't start: {e}")))?;
+            .map_err(|e| BuildError::step(format!("{FFMPEG_DIDNT_START}: {e}")))?;
         if !status.success() {
             return Err(BuildError::step(format!(
-                "{}: FFmpeg ended with {status}; see {log_name}",
+                "{}: {FFMPEG_FAILED} {status}; see {log_name}",
                 recipe.file()
             )));
         }
