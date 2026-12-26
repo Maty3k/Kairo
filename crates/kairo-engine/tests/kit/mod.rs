@@ -6,7 +6,9 @@
 //! and [`Show::log`] is the testbed's log of it, by which `kairo-verify` judges a clip.
 //!
 //! [`Show::pictures`], [`Show::game`] and [`Show::microphone`] give it as it happens, the way
-//! Windows would. [`Show::painter`] and [`Show::heard`] give any part of it at once.
+//! Windows would, but nothing is lost if the machine is busy for a moment ([`Painter`],
+//! [`SOUND_EARLY_HNS`]).
+//! [`Show::painter`] and [`Show::heard`] give any part of it at once.
 
 use std::fs::File;
 use std::path::Path;
@@ -28,6 +30,7 @@ use kairo_engine::parts::{OpenPictures, Pictures};
 use kairo_gpu::{Gpu, Shape};
 use kairo_testbed::draw::{self, Format};
 use kairo_testbed::{Canvas, Painting};
+use kairo_verify::checks::{Finding, Status};
 use kairo_verify::decode::linked::Linked;
 use kairo_verify::profile::{Plan, Press, Profile};
 use kairo_verify::{Report, check_with, expect};
@@ -36,11 +39,18 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
 /// Pictures a second.
 const FPS: u32 = 60;
-/// How long before its time a picture can be had: two pictures, so that a busy machine loses
-/// none. The recorder keeps up to three for later.
+/// How long before its time a picture comes: two pictures. The recorder keeps up to three for
+/// later.
 const AHEAD_HNS: i64 = 2 * HNS_PER_SECOND / FPS as i64;
+/// How long a picture is kept for a recorder that is late. After a second it gives up the ticks
+/// that it missed.
+const KEPT_HNS: i64 = HNS_PER_SECOND;
 /// Frames in a packet of sound: 10 ms, as Windows gives them.
 const PACKET: i64 = SAMPLE_RATE / 100;
+/// How much earlier than from Windows a packet of sound comes, which is when its last sample has
+/// been played. The mixer goes on without what is 200 ms late, and the aligner keeps 1.25 s. In the
+/// middle between the two, the source and the mixer can each be held up for 600 ms.
+pub const SOUND_EARLY_HNS: i64 = 4 * HNS_PER_SECOND / 10;
 /// The microphone's noise, in dBFS (RMS).
 const NOISE_DBFS: f64 = -66.0;
 
@@ -56,16 +66,21 @@ pub struct Show {
 impl Show {
     /// One that begins now, at 1280×720.
     pub fn start() -> Show {
+        Show::since(now_hns(), (1_280, 720), 77)
+    }
+
+    /// One that began at `start_hns`. If `testbed.exe` shows it, only its sound is made up.
+    pub fn since(start_hns: i64, (width, height): (u32, u32), run_tag: u8) -> Show {
         let options = Options {
             pattern: Pattern::Full,
             nominal_fps: FPS,
-            run_tag: 77,
+            run_tag,
             load: Load::Scroll,
             patches: Patches::Sdr,
         };
         Show {
-            start_hns: now_hns(),
-            size: Size::new(1_280, 720).unwrap(),
+            start_hns,
+            size: Size::new(width, height).unwrap(),
             options,
         }
     }
@@ -143,8 +158,7 @@ impl Show {
                     return;
                 }
                 let ts_hns = time_of(packet * PACKET);
-                // Windows gives a packet when its last sample has been played.
-                sleep_until(time_of((packet + 1) * PACKET));
+                sleep_until(time_of((packet + 1) * PACKET) - SOUND_EARLY_HNS);
                 let samples = show.heard(tone, ts_hns, PACKET);
                 sent = to.send(Event::Packet {
                     ts_hns,
@@ -201,9 +215,62 @@ impl Show {
     }
 }
 
+/// The checks of `--gate m3` (docs/milestones/M3.md, "Proof on GitHub's machine").
+pub const GATE: [&str; 16] = [
+    "container.structure",
+    "container.faststart",
+    "container.no_editlist",
+    "video.colr",
+    "tracks.layout",
+    "duration",
+    "video.cfr",
+    "video.idr_start",
+    "video.no_reorder",
+    "decode.clean",
+    "content.barcode",
+    "content.bars",
+    "av.offset",
+    "audio.routing",
+    "cadence.drops_dups",
+    "content.window",
+];
+
+/// How good the bars of a short clip have to be, in dB. The gate wants 40. Windows' own encoder
+/// reached 39.5 in the first seconds of a session, on GitHub's machine.
+const BARS_DB: f64 = 38.0;
+
+/// Which of the [`GATE`]'s checks `report` didn't pass, with what it says of them.
+pub fn failed(report: &Report) -> Vec<(&'static str, String)> {
+    let passed = |check: &Finding| {
+        let bars_db = check.value["min_db"].as_f64();
+        let short = report.gate.is_none() && check.id == "content.bars";
+        check.status == Status::Pass || short && bars_db.is_some_and(|db| db >= BARS_DB)
+    };
+    let failed =
+        GATE.into_iter().filter_map(
+            |id| match report.checks.iter().find(|check| check.id == id) {
+                Some(check) if passed(check) => None,
+                Some(check) => Some((id, format!("{:?}: {}", check.status, check.detail))),
+                None => Some((id, "there is no such check".to_owned())),
+            },
+        );
+    failed.collect()
+}
+
 /// What `kairo-verify` says of a 30-second clip of `show`: the M3 gate, with each sound on its own
 /// track. The clip answers a press at `pressed_hns`, and the show has gone on until `until_hns`.
 pub fn judged(show: &Show, clip: &Path, pressed_hns: i64, until_hns: i64) -> Report {
+    let press = Press {
+        at_hns: pressed_hns,
+        seconds: 30,
+        shortened: false,
+    };
+    judged_by(show, clip, press, show.log(until_hns))
+}
+
+/// The same for a clip of any length, by the log of the testbed that has shown it. The gate itself
+/// takes only 30 seconds, but its checks are there without it too.
+pub fn judged_by(show: &Show, clip: &Path, press: Press, log: TestbedLog) -> Report {
     let here = |tone: Tone, title: &str| match (tone, title) {
         (Tone::Game, "Mix" | "Game") | (Tone::Mic, "Mix" | "Mic") => expect::Tone::Present,
         _ => expect::Tone::Absent,
@@ -226,21 +293,16 @@ pub fn judged(show: &Show, clip: &Path, pressed_hns: i64, until_hns: i64) -> Rep
         size: Some([show.size.width(), show.size.height()]),
         fps: FPS,
         source_hz: Some(FPS),
-        seconds: 30,
+        seconds: press.seconds,
         run_tag: Some(show.options.run_tag.into()),
         hdr: None,
         trim: None,
         cabac: None,
         tracks: [("Mix", 2), ("Game", 2), ("Mic", 1)].map(track).into(),
     };
-    let press = Press {
-        at_hns: pressed_hns,
-        seconds: 30,
-        shortened: false,
-    };
-    let plan = Plan::new(Profile::Engine, true, Some(expect));
+    let plan = Plan::new(Profile::Engine, press.seconds == 30, Some(expect));
     let mut plan = plan.and_then(|plan| plan.with_press(press)).unwrap();
-    plan.testbed_log = Some(show.log(until_hns));
+    plan.testbed_log = Some(log);
     let mut decoder = Linked::new(clip);
     let mut file = File::open(clip).unwrap();
     check_with(&mut file, "clip.mp4", &plan, Some(&mut decoder))
@@ -273,6 +335,13 @@ fn sleep_until(t_hns: i64) {
 }
 
 /// The show's pictures. It has no thread: it paints when it is asked.
+///
+/// **A busy machine loses no picture.** Each one says that it came when it was due, as with the real
+/// capture, where a thread of Windows' own stamps it, and it is there for a second. Windows only
+/// keeps the newest one. So what a clip of the show has doesn't depend on whether GitHub's machine
+/// had to stop for a tenth of a second, and it doesn't show what such a stop costs on a PC. What the
+/// recorder makes of late pictures and late threads is in the tests of `video.rs` and in
+/// `video_loop.rs`.
 pub struct Painter {
     show: Show,
     canvas: Canvas,
@@ -306,12 +375,10 @@ impl Pictures for Painter {
         if now_hns < due_hns(self.next) {
             return Ok(None);
         }
-        // What nobody asked for in time is lost, as with Windows.
-        let late_hns = now_hns - HNS_PER_SECOND / i64::from(FPS);
-        let frame = self.show.frame_from(late_hns).max(self.next);
+        let frame = self.show.frame_from(now_hns - KEPT_HNS).max(self.next);
         let stamp = |frame| Stamp {
             ts_hns: self.show.time_of(frame),
-            arr_hns: now_hns,
+            arr_hns: due_hns(frame),
         };
         let replaced = (self.next..frame).map(stamp).collect();
         self.next = frame + 1;

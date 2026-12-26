@@ -5,7 +5,7 @@
 
 use kairo_core::timeline::HNS_PER_SECOND;
 
-/// How long a window has to fill its screen in front until it is recorded [proposed]: longer than
+/// How long a window has to fill its screen in front until it is recorded \[proposed\]: longer than
 /// a game's opening windows and a look at a video in full screen.
 const STAYS_HNS: i64 = 5 * HNS_PER_SECOND;
 
@@ -65,11 +65,12 @@ impl Chooser {
 }
 
 #[cfg(windows)]
-pub use found::{Found, fullscreen, monitor, window};
+pub use found::{Found, fullscreen, is_window, monitor, window};
 
 #[cfg(windows)]
 mod found {
     use kairo_capture::capture::{self, Target};
+    use kairo_capture::report::Ended;
     use kairo_display::DisplayTarget;
     use kairo_window::platform::{foreground_window, process_of};
 
@@ -96,34 +97,40 @@ mod found {
         })
     }
 
-    /// The window with this handle.
-    pub fn window(window: isize) -> Result<Found, String> {
-        let pid = process_of(window).map_err(|_| "the window isn't there".to_owned())?;
+    /// Whether there is a window with this handle.
+    pub fn is_window(window: isize) -> bool {
+        process_of(window).is_ok()
+    }
+
+    /// The window with this handle, or [`Ended::Closed`] if it is gone. It can be on no active
+    /// display for a moment, as while a monitor switches its mode: that is [`Ended::Failed`].
+    pub fn window(window: isize) -> Result<Found, Ended> {
+        let pid = process_of(window).map_err(|_| Ended::Closed)?;
         let monitor = capture::monitor_of(window);
         let on = |display: &DisplayTarget| Some(display.hmonitor) == monitor;
         let display = displays()?.into_iter().find(on);
+        let nowhere = || Ended::Failed("the window isn't on an active display".to_owned());
         Ok(Found {
-            display: display.ok_or("the window isn't on an active display")?,
+            display: display.ok_or_else(nowhere)?,
             target: Target::Window(window),
             pid: Some(pid),
         })
     }
 
-    /// The monitor with this `monitorDevicePath`.
-    pub fn monitor(path: &str) -> Result<Found, String> {
+    /// The monitor with this `monitorDevicePath`, or [`Ended::Closed`] if it isn't an active
+    /// display.
+    pub fn monitor(path: &str) -> Result<Found, Ended> {
         let displays = displays()?;
         let display = kairo_display::find_by_path(&displays, path);
         Ok(Found {
-            display: display
-                .ok_or("the monitor isn't an active display")?
-                .clone(),
+            display: display.ok_or(Ended::Closed)?.clone(),
             target: Target::Monitor,
             pid: None,
         })
     }
 
-    fn displays() -> Result<Vec<DisplayTarget>, String> {
-        kairo_display::targets().map_err(|e| format!("the displays: {e}"))
+    fn displays() -> Result<Vec<DisplayTarget>, Ended> {
+        kairo_display::targets().map_err(|e| Ended::Failed(format!("the displays: {e}")))
     }
 
     #[cfg(test)]
@@ -141,7 +148,7 @@ mod found {
             let whole = monitor(&first.device_path.to_ascii_uppercase()).unwrap();
             assert_eq!((whole.target, whole.pid), (Target::Monitor, None));
             assert_eq!(whole.display, first);
-            assert!(monitor("\\\\?\\DISPLAY#NOWHERE").is_err());
+            assert_eq!(monitor("\\\\?\\DISPLAY#NOWHERE").err(), Some(Ended::Closed));
 
             let (left, top) = (first.rect.left + 8, first.rect.top + 8);
             let make =
@@ -154,15 +161,12 @@ mod found {
             assert_eq!(found.display, first);
             let away = make(first.rect.left - 30_000).unwrap();
             away.show(false);
-            let why = window(away.hwnd()).err();
-            assert_eq!(
-                why.as_deref(),
-                Some("the window isn't on an active display")
-            );
+            assert!(matches!(window(away.hwnd()), Err(Ended::Failed(_))));
             let gone = own.hwnd();
+            assert!(is_window(gone));
             drop(own);
-            let why = window(gone).err();
-            assert_eq!(why.as_deref(), Some("the window isn't there"));
+            assert_eq!(window(gone).err(), Some(Ended::Closed));
+            assert!(!is_window(gone));
         }
     }
 }

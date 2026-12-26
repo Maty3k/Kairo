@@ -170,13 +170,30 @@ jobs:
         if: matrix.part == 'build, tests'
         run: cargo build --workspace --all-targets --locked
 
+      # Windows draws a yellow border around what a program captures, unless its user lets apps turn
+      # that off (Settings, Privacy & security, Screenshot borders). On this machine that is off, and
+      # the border is in the picture of a window that fills the screen, so no clip of one could pass
+      # the gate's look at the colours. This turns it on, for this machine only, which is gone after
+      # the job. On a PC nobody but its owner decides that, so no test, script or program does it.
+      - name: Let programs capture without Windows' yellow border, on this machine
+        if: matrix.part == 'build, tests'
+        shell: pwsh
+        run: |
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\graphicsCaptureWithoutBorder'
+          foreach ($one in $key, "$key\NonPackaged") {
+            if (-not (Test-Path $one)) { $null = New-Item $one -Force }
+            Set-ItemProperty $one -Name Value -Value Allow
+          }
+
       # The runner has a desktop: kairo-window's cover tests and the hotkey probe's registrations
       # fail here rather than report a skip, and
       # kairo-capture's tests capture real windows.
+      # With KAIRO_CI_NO_BORDER the engine's tests fail if the step above no longer works.
       - name: Test
         if: matrix.part == 'build, tests'
         env:
           KAIRO_CI_DESKTOP: "1"
+          KAIRO_CI_NO_BORDER: "1"
         run: cargo test --workspace --locked
 
       # No runner has an AMD card. These tests run FFmpeg's h264_amf with a stand-in for AMD's driver,
@@ -216,15 +233,19 @@ jobs:
       # beside them, read from their import tables (tools/mac/remote/lib.ps1 Get-FfmpegDlls; research 16
       # section 3.4). The same code on the same build must name exactly these, so a new pin that
       # changes them shows up here first.
-      - name: The FFmpeg DLLs pc deploy puts beside kairo-verify.exe
+      - name: The FFmpeg DLLs pc deploy puts beside kairo-verify.exe and kairo-engine.exe
         if: matrix.part != 'build, tests'
         shell: pwsh
         run: |
+          cargo build -p kairo-engine --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           . ./tools/mac/remote/lib.ps1
-          $got = @(Get-FfmpegDlls @('target\release\kairo-verify.exe') (Join-Path $env:FFMPEG_DIR 'bin')) -join ' '
           $want = 'avcodec-63.dll avformat-63.dll avutil-61.dll swresample-7.dll'
-          Write-Host "pc deploy copies: $got"
-          if ($got -cne $want) { Write-Host "::error::pc deploy would copy '$got', not '$want'"; exit 1 }
+          foreach ($program in 'kairo-verify', 'kairo-engine') {
+            $got = @(Get-FfmpegDlls @("target\release\$program.exe") (Join-Path $env:FFMPEG_DIR 'bin')) -join ' '
+            Write-Host "pc deploy copies for ${program}: $got"
+            if ($got -cne $want) { Write-Host "::error::pc deploy would copy '$got' for $program, not '$want'"; exit 1 }
+          }
           # A file that isn't a PE image is refused, never misread.
           try {
             $null = @(Get-PeImports (Resolve-Path Cargo.toml).Path)
