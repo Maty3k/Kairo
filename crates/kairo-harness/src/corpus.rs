@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `corpus`, gate 1's PC corpus (docs/research/16-verify-testbed/README.md §7.2–7.5, §10's PR
 //! 9b): one hidden `\Kairo\Run` job, like `run`, everything in a new folder
-//! `C:\kairo\logs\corpus-<stamp>\` (the newest 2 kept). `kairo-verify corpus build` makes the
-//! clips of the presets asked for with `h264_amf` on the adapter that drives the monitor, by its
-//! recipes and kairo-core's shared FFmpeg options: NV12 in, every option set, peaks of 40 and 50
-//! Mbps, one encoder session at a time with each released at least 1.5 s before the next (the
-//! first at least that long after the job found no FFmpeg running, M1:94). `kairo-verify corpus
-//! check` then judges them with the linked decoder, the good clips first so the PC sets its
-//! line-error limit from them, max(4, 2 × their worst), before the bad clips are judged under
-//! it (§7.4); ffprobe cross-checks the parser on every clip. The job shows nothing on any
-//! screen and keeps no display on.
+//! `C:\kairo\logs\corpus-<stamp>\` (a run keeps the newest 2 before its own). `kairo-verify corpus
+//! build` makes the clips of the presets asked for with `h264_amf` on the adapter that drives the
+//! monitor, by its recipes and kairo-core's shared FFmpeg options: NV12 in, every option set,
+//! peaks of 40 and 50 Mbps, one encoder session at a time with each released at least 1.5 s before
+//! the next (the first at least that long after the job found no FFmpeg running, M1:94).
+//! `kairo-verify corpus check` then judges them with the linked decoder, the good clips first so
+//! the PC sets its line-error limit from them, 2 × their worst but at least 4 and at most 8 codes,
+//! before the bad clips are judged under it (§7.4); ffprobe cross-checks the parser on every clip.
+//! The job shows nothing on any screen and keeps no display on.
 //!
 //! The outputs: `corpus\` (the clips, their expect files and reports, `logs\`, `manifest.json`
 //! and `corpus-report.json`, which holds the limit, the good clips' bars PSNR floor and line
@@ -45,6 +45,9 @@ pub const CORPUS: &str = "corpus";
 /// `kairo-verify corpus check`'s judgement, in [`CORPUS`].
 pub const CORPUS_REPORT: &str = "corpus-report.json";
 
+/// What kairo-verify writes last into [`CORPUS`]: a folder without it holds no whole corpus.
+pub const MANIFEST: &str = "manifest.json";
+
 /// The least free space for the logs folder: an AMF clip of 30 s is about 100 MB, the corpus
 /// about 2.5 GB, and with its intermediates up to about 3.5 GB while it builds (an estimate); the
 /// PC must not fill up.
@@ -63,7 +66,7 @@ pub const STALL_S: u32 = 300;
 /// A phase of `corpus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    /// Folder, pruning, disk, FFmpeg, the programs, the adapter.
+    /// Folder, disk, FFmpeg, the programs, the adapter, pruning.
     Setup,
     /// `kairo-verify corpus build`.
     Build,
@@ -95,10 +98,9 @@ impl Phase {
     }
 }
 
-/// What one preset makes and checks, as kairo-verify's recipes have it (README §7.1–7.3):
-/// 1080p60's twelve pictures, each one AMF session, and Media Foundation's for `bframes` should
-/// AMF make no B-frames; its 27 clips, all but `good-1440p60`, two of them good; and 1440p60's
-/// one session and good clip.
+/// What one preset makes and checks, as kairo-verify's recipes have it (README §7.1–7.3; its test
+/// `presets_choose_the_clips` counts them): 1080p60's twelve videos, one AMF session each, and its
+/// 27 clips, all but `good-1440p60`, two of them good; and 1440p60's one session and good clip.
 struct Budget {
     sessions: u32,
     session_s: u32,
@@ -109,7 +111,7 @@ struct Budget {
 fn budget(preset: Output) -> Budget {
     match preset {
         Output::P1080 => Budget {
-            sessions: 13,
+            sessions: 12,
             session_s: 60,
             clips: 27,
             good: 2,
@@ -121,6 +123,11 @@ fn budget(preset: Output) -> Budget {
             good: 1,
         },
     }
+}
+
+/// The AMF sessions a build of `presets` runs.
+pub fn session_count(presets: &[Output]) -> usize {
+    presets.iter().map(|&p| budget(p).sessions as usize).sum()
 }
 
 /// The build's fixed share: FFmpeg's probes, the WAVs, the hashes and the manifest.
@@ -233,12 +240,12 @@ pub struct Ended {
     pub stalled: bool,
 }
 
-/// What the build's end means: a hang, a read-back that failed (an AMF session's log lacks a
-/// line, `readback_failed`, while FFmpeg itself didn't fail: kairo-verify's last message,
-/// `message`, says which), or kairo-verify's own exit. A failed read-back stops the run before
-/// the corpus is judged (README §8.5), as the capture's does, even after a build that ended 0:
-/// kairo-verify checks the same lines, so the two disagreeing is itself a reason to trust
-/// nothing.
+/// What the build's end means: a hang, a read-back that failed (`readback_failed`: an AMF
+/// session's log is missing, can't be read or lacks a line, [`sessions`], while FFmpeg itself
+/// didn't fail: kairo-verify's last message, `message`, says which), or kairo-verify's own exit. A
+/// failed read-back stops the run before the corpus is judged (README §8.5), as the capture's
+/// does, even after a build that ended 0: kairo-verify checks the same lines, so the two
+/// disagreeing is itself a reason to trust nothing.
 pub fn build_outcome(
     ended: Ended,
     message: Option<&str>,
@@ -256,7 +263,7 @@ pub fn build_outcome(
     match ended.code {
         Some(0 | 3) if readback_failed && !ffmpeg_failed => Err(Outcome::new(
             exit::READBACK,
-            "an AMF session's log lacks a line the read-back needs: nothing is verified",
+            "an AMF session's log is missing, unreadable or lacks a line: nothing is verified",
         )),
         Some(0) => Ok(()),
         Some(3) if ffmpeg_failed => fail("FFmpeg failed in the corpus build: did AMF open?"),
@@ -302,12 +309,11 @@ pub fn check_outcome(ended: Ended, report: Option<&Value>) -> Result<(), Outcome
 }
 
 /// The AMF sessions' logs to read back, among the names in the corpus's `logs\`:
-/// `<video>-h264_amf.log` but `bframes`', whose AMF session may fail by design and fall back to
-/// Media Foundation (README §7.3).
+/// `<video>-h264_amf.log`.
 pub fn amf_session_logs(names: &[String]) -> Vec<String> {
     let mut logs: Vec<String> = names
         .iter()
-        .filter(|n| n.ends_with("-h264_amf.log") && !n.starts_with("bframes-"))
+        .filter(|n| n.ends_with("-h264_amf.log"))
         .cloned()
         .collect();
     logs.sort();
@@ -318,37 +324,55 @@ pub fn amf_session_logs(names: &[String]) -> Vec<String> {
 /// adapter that drives the monitor.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Sessions {
+    /// The AMF sessions the presets take, after a build that ended well. One that stopped ran
+    /// fewer, and its own exit says so.
+    pub expected: Option<usize>,
     /// The AMF sessions whose logs were read.
     pub logs: usize,
-    /// Those whose log lacks a line, or says something it mustn't.
+    /// Those whose log can't be read, lacks a line, or says something it mustn't.
     pub failed: usize,
-    /// The problems found, by id, each once.
+    /// The problems found, by id, each once: `ffmpeg_log`'s, `log_unreadable`, and
+    /// `session_count` when the logs aren't as many as the sessions expected.
     pub problems: Vec<&'static str>,
     /// AMF's lines about B-frames: recorded, never fatal at `bf=0` (README §7.2).
     pub bframe_warnings: usize,
 }
 
-/// Checks the AMF sessions' `logs` against the adapter at `adapter_index`, which must be
-/// `device`; also returns the vendor:device they name (a PC detail, for `harness.json`) and
-/// whether every one names `device`.
+/// Checks the AMF sessions' `logs` (`None`: one that can't be read) against the adapter at
+/// `adapter_index`, which must be `device`, and their number against `expected`; also returns the
+/// vendor:device they name (a PC detail, for `harness.json`) and whether every one read names
+/// `device`. The read-back failed if any problem is listed.
 pub fn sessions(
-    logs: &[String],
+    logs: &[Option<String>],
+    expected: Option<usize>,
     adapter_index: u32,
     device: &str,
 ) -> (Sessions, Option<String>, Option<bool>) {
-    let mut out = Sessions::default();
+    let mut out = Sessions {
+        expected,
+        ..Sessions::default()
+    };
+    let mut note = |id| {
+        if !out.problems.contains(&id) {
+            out.problems.push(id);
+        }
+    };
+    if expected.is_some_and(|n| n != logs.len()) {
+        note("session_count");
+    }
     let (mut named, mut all_match) = (None, true);
     for log in logs {
+        let Some(log) = log else {
+            out.failed += 1;
+            note("log_unreadable");
+            continue;
+        };
         let check = ffmpeg_log::check(log, adapter_index, device, false);
         out.logs += 1;
         if !check.ok() {
             out.failed += 1;
         }
-        for problem in &check.problems {
-            if !out.problems.contains(&problem.id()) {
-                out.problems.push(problem.id());
-            }
-        }
+        check.problems.iter().for_each(|p| note(p.id()));
         out.bframe_warnings += check.bframe_warnings;
         all_match &= check
             .log_device
@@ -411,7 +435,7 @@ pub struct CorpusFacts {
     pub clips: usize,
     /// Those that don't behave, by file name.
     pub misbehaving: Vec<String>,
-    /// The clips no encoder could make, by file name.
+    /// The clips the encoder couldn't make, by file name.
     pub missing: Vec<String>,
     /// The line-error limit it judged with, in codes.
     pub lines_limit_codes: Option<f64>,
@@ -678,8 +702,8 @@ mod tests {
     #[test]
     fn the_limits_fit_the_job() {
         // tools/mac/pc writes these max_seconds; change both together.
-        assert_eq!(max_seconds(&BOTH), 2_300);
-        assert_eq!(max_seconds(&[Output::P1080]), 2_110);
+        assert_eq!(max_seconds(&BOTH), 2_240);
+        assert_eq!(max_seconds(&[Output::P1080]), 2_050);
         assert_eq!(max_seconds(&[Output::P1440]), 380);
         // pc's own table holds the same numbers, so a limit changed here alone fails this test
         // instead of a job that kairo-devrun stops before the harness's own limits.
@@ -699,7 +723,7 @@ mod tests {
             assert!(STALL_S < build_limit_s(presets) / 3);
             assert!(STALL_S < check_limit_s(presets) / 2);
         }
-        assert_eq!((build_limit_s(&BOTH), check_limit_s(&BOTH)), (1_240, 990));
+        assert_eq!((build_limit_s(&BOTH), check_limit_s(&BOTH)), (1_180, 990));
         assert_eq!(Phase::Setup.limit_s(&BOTH), 5);
         assert_eq!(Phase::ALL.map(Phase::name), ["setup", "build", "check"]);
     }
@@ -849,20 +873,24 @@ Output #0, mp4, to 'v-good.mp4':
         assert_eq!(
             amf_session_logs(&names),
             [
+                "bframes-h264_amf.log",
                 "good-h264_amf.log",
                 "high-h264_amf.log",
                 "judder-h264_amf.log"
             ]
         );
-        let good = SESSION.to_owned();
-        let (s, named, matches) = sessions(&[good.clone(), good.clone()], 1, "ABCD:1234");
+        let good = Some(SESSION.to_owned());
+        let (s, named, matches) = sessions(&[good.clone(), good.clone()], Some(2), 1, "ABCD:1234");
         assert_eq!((s.logs, s.failed, s.problems.len()), (2, 0, 0));
         assert_eq!((named.as_deref(), matches), (Some("abcd:1234"), Some(true)));
         // One session on another adapter, one with an option unused: each problem once.
-        let other = SESSION.replace("abcd:1234", "abcd:9999");
-        let unused = format!("{SESSION}Codec AVOption x (y) has not been used for any stream.\n");
+        let other = Some(SESSION.replace("abcd:1234", "abcd:9999"));
+        let unused = Some(format!(
+            "{SESSION}Codec AVOption x (y) has not been used for any stream.\n"
+        ));
         let (s, _, matches) = sessions(
             &[good.clone(), other, unused.clone(), unused],
+            None,
             1,
             "abcd:1234",
         );
@@ -870,7 +898,7 @@ Output #0, mp4, to 'v-good.mp4':
         assert_eq!(s.problems, ["adapter_mismatch", "unused_option"]);
         assert_eq!(matches, Some(false));
         // No log, no verdict on the adapter.
-        assert_eq!(sessions(&[], 1, "abcd:1234").2, None);
+        assert_eq!(sessions(&[], None, 1, "abcd:1234").2, None);
         // The good clips' sessions are the ones kairo-verify names.
         assert_eq!(
             GOOD_SESSIONS.map(|(clip, log, _)| (clip, log)),
@@ -883,11 +911,34 @@ Output #0, mp4, to 'v-good.mp4':
         assert_eq!(clip_report("good-1440p60.mp4"), "good-1440p60.report.json");
     }
 
+    #[test]
+    fn every_amf_session_must_leave_a_log_that_reads() {
+        assert_eq!(session_count(&BOTH), 13);
+        assert_eq!(session_count(&[Output::P1080]), 12);
+        assert_eq!(session_count(&[Output::P1440]), 1);
+        let good = [Some(SESSION.to_owned())];
+        // A build that ended well ran every session: a log too few is a problem, whatever the
+        // others say.
+        let (s, _, matches) = sessions(&good, Some(2), 1, "abcd:1234");
+        assert_eq!((s.expected, s.logs, s.failed), (Some(2), 1, 0));
+        assert_eq!(s.problems, ["session_count"]);
+        assert_eq!(matches, Some(true));
+        // So is one that can't be read, which says nothing of the adapter.
+        let one_unread = [good[0].clone(), None];
+        let (s, _, matches) = sessions(&one_unread, Some(2), 1, "abcd:1234");
+        assert_eq!((s.logs, s.failed), (1, 1));
+        assert_eq!(s.problems, ["log_unreadable"]);
+        assert_eq!(matches, Some(true));
+        // A build that stopped ran fewer: its own exit says why.
+        let (s, ..) = sessions(&good, None, 1, "abcd:1234");
+        assert!(s.problems.is_empty());
+    }
+
     fn corpus_report() -> Value {
         json!({"kairo_corpus_report": 1, "tool": "kairo-verify 0.1.0", "encoder": "h264_amf",
                "ffmpeg": "n9.0.2-17-g2a571b6068", "presets": ["1080p60", "1440p60"],
                "decoder": "linked",
-               "lines": {"limit_codes": 6.0, "source": "max(4, 2 × the worst good clip)",
+               "lines": {"limit_codes": 6.0, "source": "2 × the worst good clip",
                          "worst_good_codes": 3.0},
                "complete": true, "pass": false,
                "clips": [{"file": "good-1080p60.mp4", "verdict": "pass", "failed": [], "problems": []},
@@ -953,7 +1004,7 @@ Output #0, mp4, to 'v-good.mp4':
             message: Some(r"kairo-verify: C:\Users\someone\x".to_owned()),
             ..StepFacts::default()
         });
-        r.sessions = Some(sessions(&[SESSION.to_owned()], 1, "abcd:1234").0);
+        r.sessions = Some(sessions(&[Some(SESSION.to_owned())], None, 1, "abcd:1234").0);
         r.corpus = corpus_facts(&corpus_report());
         let r2 = json!({"kairo_verify": 1, "checks": []});
         r.set_readback(vec![clip_readback(
@@ -1032,7 +1083,7 @@ Output #0, mp4, to 'v-good.mp4':
             (value["kairo_harness"].clone(), value["verb"].clone()),
             (json!(1), json!("corpus"))
         );
-        assert_eq!(value["phases"][1]["limit_s"], 1_240);
+        assert_eq!(value["phases"][1]["limit_s"], 1_180);
         assert_eq!(value["request"]["presets"], json!(["1080p60", "1440p60"]));
         assert_eq!(value["ffmpeg"]["licence"], "LGPL");
         assert_eq!(value["corpus"]["misbehaving"], json!(["bars.mp4"]));

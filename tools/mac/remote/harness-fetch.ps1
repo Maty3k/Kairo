@@ -138,14 +138,34 @@ if ($Pc['Logs']) {
     $names = @('harness.json', 'verify.json', 'verify.txt', 'testbed.log', 'ffmpeg.log', 'tone.log', 'testbed.err', 'tone.err', 'verify.err')
     $elsewhere = @{}
     if ($corpusRun) {
-        $names = @('harness.json', 'corpus-report.json', 'build.out', 'build.err', 'check.out', 'check.err', 'ffmpeg.log')
+        $sessions = @('good-h264_amf.log', 'high-h264_amf.log')
+        $names = @('harness.json', 'corpus-report.json', 'build.out', 'build.err', 'check.out', 'check.err', 'ffmpeg.log') + $sessions
         $corpus = Join-Path $folder 'corpus'
+        $logs = Join-Path $corpus 'logs'
         $elsewhere['corpus-report.json'] = Join-Path $corpus 'corpus-report.json'
-        # FFmpeg writes a log for each of the build's steps, one step at a time, and the build stops at
-        # the one that fails. So the newest log is the one that says why.
-        $last = Get-ChildItem -LiteralPath (Join-Path $corpus 'logs') -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch '^[A-Za-z0-9_-]{1,80}\.log\z' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
-        if ($null -ne $last) { $elsewhere['ffmpeg.log'] = $last.FullName }
+        # The AMF sessions of the good clips, 1080p60's and 1440p60's: their traces are the ones README
+        # section 8.5 step 3 wants, and what there is to read when no clip says where to look.
+        foreach ($name in $sessions) { $elsewhere[$name] = Join-Path $logs $name }
+        # ffmpeg.log is the log that says why, if one does. FFmpeg writes one for each of the build's
+        # steps, one step at a time, and kairo-verify writes the manifest last. So without a manifest the
+        # build stopped, and the newest log is the failed step's. With one the corpus was judged, and the
+        # log is the encoder session's that the report names for the first clip that misbehaved.
+        $why = ''
+        if ([IO.File]::Exists((Join-Path $corpus 'manifest.json'))) {
+            $report = $null
+            try { $report = Read-JsonText (Read-SharedText $elsewhere['corpus-report.json'] 1048576) } catch { $report = $null }
+            foreach ($clip in @(Get-Field $report 'clips')) {
+                if (@(Get-Field $clip 'problems').Count -eq 0) { continue }
+                if ([string](Get-Field $clip 'session_log') -cnotmatch '^logs/([A-Za-z0-9_-]{1,80}\.log)\z') { continue }
+                $why = $Matches[1]
+                break
+            }
+        } else {
+            $last = Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -cmatch '^[A-Za-z0-9_-]{1,80}\.log\z' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+            if ($null -ne $last) { $why = $last.Name }
+        }
+        if ($why.Length -gt 0) { $elsewhere['ffmpeg.log'] = Join-Path $logs $why }
     }
     if ($probeRun) {
         $names = @('harness.json', $Trace, 'probe.json', 'caps.json', 'testbed.log', 'testbed.err', 'probe.err', 'caps.err')
@@ -155,7 +175,7 @@ if ($Pc['Logs']) {
         $step = ''
         if ($elsewhere.ContainsKey($name)) {
             $path = $elsewhere[$name]
-            if ($name -ceq 'ffmpeg.log') { $step = $last.Name + ', ' }
+            if ($name -ceq 'ffmpeg.log') { $step = $why + ', ' }
         }
         if (-not (Assert-Fresh $path $name)) { continue }
         $stream = $null
