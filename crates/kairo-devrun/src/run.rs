@@ -13,7 +13,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,8 @@ const LOOK: Duration = Duration::from_millis(stops::LOOK_EVERY_MS);
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a result waits for ended processes to be gone. One that is stuck in a driver never is.
 const GONE: Duration = Duration::from_secs(2);
+/// How long the result of a stopped job waits for its program to end, for the same reason.
+const ENDS: Duration = Duration::from_secs(10);
 
 /// Runs the job in `job_file` and writes its result. Exit code 0 when a result was written.
 pub fn main(layout: &Layout, job_file: &str) -> ExitCode {
@@ -426,9 +428,27 @@ fn supervise(
             if let Some(why) = why {
                 add_note(layout, &job.id, &format!("stopped the job: {why}"));
             }
-            return Ok((reason, child.wait().ok().map(exit_code)));
+            let code = wait_for_end(&mut child, ENDS).unwrap_or_else(|| {
+                let message = "the program is stopped but hasn't ended: it may be stuck in a \
+                               driver, and then only a restart of the PC ends it";
+                add_note(layout, &job.id, message);
+                ABORT_EXIT_CODE
+            });
+            return Ok((reason, Some(code)));
         }
         thread::sleep(POLL);
+    }
+}
+
+/// Waits until `child` has ended, but at most `limit`, and gives its exit code.
+fn wait_for_end(child: &mut Child, limit: Duration) -> Option<u32> {
+    let until = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(exit_code(status)),
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => return None,
+        }
     }
 }
 
@@ -940,6 +960,27 @@ mod tests {
         }
         // The job wasn't stopped, so nothing says that it was.
         assert_eq!(errors(&layout, "game"), "");
+    }
+
+    /// No test can get a program stuck in a driver, so this one just isn't stopped.
+    #[test]
+    fn a_program_that_does_not_end_holds_no_result_up() {
+        let mut child = Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let limit = Duration::from_millis(300);
+        let began = Instant::now();
+        let running = wait_for_end(&mut child, limit);
+        let took = began.elapsed();
+        child.kill().unwrap();
+        assert_eq!(running, None);
+        assert!(took >= limit && took < limit * 10, "{took:?}");
+        // Once it ends there is no need to wait any longer.
+        let began = Instant::now();
+        assert!(wait_for_end(&mut child, 100 * limit).is_some());
+        assert!(began.elapsed() < 10 * limit, "{:?}", began.elapsed());
     }
 
     #[test]
