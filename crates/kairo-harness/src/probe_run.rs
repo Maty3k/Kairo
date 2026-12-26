@@ -437,7 +437,7 @@ pub(crate) mod tests {
 
     impl Run {
         pub(crate) fn new(id: &str, name: &str, monitor: &str, seconds: u32) -> Run {
-            let logs = format!("kairo-harness-{name}-{}", std::process::id());
+            let logs = format!("kairo-harness-probe-{name}-{}", std::process::id());
             let logs = std::env::temp_dir().join(logs);
             fs::create_dir_all(&logs).unwrap();
             Run {
