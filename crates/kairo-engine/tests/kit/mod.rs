@@ -8,6 +8,8 @@
 //! [`Show::pictures`], [`Show::game`] and [`Show::microphone`] give it as it happens, the way
 //! Windows would. [`Show::painter`] and [`Show::heard`] give any part of it at once.
 
+use std::fs::File;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::thread;
 use std::time::Duration;
@@ -26,6 +28,9 @@ use kairo_engine::parts::{OpenPictures, Pictures};
 use kairo_gpu::{Gpu, Shape};
 use kairo_testbed::draw::{self, Format};
 use kairo_testbed::{Canvas, Painting};
+use kairo_verify::decode::linked::Linked;
+use kairo_verify::profile::{Plan, Press, Profile};
+use kairo_verify::{Report, check_with, expect};
 use kairo_window::platform::now_hns;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
@@ -74,6 +79,12 @@ impl Show {
     fn frame_from(&self, t_hns: i64) -> u64 {
         let since = (t_hns - self.start_hns).max(0) * i64::from(FPS);
         (since as u64).div_ceil(HNS_PER_SECOND as u64)
+    }
+
+    /// The picture that is on the screen at `t_hns`.
+    pub fn frame_at(&self, t_hns: i64) -> u64 {
+        let since = (t_hns - self.start_hns).max(0) * i64::from(FPS);
+        (since / HNS_PER_SECOND) as u64
     }
 
     /// Its pictures, from the moment they are opened. They can be opened again.
@@ -188,6 +199,51 @@ impl Show {
         let text = format!("{TESTBED_LOG_HEADER}\n{}", header.line().unwrap());
         TestbedLog::parse(&lines.fold(text, |text, line| text + &line)).unwrap()
     }
+}
+
+/// What `kairo-verify` says of a 30-second clip of `show`: the M3 gate, with each sound on its own
+/// track. The clip answers a press at `pressed_hns`, and the show has gone on until `until_hns`.
+pub fn judged(show: &Show, clip: &Path, pressed_hns: i64, until_hns: i64) -> Report {
+    let here = |tone: Tone, title: &str| match (tone, title) {
+        (Tone::Game, "Mix" | "Game") | (Tone::Mic, "Mix" | "Mic") => expect::Tone::Present,
+        _ => expect::Tone::Absent,
+    };
+    let track = |(title, channels): (&str, u16)| expect::Track {
+        title: title.to_owned(),
+        channels,
+        default: title == "Mix",
+        tones: [
+            ("game", Tone::Game),
+            ("voice", Tone::Voice),
+            ("mic", Tone::Mic),
+        ]
+        .map(|(name, tone)| (name.to_owned(), here(tone, title)))
+        .into(),
+    };
+    let expect = expect::Expect {
+        kairo_expect: expect::VERSION,
+        pattern: Some(1),
+        size: Some([show.size.width(), show.size.height()]),
+        fps: FPS,
+        source_hz: Some(FPS),
+        seconds: 30,
+        run_tag: Some(show.options.run_tag.into()),
+        hdr: None,
+        trim: None,
+        cabac: None,
+        tracks: [("Mix", 2), ("Game", 2), ("Mic", 1)].map(track).into(),
+    };
+    let press = Press {
+        at_hns: pressed_hns,
+        seconds: 30,
+        shortened: false,
+    };
+    let plan = Plan::new(Profile::Engine, true, Some(expect));
+    let mut plan = plan.and_then(|plan| plan.with_press(press)).unwrap();
+    plan.testbed_log = Some(show.log(until_hns));
+    let mut decoder = Linked::new(clip);
+    let mut file = File::open(clip).unwrap();
+    check_with(&mut file, "clip.mp4", &plan, Some(&mut decoder))
 }
 
 /// `tone`'s beep `t` seconds after the first picture.

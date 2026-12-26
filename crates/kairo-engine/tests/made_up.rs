@@ -6,6 +6,7 @@
 // clippy.toml allows this in tests, but Clippy doesn't count the tests' helpers here as such.
 #![allow(clippy::unwrap_used)]
 
+#[expect(dead_code, reason = "test A, with the whole recorder, uses the rest")]
 mod kit;
 
 use kairo_audio::Event;
