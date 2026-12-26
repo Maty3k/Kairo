@@ -106,6 +106,7 @@ RULES = {
         'CreateProcess ShellExecute WinExec LoadModule SHCreateProcessAsUser ProcessStartInfo',
         [r'\bCommand\s*::\s*new\b', r'\bCommand\s+as\b', r'\bProcess\.Start\b'],
         allowed_in=[
+            'crates/kairo-cli/tests/engine.rs',         # kairo-cli, the mock engine and cargo
             'crates/kairo-devrun/src/run.rs',           # the job
             'crates/kairo-devrun/src/spawn.rs',         # kairo-hello and the watcher
             'crates/kairo-devrun/tests/desktop/main.rs',  # kairo-devrun, itself and powercfg

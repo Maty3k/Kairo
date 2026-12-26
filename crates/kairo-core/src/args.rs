@@ -2,13 +2,14 @@
 //! Command lines of `kairo-devrun` and `kairo-cli` (docs/PLAN.md §3.1, M0 contract).
 
 use crate::hello;
+use crate::ring::MAX_CLIP_SECONDS;
 
 /// `kairo-devrun` usage.
 pub const DEVRUN_USAGE: &str =
     "usage: kairo-devrun run [--job PATH] | watch | ensure | engine | --version | --help";
 /// `kairo-cli` usage.
-pub const CLI_USAGE: &str =
-    "usage: kairo-cli ping [--pipe NAME] | keys [--pipe NAME] | --version | --help";
+pub const CLI_USAGE: &str = "usage: kairo-cli status | save --length SECONDS | shutdown | \
+    ping [--pipe NAME] | keys [--pipe NAME] | --version | --help";
 
 /// What `kairo-devrun` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,15 @@ pub enum DevrunCommand {
 /// What `kairo-cli` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
+    /// `status`: call `engine.status`.
+    Status,
+    /// `save --length SECONDS`: call `clip.save` and wait for the clip.
+    Save {
+        /// The clip's length, from 1 to [`MAX_CLIP_SECONDS`].
+        seconds: u32,
+    },
+    /// `shutdown`: call `engine.shutdown`.
+    Shutdown,
     /// `ping [--pipe NAME]`: call `engine.hello`.
     Ping {
         /// Bare pipe name, e.g. `kairo-hello`.
@@ -91,6 +101,11 @@ pub fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
         return Err(CLI_USAGE.to_owned());
     };
     match command.as_str() {
+        "status" if rest.is_empty() => Ok(CliCommand::Status),
+        "save" => Ok(CliCommand::Save {
+            seconds: parse_length(rest)?,
+        }),
+        "shutdown" if rest.is_empty() => Ok(CliCommand::Shutdown),
         "ping" => Ok(CliCommand::Ping {
             pipe: parse_pipe_option(rest)?,
         }),
@@ -100,6 +115,21 @@ pub fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
         "--version" | "-V" | "version" if rest.is_empty() => Ok(CliCommand::Version),
         "--help" | "-h" | "help" if rest.is_empty() => Ok(CliCommand::Help),
         other => Err(format!("unknown command `{other}`; {CLI_USAGE}")),
+    }
+}
+
+fn parse_length(rest: &[String]) -> Result<u32, String> {
+    let value = match rest {
+        [flag, value] if flag == "--length" => Some(value.as_str()),
+        [flag] => flag.strip_prefix("--length="),
+        _ => None,
+    };
+    let value = value.ok_or_else(|| format!("`save` needs --length SECONDS; {CLI_USAGE}"))?;
+    match value.parse() {
+        Ok(seconds @ 1..=MAX_CLIP_SECONDS) => Ok(seconds),
+        _ => Err(format!(
+            "bad length `{value}`: a clip has 1 to {MAX_CLIP_SECONDS} seconds"
+        )),
     }
 }
 
@@ -178,8 +208,22 @@ mod tests {
             })
         );
         assert_eq!(parse_cli(&args("--version")), Ok(CliCommand::Version));
+        assert_eq!(parse_cli(&args("status")), Ok(CliCommand::Status));
+        assert_eq!(parse_cli(&args("shutdown")), Ok(CliCommand::Shutdown));
+        for (line, seconds) in [("save --length 1", 1), ("save --length=300", 300)] {
+            assert_eq!(parse_cli(&args(line)), Ok(CliCommand::Save { seconds }));
+        }
         for bad in [
             "",
+            "status now",
+            "shutdown --length 30",
+            "save",
+            "save 30",
+            "save --length",
+            "save --length 0",
+            "save --length 301",
+            "save --length=30s",
+            "save --length 30 --length 60",
             "ping --pipe",
             r"ping --pipe \\host\pipe\x",
             "ping x",

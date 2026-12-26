@@ -1,6 +1,6 @@
 [package]
 name = "kairo-cli"
-description = "Talks to Kairo's named pipes from an SSH session (M0: the hello probe)."
+description = "Talks to the running engine over its named pipe, typically from an SSH session (and to M0's hello probe)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

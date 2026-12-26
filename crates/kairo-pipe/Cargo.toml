@@ -22,5 +22,10 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",       # GetCurrentProcess, OpenProcessToken
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Win32_System_Pipes", # what a pipe's other end may do as its client
+] }
+
 [lints]
 workspace = true
