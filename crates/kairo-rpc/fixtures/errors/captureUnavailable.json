@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32007,
+    "message": "nothing can be captured",
+    "data": {
+      "kind": "captureUnavailable"
+    }
+  }
+}

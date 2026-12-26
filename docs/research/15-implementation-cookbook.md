@@ -85,11 +85,10 @@
 ```
 Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 ├─ Cargo.toml                 workspace, resolver "3", edition 2024, rust-version 1.95 (rusqlite_migration); rust-toolchain.toml = 1.99.1
-├─ .cargo/config.toml         [env] TS_RS_EXPORT_DIR = { value = "apps/ui/src/gen", relative = true }, TS_RS_LARGE_INT = "number"
 ├─ crates/
 │  ├─ kairo-core/             pure Rust, tested on the Mac: ring + cut planning, pacer maths, aligner, mixer/limiter/meters,
 │  │                          restart policy, game matching, settings, export size-fit
-│  ├─ kairo-rpc/              serde + ts-rs + schemars types, rpc_methods! registry, PROTOCOL_VERSION, codec(), pipe_name(), fixtures
+│  ├─ kairo-rpc/              the contract: serde types, the registry, PROTOCOL, fixtures; in its tests, ts-rs + schemars. No pipe, no tokio
 │  ├─ kairo-engine/           bin kairo-engine: control (default) | --media | --ensure | --shutdown | --open
 │  ├─ kairo-net/              the only crate with sockets (update check, Sentry transport)
 │  ├─ kairo-cli/  kairo-mock-engine/  kairo-verify/  kairo-testbed/  kairo-capture/  kairo-probes/  kairo-devrun/
@@ -125,7 +124,7 @@ Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 | `tokio` / `tokio-util` | 1.54.0 / 0.7.20 | `rt-multi-thread macros net io-util sync time process` / `codec` | MIT | pipes, runtime, framing |
 | `futures`, `bytes` | 0.3.34, 1.12.1 | — | MIT OR Apache-2.0, MIT | |
 | `serde` / `serde_json` | 1.0.230 / 1.0.157 | `derive` / `raw_value` | MIT OR Apache-2.0 | |
-| `ts-rs` / `schemars` | 12.0.1 / 1.2.3 | `serde-json-impl` / — | MIT | TS + JSON Schema from one registry |
+| `ts-rs` / `schemars` | 12.0.1 / 1.2.3 | — | MIT | TS + JSON Schema from one registry, in `kairo-rpc`'s tests only |
 | `tracing` / `-subscriber` / `-appender` / `-log` | 0.1.44 / 0.3.23 / 0.2.5 / 0.2.0 | subscriber: `env-filter fmt json registry` | MIT | logs; `tracing-log` bridges wasapi's `log` |
 | `file-rotate` | 0.8.0 | — | MIT | 10 × 10 MB rotation |
 | `sentry` | 0.49.3 | `default-features=false`, `backtrace contexts panic debug-images reqwest native-tls` | MIT | opt-in crash reports, EU |
@@ -664,13 +663,13 @@ Tests: each rule, what a player runs into (PC locked, game closed, lost sound, e
 
 ### 5.3 Save sequence
 
-1. T0 stamps QPC on `WM_HOTKEY` → `clip.save {qpc, lengthS, origin}` → media converts to a tick (`round((qpc − E) × fps / 10⁷)`). IPC latency never moves the clip.
+1. T0 stamps QPC on `WM_HOTKEY` → `clip.save {bindingId or lengthS, qpc}`, `qpc` in 100 ns units → media converts to a tick (`round((qpc − E) × fps / 10⁷)`). IPC latency never moves the clip.
 2. In one ring lock: `plan_cut`, then `pin(save, start_pts)`. Play the cue. An error means there is no footage at or before the key press.
 3. Wait until `ready(plan, now)`. Ask after each packet and on a timer, since a pause brings no packets; `now` is the clock's tick (`nearest_tick`), not the pacer's count, which stands still in a pause. This takes ~250 ms (the mixer runs 200 ms behind, the AAC encoder 43 to 64 ms more), and at most 3 s and a tick after `end_pts` if a stream has stopped.
-4. Under the ring lock: `snapshot(plan)`, which only adds references (~2 ms for 5 minutes at 120 fps, on the Mac); copy the epoch's `Parameters`. `unpin` on every way out, errors included. Each `filled` packet is 21 ms of missing sound: tell the player if it adds up. `StartGone` means the save forgot its pin.
+4. Under the ring lock: `snapshot(plan)`, which only adds references (~2 ms for 5 minutes at 120 fps, on the Mac); copy the epoch's `Parameters`. `unpin` on every way out, errors included. Each `filled` packet is 21 ms of missing sound: `clip.saved` gives it per track in `missingSound`, and says in `shortened` why a `truncated` or `end_truncated` clip is short. `StartGone` means the save forgot its pin.
 5. Rebase (`snapshot` does it): video `pts' = pts − K.pts` (duration 1 tick); audio `pts' = pts − a0` (first packet negative, second ≤ 0; duration 1024).
 6. Save thread (below normal): `write_clip` to `<library>\<Game>\.kairo-<ulid>.mp4.tmp` → `File::sync_all` → `std::fs::rename` to `YYYY-MM-DD_HH-MM-SS_<Game>.mp4`.
-7. Verify in-process (`avformat_open_input` + `find_stream_info`): duration, IDR at 0, track count, moov before mdat. On failure retry once from the snapshot; then error cue + `clip.failed`.
+7. Verify in-process (`avformat_open_input` + `find_stream_info`): duration, IDR at 0, track count, moov before mdat. On failure retry once from the snapshot; then error cue + `clip.failed {reason: badFile}`.
 8. Poster from the first IDR → DB row → `clip.saved`.
 
 What step 5 does in the file (`use_editlist=0` ⇒ `avoid_negative_ts` auto → make_zero **[RC]**): every stream shifts by the earliest dts (the audio pre-roll), movenc moves the video track's first sample to 0 and lengthens it (movenc.c:7282-7290), so video frame 0 shows for ≤42.7 ms longer and every later frame is exactly in sync with audio. No `elst` is written. Audio from the IDR on decodes bit-exactly (research 10's experiment). **[U]** confirm with testbed flash/beep: |offset| < 10 ms.
@@ -895,9 +894,9 @@ pub fn codec() -> LengthDelimitedCodec {               // u32 big-endian = Strea
 ```
 
 - User SID, not logon SID, on purpose: the same user's SSH session (session 0) runs `kairo-cli`. Don't add a deny ACE for NETWORK **[U]**. The Mac mock uses `tokio::net::UnixListener` in `std::env::temp_dir()` (per user).
-- Protocol: one JSON object per frame, no batches (`-32600`). `engine.hello` first (`protocol {major, minor}`, `features[]`, `safeMode`); major mismatch → `-32002`. Methods, notifications and errors `-32001…-32012`: plan §2.1 table. Long operations return `{jobId}`. Per-session outbound queue 256; `buffer.status` and `audio.levels` keep only the latest value; responses always wait.
+- Protocol: one JSON object per frame, no batches (`-32600`). `engine.hello` first (`protocol {major, minor}`, `features[]`, `safeMode`); major mismatch → `-32002`. Methods, notifications and errors `-32001…-32012`: `crates/kairo-rpc`, whose `Call::parse` reads a call and `Method::respond` answers it. Long operations return `{jobId}`. Per-session outbound queue 256; `buffer.status` and `audio.levels` keep only the latest value; responses always wait.
 - Media link: `tokio::process::Command` with piped stdin/stdout, `kill_on_drop(true)`, framed with `tokio::io::join(stdout, stdin)` and the same codec; assign the child to the Job Object. Heartbeat 1 s with progress counters; 10 s silence → external dump (`MiniDumpWriteDump`) + `TerminateProcess` + restart.
-- ts-rs: `TS_RS_LARGE_INT=number`; keep ints < 2^53. CI: `cargo test -p kairo-rpc && git diff --exit-code apps/ui/src/gen`.
+- Keep ints < 2^53. CI: `cargo test -p kairo-rpc` fails when the TypeScript or the JSON Schema isn't what the registry gives; `KAIRO_RPC_UPDATE=1` in front of it writes them.
 
 ### 7.5 Logging **[CK]**
 
@@ -994,6 +993,7 @@ async fn connect() -> std::io::Result<tokio::net::UnixStream> {
 }
 // then Framed::new(stream, kairo_rpc::codec()); request/response map, reconnect 0.25 → 5 s, handshake: research 12 §2.3
 ```
+- `kairo-rpc` has only the contract, so `current_user_sid`, `transport`, `pipe_name` and `codec` above need a home that the engine, `kairo-cli` and the interface share: the pipe server's task picks it (§11 row 2).
 - One allow-listed command `engine_call(method, params)`; method must be in `kairo_rpc::METHODS`; async commands taking `State<'_>` return `Result<_, E: Serialize>`.
 - Notifications: one event, `app.emit("engine:notification", {method, params})`. Event names allow only `[A-Za-z0-9-/:_]` **[RC]**. Connection state on `engine:state` (`connecting | connected | notRunning | accessDenied | incompatible`).
 - TanStack Query: `staleTime: Infinity`, retry queries once, never mutations; `export.start` carries a ULID `requestId`.
@@ -1134,7 +1134,7 @@ set -euo pipefail
 PC=${KAIRO_PC:-kairo-pc}; R='C:\kairo'; DATA='$env:LOCALAPPDATA\io.github.maty3k.kairo'
 r() { ssh "$PC" "$@"; }
 case "${1:-}" in
-  status) r "& $R\\builds\\current\\kairo-cli.exe call engine.status '{}'" ;;   # game, saveInFlight, userIdleMs [proposed]
+  status) r "& $R\\builds\\current\\kairo-cli.exe call engine.status '{}'" ;;   # game, savesInFlight; idle time: kairo-devrun watch
   sync)   idx=$(mktemp); cp .git/index "$idx"; GIT_INDEX_FILE="$idx" git add -A
           tree=$(GIT_INDEX_FILE="$idx" git write-tree); rm -f "$idx"
           sha=$(git commit-tree "$tree" -p HEAD -m "pc-sync $(date -u +%FT%TZ)")
@@ -1188,7 +1188,7 @@ Prerequisites (M0/M1, outside the exit-rule clock): Mac `cargo xwin check` of th
 
 | # | Task | Done when | Budget [E] |
 |---|---|---|---|
-| 1 | Workspace + `kairo-rpc` v0.1 (`engine.hello/status/shutdown`, `clip.save`, `clip.saved/failed`, `buffer.status`), codec, fixtures; frozen by day 2 | `cargo test -p kairo-rpc` on the Mac; ts-rs drift check clean; mock answers `engine.hello` | 0.5 d |
+| 1 | Workspace + `kairo-rpc` v0.1 (`engine.hello/status/shutdown`, `clip.save`, `clip.saved/failed`, `buffer.status`), fixtures; frozen by day 2. Done before M3 started, 2026-12-26 (#60) | `cargo test -p kairo-rpc` on the Mac; ts-rs drift check clean; mock answers `engine.hello` | 0.5 d |
 | 2 | Control shell: T0 window, tray stub, Alt+F8 via `RegisterHotKey`, pipe server, `kairo-cli` | over SSH `kairo-cli call engine.hello` reaches the task-launched engine; Alt+F8 logs a QPC stamp; a helper holding Alt+F8 → `InUse`; `GetSecurityInfo` SDDL equals the expected DACL | 1 d |
 | 3 | `GpuDevice` on the monitor's adapter + `GpuLock` + multithread protection | probe log: adapter LUID matches the output's, FL 11_1, `ID3D11VideoDevice` QI ok, `GetMultithreadProtected` true | 0.25 d |
 | 4 | WGC capture (M1's `wgc-probe` module): caps, consent status, interval rule + default read back, mailbox, GPU-thread consume, QPC pacer at 60 fps | testbed at 360 fps, 10 min: ≥99.5% fresh ticks, no gap >2 ticks, callback CPU <1%, no yellow border; HDR toggle swaps the pool ≤1 s | 0.5 d |

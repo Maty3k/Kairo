@@ -4,7 +4,9 @@
 //!
 //! It serves `kairo-engine.sock` in the per-user temp folder, or `--socket PATH`, with the
 //! engine's framing: one JSON-RPC 2.0 object per frame behind a 4-byte big-endian length, at
-//! most 1 MiB. Each connection starts with `engine.hello`; `engine.shutdown` stops the mock.
+//! most 1 MiB. It speaks the engine's contract (`crates/kairo-rpc`): each connection starts with
+//! `engine.hello`, `clip.save` is followed by `clip.saved`, or by `clip.failed` with
+//! `--fail-saves`, and `engine.shutdown` stops the mock. No file is written.
 //! Exit codes: 0 after `engine.shutdown`, 1 when it can't serve, 2 for a bad command line.
 //! On Windows it builds to a stub, since the PC runs the real engine.
 
@@ -22,8 +24,8 @@ fn main() -> ExitCode {
     use std::io::Write;
 
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let path = match parse_args(&args) {
-        Ok(Command::Serve(path)) => path,
+    let (path, fail_saves) = match parse_args(&args) {
+        Ok(Command::Serve { socket, fail_saves }) => (socket, fail_saves),
         Ok(Command::Version) => {
             let _ = writeln!(
                 std::io::stdout(),
@@ -50,11 +52,7 @@ fn main() -> ExitCode {
     // The file name only: the house rules keep raw paths out of output.
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let _ = writeln!(std::io::stderr(), "kairo-mock-engine: listening on {name}");
-    let engine = protocol::EngineInfo {
-        pid: std::process::id(),
-        started_at: kairo_core::time::now_utc(),
-    };
-    match server.run(&engine) {
+    match server.run(protocol::Engine::new(fail_saves)) {
         Ok(()) => {
             let _ = writeln!(std::io::stderr(), "kairo-mock-engine: shut down");
             ExitCode::SUCCESS
@@ -74,14 +72,18 @@ fn main() -> ExitCode {
 
 /// The command line's usage line.
 #[cfg(unix)]
-const USAGE: &str = "usage: kairo-mock-engine [--socket PATH] | --version | --help";
+const USAGE: &str = "usage: kairo-mock-engine [--socket PATH] [--fail-saves] | --version | --help";
 
 /// What the command line asks for.
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     /// Serve on this socket.
-    Serve(std::path::PathBuf),
+    Serve {
+        socket: std::path::PathBuf,
+        /// Every save ends in `clip.failed`.
+        fail_saves: bool,
+    },
     /// `--version`.
     Version,
     /// `--help`.
@@ -94,21 +96,32 @@ fn parse_args(args: &[std::ffi::OsString]) -> Result<Command, String> {
     use std::path::PathBuf;
 
     match args {
-        [] => Ok(Command::Serve(server::default_socket_path())),
-        [flag, path] if flag == "--socket" && !path.is_empty() => {
-            Ok(Command::Serve(PathBuf::from(path)))
-        }
-        [flag] if flag == "--version" || flag == "-V" => Ok(Command::Version),
-        [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
-        [flag] => match flag
-            .to_str()
-            .and_then(|flag| flag.strip_prefix("--socket="))
-        {
-            Some(path) if !path.is_empty() => Ok(Command::Serve(PathBuf::from(path))),
-            _ => Err(format!("unexpected `{}`; {USAGE}", flag.to_string_lossy())),
-        },
-        _ => Err(format!("bad arguments; {USAGE}")),
+        [flag] if flag == "--version" || flag == "-V" => return Ok(Command::Version),
+        [flag] if flag == "--help" || flag == "-h" => return Ok(Command::Help),
+        _ => {}
     }
+    let (mut socket, mut fail_saves) = (None, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--fail-saves" {
+            fail_saves = true;
+            continue;
+        }
+        let path = if arg == "--socket" {
+            args.next().map(PathBuf::from)
+        } else {
+            let arg = arg.to_str().and_then(|arg| arg.strip_prefix("--socket="));
+            arg.map(PathBuf::from)
+        };
+        match path {
+            Some(path) if !path.as_os_str().is_empty() => socket = Some(path),
+            _ => return Err(format!("bad argument `{}`; {USAGE}", arg.to_string_lossy())),
+        }
+    }
+    Ok(Command::Serve {
+        socket: socket.unwrap_or_else(server::default_socket_path),
+        fail_saves,
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -124,22 +137,28 @@ mod tests {
 
     #[test]
     fn parses_the_command_line() {
-        assert_eq!(
-            parse_args(&args("")),
-            Ok(Command::Serve(server::default_socket_path()))
-        );
-        assert!(server::default_socket_path().ends_with("kairo-engine.sock"));
-        let at = |path: &str| Ok(Command::Serve(PathBuf::from(path)));
-        assert_eq!(parse_args(&args("--socket /tmp/a.sock")), at("/tmp/a.sock"));
-        assert_eq!(parse_args(&args("--socket=/tmp/b.sock")), at("/tmp/b.sock"));
-        assert_eq!(parse_args(&args("--version")), Ok(Command::Version));
-        assert_eq!(parse_args(&args("-h")), Ok(Command::Help));
+        let serve = |socket: PathBuf, fail_saves| Ok(Command::Serve { socket, fail_saves });
+        let (default, at) = (server::default_socket_path, PathBuf::from);
+        assert!(default().ends_with("kairo-engine.sock"));
+        for (line, command) in [
+            ("", serve(default(), false)),
+            ("--fail-saves", serve(default(), true)),
+            ("--socket /tmp/a.sock", serve(at("/tmp/a.sock"), false)),
+            ("--socket=/tmp/b.sock", serve(at("/tmp/b.sock"), false)),
+            ("--fail-saves --socket /tmp/a", serve(at("/tmp/a"), true)),
+            ("--socket=/tmp/a --fail-saves", serve(at("/tmp/a"), true)),
+            ("--version", Ok(Command::Version)),
+            ("-h", Ok(Command::Help)),
+        ] {
+            assert_eq!(parse_args(&args(line)), command, "{line}");
+        }
         for bad in [
             "--socket",
             "--socket=",
             "--sockets /tmp/a",
             "serve",
             "--help --version",
+            "--fail-saves --help",
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad}");
         }
