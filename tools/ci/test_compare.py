@@ -333,8 +333,8 @@ def kv(**values):
     return ['@@KV %s=%s' % (key, encode(value)) for key, value in values.items()]
 
 
-class Pc(unittest.TestCase):
-    GAME = ['--game', 'MyGame.exe', '--owner-present']
+class StandIn(unittest.TestCase):
+    """A copy of tools/mac/pc with a stand-in for ssh. test_pc.py uses it too."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp()).resolve()
@@ -355,29 +355,43 @@ class Pc(unittest.TestCase):
         script.write_text(text)
         ssh.write_text(SSH % (sys.executable, str(self.root / 'tools/mac/remote')))
         ssh.chmod(0o755)
-        self.comparison = Comparison()
+        # What the PC answers to each script, call by call; the last answer stands for the rest.
         self.plan = {
             'harness-pre': [[kv(ir_replay='0', ir_dvr='0', ffmpeg_asset='test'), 0]],
             'run': [[kv(encoder_use={'kairo_encoder_usage': 1, 'video': [IDLE]}, started='2026-12-27T20:15:00.000Z',
                         job_exit='0', job_reason='exited'), 0]],
             'harness-events': [[[], 0]],
-            'harness-fetch': [[kv(result_exit='0', result_reason='exited', harness_json=self.comparison.report), 0]],
-            'harness-compare': [[kv(stats=self.comparison.document()), 0]],
         }
 
     def pc(self, *args):
-        """pc harness compare: its exit code, what it printed, and its calls to the PC."""
+        """Runs pc: its exit code, what it printed, and its calls to the PC."""
         (self.root / 'plan.json').write_text(json.dumps(self.plan))
         (self.root / 'calls.json').write_text('[]')
-        done = subprocess.run([self.root / 'tools/mac/pc', 'harness', 'compare', *args], stdin=subprocess.DEVNULL,
+        done = subprocess.run([self.root / 'tools/mac/pc', *args], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               env={**os.environ, 'KAIRO_PC_KEY': str(self.root / 'no-key'), 'TMPDIR': str(self.root)})
         return done.returncode, done.stdout, json.loads((self.root / 'calls.json').read_text())
 
     def kept(self):
-        """The folder of the only comparison so far."""
+        """The folder of the only run so far."""
         [folder] = (self.root / '.dogfood/harness').iterdir()
         return folder
+
+
+class Pc(StandIn):
+    GAME = ['--game', 'MyGame.exe', '--owner-present']
+
+    def setUp(self):
+        super().setUp()
+        self.comparison = Comparison()
+        self.plan.update({
+            'harness-fetch': [[kv(result_exit='0', result_reason='exited', harness_json=self.comparison.report), 0]],
+            'harness-compare': [[kv(stats=self.comparison.document()), 0]],
+        })
+
+    def pc(self, *args):
+        """pc harness compare."""
+        return super().pc('harness', 'compare', *args)
 
     def test_what_it_refuses_never_reaches_the_pc(self):
         for args, why in (

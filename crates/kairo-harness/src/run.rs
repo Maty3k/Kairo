@@ -729,10 +729,16 @@ impl Ctx<'_> {
     }
 }
 
-/// Deletes a file; false if it is still there after [`REAP`], held by another program.
-fn delete(path: &Path) -> bool {
+/// Deletes a file, or a folder with all that is in it; false if it is still there after [`REAP`],
+/// held by another program. A file in the folder that is held keeps no other.
+pub(crate) fn delete(path: &Path) -> bool {
     let deadline = Instant::now() + REAP;
-    while fs::remove_file(path).is_err() && path.exists() {
+    let folder = path.is_dir();
+    let remove = || match folder {
+        true => prune::remove_folder(path),
+        false => fs::remove_file(path),
+    };
+    while remove().is_err() && path.exists() {
         if Instant::now() >= deadline {
             return false;
         }
@@ -856,6 +862,7 @@ mod tests {
         assert_eq!(files(&dir), ["a.json"]);
         assert!(delete(&path) && !path.exists());
         assert!(delete(&path), "gone already");
-        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&path, "in a folder").unwrap();
+        assert!(delete(&dir) && !dir.exists());
     }
 }

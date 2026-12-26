@@ -10,6 +10,10 @@
 //! What the program leaves running gets [`GRACE`] to finish and is then ended, or at once if one of
 //! the stops above comes first. The result file is written atomically, so whoever polls for
 //! `<id>.result.json` never reads half a file.
+//!
+//! No clip of an engine run (`pc harness engine`) outlives it: the owner's microphone is in them.
+//! They go after its job, and what a crash or a sign-out left goes before the next job, whichever
+//! that is.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -152,7 +156,7 @@ fn program_name(cmd: &[String]) -> &str {
 /// the prefix count, so `harness-displays` is never pruned. The elevated side never deletes
 /// anything in the logs folder, which the owner's account can write (M1 contract, Builds), so this
 /// owner-side process does.
-const PRUNED: [(&str, usize); 7] = [
+const PRUNED: [(&str, usize); 8] = [
     ("build-", 10),
     ("cli-", 3),
     ("harness-", 5),
@@ -160,6 +164,7 @@ const PRUNED: [(&str, usize); 7] = [
     ("probe-", 5),
     ("sweep-", 5),
     ("compare-", 5),
+    (ENGINE, 5),
 ];
 
 /// Whether `id` is one of the timed jobs named `prefix` and a UTC stamp.
@@ -194,6 +199,54 @@ fn prune_logs(layout: &Layout, prefix: &str, keep: usize) {
         ] {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+/// The id prefix of the engine runs (`pc harness engine`), whose clips hold the owner's microphone.
+const ENGINE: &str = "engine-";
+
+/// Deletes the clips of the engine run `id`, and says whether there were any. `kairo-harness`
+/// deletes each once it is judged, but it can't once its job was stopped. All that is in their
+/// folder goes, whatever its name. It tries until `until`, since a stopped program may hold a file
+/// for a moment. Each file goes on its own first: one that is held then keeps no other.
+fn delete_clips(layout: &Layout, id: &str, until: Instant) -> io::Result<bool> {
+    let clips = format!(r"{}\{id}\clips", layout.logs_dir());
+    loop {
+        // Not through a link, which a junction is too.
+        if fs::symlink_metadata(&clips).is_ok_and(|clips| clips.is_dir()) {
+            for clip in fs::read_dir(&clips).into_iter().flatten().flatten() {
+                let _ = fs::remove_file(clip.path());
+            }
+        }
+        match fs::remove_dir_all(&clips) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if Instant::now() >= until => return Err(error),
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// Deletes the clips that earlier engine runs left, because the PC went down or the owner signed
+/// out before this process could.
+fn delete_leftover_clips(layout: &Layout) {
+    for run in fs::read_dir(layout.logs_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let real = run.file_type().is_ok_and(|kind| kind.is_dir());
+        let id = run.file_name().into_string().ok();
+        let Some(id) = id.filter(|id| real && timed(id, ENGINE)) else {
+            continue;
+        };
+        // Whatever holds one of them won't let go soon.
+        let message = match delete_clips(layout, &id, Instant::now()) {
+            Ok(false) => continue,
+            Ok(true) => format!("deleted the clips that {id} had left"),
+            Err(error) => format!("cannot delete the clips that {id} left: {error}"),
+        };
+        devlog::event(layout, "run", &message);
     }
 }
 
@@ -273,6 +326,7 @@ fn execute(layout: &Layout, job: &JobFile, eyes: Eyes) -> JobResult {
     let started_utc = time::now_utc();
     let _ = fs::create_dir_all(layout.logs_dir());
     let _ = fs::remove_file(layout.job_result_file(&job.id));
+    delete_leftover_clips(layout);
     for (prefix, keep) in PRUNED {
         if timed(&job.id, prefix) {
             prune_logs(layout, prefix, keep);
@@ -286,6 +340,15 @@ fn execute(layout: &Layout, job: &JobFile, eyes: Eyes) -> JobResult {
             (failure.reason, None)
         }
     };
+    // An engine that is stuck in a driver holds its clip for as long as it takes to end. `pc run`
+    // waits 30 s past the job's limit, which is enough for this and all that came before.
+    if timed(&job.id, ENGINE)
+        && let Err(error) = delete_clips(layout, &job.id, Instant::now() + ENDS)
+    {
+        let message = format!("cannot delete the clips: {error}");
+        add_note(layout, &job.id, &message);
+        devlog::event(layout, "run", &format!("job {}: {message}", job.id));
+    }
     let mut result = JobResult::new(&job.id, exit_code, reason, started_utc, time::now_utc());
     result.covers = extras.covers;
     result.leftovers_ended = extras.leftovers_ended;
@@ -527,6 +590,8 @@ fn write_result(layout: &Layout, result: &JobResult) -> io::Result<()> {
 mod tests {
     use super::*;
     use kairo_core::stops::Program;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
 
     fn layout(tag: &str) -> Layout {
         let root = std::env::temp_dir().join(format!("kairo-devrun-{tag}-{}", std::process::id()));
@@ -652,6 +717,7 @@ mod tests {
                 layout.job_result_file(&format!("probe-20261101-0000{n:02}")),
                 layout.job_result_file(&format!("sweep-20261101-0000{n:02}")),
                 layout.job_stdout_file(&format!("compare-20261101-0000{n:02}")),
+                layout.job_stderr_file(&format!("engine-20261101-0000{n:02}")),
                 layout.job_stdout_file(&format!("hello{n}")),
             ] {
                 fs::write(path, "x").unwrap();
@@ -676,14 +742,14 @@ mod tests {
                 "cli-20261101-000013.out.log"
             ]
         );
-        // Five harness runs are kept, five probe runs, sweeps and comparisons too, and `pc harness
+        // Five harness runs are kept, five of each other kind but corpus runs too, and `pc harness
         // displays`'s job is never pruned.
         let harness = left
             .iter()
             .filter(|n| n.starts_with("harness-2026"))
             .count();
         assert_eq!(harness, 5);
-        for kind in ["probe-", "sweep-", "compare-"] {
+        for kind in ["probe-", "sweep-", "compare-", "engine-"] {
             assert_eq!(left.iter().filter(|n| n.starts_with(kind)).count(), 5);
         }
         assert!(left.contains(&"harness-displays.result.json".to_owned()));
@@ -730,6 +796,188 @@ mod tests {
             "{:?}",
             begin.elapsed()
         );
+    }
+
+    /// Where the run `id` has its clips.
+    fn clips_of(layout: &Layout, id: &str) -> PathBuf {
+        Path::new(&layout.logs_dir()).join(id).join("clips")
+    }
+
+    /// What is in there, if it is there.
+    fn clips(layout: &Layout, id: &str) -> Option<Vec<String>> {
+        let clips = fs::read_dir(clips_of(layout, id)).ok()?;
+        let name = |clip: io::Result<fs::DirEntry>| clip.unwrap().file_name().into_string();
+        let mut names: Vec<String> = clips.map(|clip| name(clip).unwrap()).collect();
+        names.sort();
+        Some(names)
+    }
+
+    /// Opens a clip as FFmpeg and the C library open files: others may read and write it, but not
+    /// delete it.
+    fn hold(clip: &Path) -> io::Result<File> {
+        OpenOptions::new().read(true).share_mode(3).open(clip)
+    }
+
+    #[test]
+    fn an_engine_runs_clips_go_with_its_job() {
+        let layout = layout("clips");
+        for (id, seconds, reason, kept) in [
+            // Stopped while ping, a grandchild, still writes the clip.
+            ("engine-20261226-120000", 3, EndReason::Timeout, false),
+            ("engine-20261226-120001", 60, EndReason::Exited, false),
+            ("harness-20261226-120000", 60, EndReason::Exited, true),
+        ] {
+            let folder = clips_of(&layout, id);
+            let clip = folder.join("clip.mp4");
+            fs::create_dir_all(folder.parent().unwrap()).unwrap();
+            fs::write(folder.with_file_name("harness.json"), "{}").unwrap();
+            let pings = if seconds == 3 { 30 } else { 2 };
+            let (dir, file) = (folder.display(), clip.display());
+            let write = format!("md {dir} & ping -n {pings} 127.0.0.1 > {file}");
+            let mut there = false;
+            let result = execute(
+                &layout,
+                &job(id, &["cmd", "/c", &write], seconds),
+                &mut |job| {
+                    there |= clip.exists();
+                    clear(job)
+                },
+            );
+            assert_eq!(result.reason, reason, "{id}");
+            assert!(there, "{id}: it wrote no clip");
+            assert_eq!(folder.exists(), kept, "{id}");
+            assert!(folder.with_file_name("harness.json").exists(), "{id}");
+            assert_eq!(errors(&layout, id), "", "{id}");
+        }
+    }
+
+    #[test]
+    fn a_clip_that_something_still_holds_is_tried_again() {
+        let layout = layout("held");
+        let id = "engine-20261226-120002";
+        let clip = clips_of(&layout, id).join("clip.mp4");
+        fs::create_dir_all(clip.parent().unwrap()).unwrap();
+        fs::write(&clip, "clip").unwrap();
+        let held = hold(&clip).unwrap();
+        // Longer than an ended program takes to go, as when it is stuck in a driver.
+        let holder = thread::spawn(move || {
+            thread::sleep(2 * GONE);
+            drop(held);
+        });
+        execute(&layout, &job(id, &["cmd", "/c", "exit 0"], 60), &mut clear);
+        assert_eq!(clips(&layout, id), None);
+        assert_eq!(errors(&layout, id), "");
+        holder.join().unwrap();
+        assert!(!delete_clips(&layout, id, Instant::now()).unwrap());
+    }
+
+    #[test]
+    fn a_clip_that_stays_held_keeps_no_other_and_is_said() {
+        let layout = layout("stays");
+        let id = "engine-20261226-120003";
+        let folder = clips_of(&layout, id);
+        let clip = folder.join("b.mp4");
+        let three = "echo a>a.mp4& echo b>b.mp4& echo c>c.mp4& ping -n 4 127.0.0.1 >nul";
+        let write = format!("md {0} & cd /d {0} && ({three})", folder.display());
+        let mut held = None;
+        let result = execute(&layout, &job(id, &["cmd", "/c", &write], 60), &mut |job| {
+            if held.is_none() && folder.join("c.mp4").exists() {
+                held = hold(&clip).ok();
+            }
+            clear(job)
+        });
+        assert!(held.is_some(), "nothing held it");
+        assert_eq!(result.reason, EndReason::Exited);
+        assert_eq!(clips(&layout, id).unwrap(), ["b.mp4"]);
+        let errors = errors(&layout, id);
+        let said = "kairo-devrun: cannot delete the clips: ";
+        assert!(errors.starts_with(said), "{errors}");
+        let log = fs::read_to_string(layout.devrun_log_file()).unwrap();
+        assert!(log.contains(&format!("job {id}: cannot delete")), "{log}");
+    }
+
+    #[test]
+    fn what_a_crash_left_goes_before_the_next_job_whichever_that_is() {
+        let layout = layout("left-clips");
+        let [gone, held, notes, other] = [
+            "engine-20261226-120000",
+            "engine-20261226-120001",
+            "engine-notes",
+            "harness-20261226-120000",
+        ];
+        for id in [gone, held, notes, other] {
+            let folder = clips_of(&layout, id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.with_file_name("harness.json"), "{}").unwrap();
+            // The engine had kept one as damaged, and was still writing the last.
+            for name in ["a (damaged).mp4", "b.mp4", ".kairo-12-7-c.mp4.tmp"] {
+                fs::write(folder.join(name), "clip").unwrap();
+            }
+        }
+        // One that a player has open.
+        let open = hold(&clips_of(&layout, held).join("b.mp4")).unwrap();
+        let next = |id: &str| {
+            let result = execute(
+                &layout,
+                &job(id, &["cmd", "/c", "exit 0"], 60),
+                &mut |job| {
+                    // Before the program starts.
+                    assert_eq!(clips(&layout, gone), None);
+                    clear(job)
+                },
+            );
+            assert_eq!(result.exit_code, Some(0));
+            // It isn't this job's fault.
+            assert_eq!(errors(&layout, id), "");
+            fs::read_to_string(layout.devrun_log_file()).unwrap()
+        };
+        let log = next("hello");
+        assert_eq!(clips(&layout, held).unwrap(), ["b.mp4"]);
+        assert!(log.contains(&format!("deleted the clips that {gone} had left")));
+        let stays = format!("cannot delete the clips that {held} left: ");
+        assert!(log.contains(&stays), "{log}");
+        drop(open);
+        let log = next("cli-20261226-120000");
+        assert_eq!(clips(&layout, held), None);
+        assert!(log.contains(&format!("deleted the clips that {held} had left")));
+        // The rest of a run stays, and whatever isn't one's.
+        for id in [gone, held, notes, other] {
+            let report = clips_of(&layout, id).with_file_name("harness.json");
+            assert!(report.exists(), "{id}");
+        }
+        for id in [notes, other] {
+            assert_eq!(clips(&layout, id).unwrap().len(), 3, "{id}");
+        }
+    }
+
+    /// A folder that is a junction leads elsewhere, and what is there stays.
+    #[test]
+    fn nothing_is_deleted_beyond_a_junction() {
+        let layout = layout("junction");
+        let precious = Path::new(&layout.logs_dir()).join("precious");
+        let kept = precious.join("clips").join("keep.mp4");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "clip").unwrap();
+        let junction = |at: &Path, to: &Path| {
+            let cmd = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(at)
+                .arg(to)
+                .output();
+            assert!(cmd.unwrap().status.success());
+        };
+        // The clips' folder, a folder in it, and the run's own.
+        let ids = ["engine-20261226-120000", "engine-20261226-120001"];
+        let [first, second] = ids.map(|id| clips_of(&layout, id));
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        junction(&first, &precious.join("clips"));
+        fs::create_dir_all(&second).unwrap();
+        junction(&second.join("link"), &precious.join("clips"));
+        let run = Path::new(&layout.logs_dir()).join("engine-20261226-120002");
+        junction(&run, &precious);
+        delete_leftover_clips(&layout);
+        assert!(kept.exists());
+        assert!(!first.exists() && !second.exists());
     }
 
     #[test]
@@ -934,32 +1182,46 @@ mod tests {
     #[test]
     fn a_stop_after_the_program_ended_only_cuts_the_grace_short() {
         let layout = layout("left-stops");
-        let began = Instant::now();
-        let limit = execute(&layout, &job("limit", &LEAVES_ONE, 2), &mut clear);
-        assert!(began.elapsed() < Duration::from_secs(4), "{limit:?}");
-        // A game that comes up once the program, cmd, has ended.
-        let mut came_up = None;
-        let game = execute(&layout, &job("game", &LEAVES_ONE, 120), &mut |job| {
-            let ours = job.map_or_else(Vec::new, |job| job.process_ids().unwrap());
-            let mut running = platform::running_programs().unwrap();
-            running.retain(|program| ours.contains(&program.pid));
-            let runs = |name: &str| running.iter().any(|p| p.name.eq_ignore_ascii_case(name));
-            if runs("cmd.exe") || !runs("ping.exe") {
-                return clear(job);
-            }
-            came_up.get_or_insert_with(Instant::now);
-            game("cs2.exe")
-        });
-        let took = came_up.unwrap().elapsed();
-        assert!(took < Duration::from_secs(2), "{took:?}");
-        for result in [limit, game] {
-            assert_eq!(result.reason, EndReason::Exited);
-            assert_eq!(result.exit_code, Some(7));
-            assert!(!result.aborted);
-            assert!(result.leftovers_ended.is_some());
+        // The time limit passes, or a game comes up.
+        for (id, max_seconds) in [("limit", 2), ("game", 120)] {
+            let mut ended = None;
+            let result = execute(&layout, &job(id, &LEAVES_ONE, max_seconds), &mut |job| {
+                let Some(processes) = job else {
+                    return clear(job);
+                };
+                if ended.is_some() {
+                    return if id == "game" {
+                        game("cs2.exe")
+                    } else {
+                        clear(job)
+                    };
+                }
+                // The first look lasts until the program, cmd, has ended, and a moment more, since
+                // Windows takes it off the job's list first. On a busy PC that can take longer than
+                // the limit, which then would rightly stop a program that still runs.
+                let runs = |name: &str| {
+                    let ours = processes.process_ids().unwrap();
+                    let running = platform::running_programs().unwrap();
+                    let mut ours = running.iter().filter(|p| ours.contains(&p.pid));
+                    ours.any(|p| p.name.eq_ignore_ascii_case(name))
+                };
+                while runs("cmd.exe") || !runs("ping.exe") {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                ended = Some(Instant::now());
+                thread::sleep(LOOK);
+                clear(job)
+            });
+            // The grace begins after that look.
+            let took = ended.unwrap().elapsed();
+            assert!(took < GRACE, "{id}: {took:?}");
+            assert_eq!(result.reason, EndReason::Exited, "{id}");
+            assert_eq!(result.exit_code, Some(7), "{id}");
+            assert!(!result.aborted, "{id}");
+            assert!(result.leftovers_ended.is_some(), "{id}");
+            // The job wasn't stopped, so nothing says that it was.
+            assert_eq!(errors(&layout, id), "");
         }
-        // The job wasn't stopped, so nothing says that it was.
-        assert_eq!(errors(&layout, "game"), "");
     }
 
     /// No test can get a program stuck in a driver, so this one just isn't stopped.

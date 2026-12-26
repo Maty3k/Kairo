@@ -113,6 +113,7 @@ RULES = {
             'crates/kairo-engine/tests/probe.rs',       # kairo-engine
             'crates/kairo-harness/src/compare_run.rs',  # PresentMon, FFmpeg, the beeps
             'crates/kairo-harness/src/corpus_run.rs',   # kairo-verify, and PowerShell in a test
+            'crates/kairo-harness/src/engine_run.rs',   # kairo-engine, kairo-cli, kairo-verify
             'crates/kairo-harness/src/probe_run.rs',    # kairo-wgc-probe, and taskkill in a test
             'crates/kairo-harness/src/run.rs',          # the tone, FFmpeg, kairo-verify
             'crates/kairo-harness/src/testbed_run.rs',  # the testbed

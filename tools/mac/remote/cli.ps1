@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# pc cli ping|keys [--pipe NAME]: run C:\kairo\bin\current\kairo-cli.exe as a short, hidden \Kairo\Run
-# job in the owner's session. It talks to a pipe server (later the engine, started by \Kairo\Engine)
-# as the same user. Builds run as the owner (build.ps1), so nothing they produce runs in this elevated
-# session. One \Kairo\Run job runs at a time, so it can't reach a kairo-hello that `pc run hello` started:
-# that job holds \Kairo\Run (read hello's keys with tools/mac/pc logs hello). Refuses while busy unless
-# --force. kairo-devrun keeps only the last 3 cli runs' logs.
+# pc cli ping|keys [--pipe NAME], or status|save --length S|shutdown: run
+# C:\kairo\bin\current\kairo-cli.exe as a short, hidden \Kairo\Run job in the owner's session. It talks
+# to a pipe server, kairo-hello or the engine, as the same user. Builds run as the owner (build.ps1),
+# so nothing they produce runs in this elevated session. One \Kairo\Run job runs at a time, so it
+# can't reach a kairo-hello that `pc run hello` started: that job holds \Kairo\Run (read hello's keys
+# with tools/mac/pc logs hello). Refuses while busy unless --force. kairo-devrun keeps only the last 3
+# cli runs' logs.
 
 Assert-PcIdle 'cli'
 
