@@ -51,6 +51,7 @@ games.txt
 # Raw measurements, logs, crash dumps and traces; databases and archives
 *.csv
 *.jsonl
+*.trace
 *.log
 *.err
 *.out
@@ -89,6 +90,8 @@ env.json
 bench.json
 harness*.json
 corpus-*.json
+probe.json
+caps.json
 verify.json
 verify.txt
 pre.json

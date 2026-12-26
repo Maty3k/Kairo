@@ -768,6 +768,7 @@ function Invoke-RegdiffTestVerb([hashtable] $Prelude, [string] $Live = '') {
     # amd-diff.ps1 run as the PC runs it after lib.ps1, whose Say, Send-KV, Fail, Exit-Pc and
     # Assert-PcIdle are stubs here that record; $Live is appended to regdiff.ps1's text. The
     # prelude holds the test key unless $Prelude names another RegdiffKey.
+    . ([scriptblock]::Create((Get-BenchLibFunction 'Get-LibraryProblem')))
     $verbText = [IO.File]::ReadAllText($script:AmdDiffPath)
     $regdiffText = [IO.File]::ReadAllText((Join-Path $BenchDir 'regdiff.ps1')) + "`n" + $Live
     $Pc = @{}

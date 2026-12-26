@@ -110,7 +110,10 @@ RULES = {
             'crates/kairo-devrun/src/spawn.rs',         # kairo-hello and the watcher
             'crates/kairo-devrun/tests/desktop/main.rs',  # kairo-devrun, itself and powercfg
             'crates/kairo-harness/src/corpus_run.rs',   # kairo-verify, and PowerShell in a test
-            'crates/kairo-harness/src/run.rs',          # the testbed, the tone, FFmpeg, kairo-verify
+            'crates/kairo-harness/src/probe_run.rs',    # kairo-wgc-probe, and taskkill in a test
+            'crates/kairo-harness/src/run.rs',          # the tone, FFmpeg, kairo-verify
+            'crates/kairo-harness/src/testbed_run.rs',  # the testbed
+            'crates/kairo-harness/tests/desktop.rs',    # kairo-harness
             'crates/kairo-verify/src/cli.rs',           # FFmpeg, here and below: dev-tools, tests
             'crates/kairo-verify/src/content_tests.rs',
             'crates/kairo-verify/src/corpus/build.rs',

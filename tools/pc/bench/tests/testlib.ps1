@@ -164,6 +164,18 @@ function Invoke-BenchTool([string] $Script, [string[]] $Arguments = @(), [string
     }
 }
 
+function Get-BenchLibFunction([string] $Name) {
+    # The text of one function of tools/mac/remote/lib.ps1, for a case that runs a pc verb's script.
+    # lib.ps1 itself runs only on the PC: it gives its session the machine's PATH.
+    $file = [IO.Path]::GetFullPath((Join-Path $BenchDir (Join-Path '..' (Join-Path '..' (Join-Path 'mac' (Join-Path 'remote' 'lib.ps1'))))))
+    $tokens = $null
+    $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref] $tokens, [ref] $errors)
+    $found = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $Name }, $true))
+    if ($found.Count -ne 1) { throw ('lib.ps1 has ' + $found.Count + ' functions named ' + $Name) }
+    return $found[0].Extent.Text
+}
+
 function Complete-BenchTests {
     foreach ($dir in $script:BenchTestDirs) {
         try { [IO.Directory]::Delete($dir, $true) } catch { [Console]::Out.WriteLine('note: could not remove a test folder: ' + $_.Exception.Message) }

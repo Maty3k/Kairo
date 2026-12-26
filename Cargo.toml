@@ -42,6 +42,7 @@ kairo-display = { path = "crates/kairo-display" }
 kairo-rpc = { path = "crates/kairo-rpc" }
 kairo-window = { path = "crates/kairo-window" }
 kairo-testbed = { path = "crates/kairo-testbed" }
+kairo-capture = { path = "crates/kairo-capture" }
 # serde and serde_json: moved on 2026-12-25, when 1.0.229 was yanked and serde_json below 1.0.157 had
 # three advisories (RUSTSEC-2026-0649, -0650 and -0659).
 serde = { version = "=1.0.230", features = ["derive"] }

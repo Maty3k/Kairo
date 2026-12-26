@@ -29,10 +29,16 @@ pub mod phases;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod platform;
+pub mod probe;
+#[cfg(windows)]
+pub mod probe_run;
 pub mod prune;
 pub mod readback;
 pub mod ready;
 pub mod report;
 #[cfg(windows)]
 pub mod run;
+pub mod testbed;
+#[cfg(windows)]
+mod testbed_run;
 pub mod warmup;

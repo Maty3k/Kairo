@@ -56,6 +56,8 @@ pub struct Expected<'a> {
     pub mode: &'a str,
     /// The testbed's rate.
     pub fps: u32,
+    /// Whether it may draw in HDR: a clip's expected codes are SDR's, a trace has no pixels.
+    pub hdr_ok: bool,
 }
 
 /// Why a ready file is refused: the exit code and a reason with no PC detail.
@@ -76,6 +78,11 @@ impl Ready {
         })
     }
 
+    /// Whether the testbed draws in HDR.
+    pub fn hdr(&self) -> bool {
+        self.format == "fp16"
+    }
+
     /// Checks it against `expected`.
     pub fn check(&self, expected: &Expected<'_>) -> Result<(), Refusal> {
         let refuse = |code, reason| Err(Refusal { code, reason });
@@ -91,7 +98,7 @@ impl Ready {
                 "the testbed drew on another adapter than the one that drives the monitor",
             );
         }
-        if self.format != "bgra8" {
+        if self.format != "bgra8" && !(expected.hdr_ok && self.hdr()) {
             return refuse(
                 exit::REFUSED,
                 "the testbed drew in HDR: the monitor is in HDR",
@@ -126,6 +133,7 @@ mod tests {
             refresh_mhz: 179_960,
             mode: "borderless",
             fps: 180,
+            hdr_ok: false,
         }
     }
 
@@ -170,6 +178,25 @@ mod tests {
         assert_eq!(code(&|r| r.fps = 90), Err(exit::INTERNAL));
         assert_eq!(code(&|r| r.client.width = 0), Err(exit::FAILED));
         assert_eq!(Ready::parse("{").map_err(|e| e.code), Err(exit::FAILED));
+    }
+
+    #[test]
+    fn hdr_will_do_only_where_it_may() {
+        let mut ready = Ready::parse(TEXT).unwrap();
+        let hdr_ok = Expected {
+            hdr_ok: true,
+            ..expected()
+        };
+        assert!(!ready.hdr() && ready.check(&hdr_ok).is_ok());
+        ready.format = "fp16".to_owned();
+        assert!(ready.hdr() && ready.check(&hdr_ok).is_ok());
+        assert_eq!(
+            ready.check(&expected()).map_err(|e| e.code),
+            Err(exit::REFUSED)
+        );
+        // A format nobody knows isn't HDR.
+        ready.format = "rgb10a2".to_owned();
+        assert!(ready.check(&hdr_ok).is_err());
     }
 
     #[test]

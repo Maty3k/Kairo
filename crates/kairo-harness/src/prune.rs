@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pruning old run folders (docs/research/16-verify-testbed/README.md §7.5, §8.3 phase 0): of
-//! `run`'s `harness-<stamp>` folders in the logs folder the newest 5 stay, the current run's among
-//! them, and the older ones go. Of `corpus`'s `corpus-<stamp>` folders, a corpus's clips and all,
-//! the newest 2 that hold a whole corpus stay, whatever became of the runs since. Of those without
-//! one, left by runs that were refused, stopped or failed, the newest 2 stay too, the current run's
-//! among them. Only real folders named like a run of that kind count; a link (a junction reads as
-//! one) is never followed or removed, and nothing else in the logs folder is touched.
-//! `kairo-devrun` prunes its own job logs.
+//! `run`'s `harness-<stamp>` folders in the logs folder the newest 5 stay, and of `probe`'s
+//! `probe-<stamp>` folders the newest 5 too, the current run's among them, and the older ones go. Of
+//! `corpus`'s `corpus-<stamp>` folders, a corpus's clips and all, the newest 2 that hold a whole
+//! corpus stay, whatever became of the runs since. Of those without one, left by runs that were
+//! refused, stopped or failed, the newest 2 stay too, the current run's among them. Only real folders
+//! named like a run of that kind count; a link (a junction reads as one) is never followed or
+//! removed, and nothing else in the logs folder is touched. `kairo-devrun` prunes its own job logs.
 
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::cli::{valid_corpus_id, valid_run_id};
+use crate::cli::{valid_corpus_id, valid_probe_id, valid_run_id};
 use crate::corpus::{CORPUS, MANIFEST};
 
 /// How many `run` folders stay.
@@ -22,13 +22,18 @@ pub const KEEP: usize = 5;
 /// How many `corpus` folders stay (README §7.5).
 pub const KEEP_CORPUS: usize = 2;
 
-/// Which run folders: `run`'s or `corpus`'s.
+/// How many `probe` folders stay: about 20 MB each for the longest trace.
+pub const KEEP_PROBE: usize = 5;
+
+/// Which verb's run folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// `harness-<stamp>`.
     Run,
     /// `corpus-<stamp>`.
     Corpus,
+    /// `probe-<stamp>`.
+    Probe,
 }
 
 impl Kind {
@@ -37,6 +42,7 @@ impl Kind {
         match self {
             Self::Run => valid_run_id(name),
             Self::Corpus => valid_corpus_id(name),
+            Self::Probe => valid_probe_id(name),
         }
     }
 }
@@ -77,7 +83,7 @@ pub fn prune(logs: &Path, keep: usize, kind: Kind) -> Pruned {
         .collect();
     let runs = names.iter().filter(|n| kind.matches(n)).count();
     let old = match kind {
-        Kind::Run => select(&names, keep, kind),
+        Kind::Run | Kind::Probe => select(&names, keep, kind),
         Kind::Corpus => {
             let (whole, rest): (Vec<String>, Vec<String>) = names
                 .into_iter()
@@ -136,23 +142,30 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_two_corpora_stay_and_runs_and_corpora_never_mix() {
+    fn each_verbs_newest_stay_and_the_kinds_never_mix() {
         let mut list: Vec<String> = (0..4)
             .map(|n| format!("corpus-2026112{n}-120000"))
             .collect();
         list.extend((0..6).map(|n| format!("harness-2026112{n}-120000")));
+        list.extend((0..7).map(|n| format!("probe-2026122{n}-120000")));
         list.extend(names(&["corpus-displays", "corpus-20261120-12000x"]));
         assert_eq!(
             select(&list, KEEP_CORPUS, Kind::Corpus),
             names(&["corpus-20261121-120000", "corpus-20261120-120000"])
         );
-        // run's pruning never counts or removes a corpus, nor corpus's a run.
+        assert_eq!(
+            select(&list, KEEP_PROBE, Kind::Probe),
+            names(&["probe-20261221-120000", "probe-20261220-120000"])
+        );
+        // run's pruning never counts or removes a corpus or a probe's run, nor theirs another's.
         assert_eq!(
             select(&list, KEEP, Kind::Run),
             names(&["harness-20261120-120000"])
         );
         assert!(Kind::Corpus.matches("corpus-20261124-101500"));
         assert!(!Kind::Corpus.matches("harness-20261124-101500"));
+        assert!(Kind::Probe.matches("probe-20261226-201500"));
+        assert!(!Kind::Probe.matches("corpus-20261124-101500"));
         assert!(!Kind::Run.matches("corpus-20261124-101500"));
     }
 

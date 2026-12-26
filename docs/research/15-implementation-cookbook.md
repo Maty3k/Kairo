@@ -256,7 +256,7 @@ GPU-thread `consume` (under the GpuLock) **[CK]**: `ContentSize` ≤ 0 → drop;
 - **`Recreate` sends nothing until the picture changes again.** After it, a window that stood still gave no frame in 600 ms, and setting the cursor, the interval or the border again didn't help (switching `IncludeSecondaryWindows` on and off did). So an app that draws once after a resize would never be seen at its new size. A new pool and session always sent the picture as it was, within 42–82 ms; a second session on the same pool failed (0x8000FFFF), even with the first one closed. `kairo-capture` never calls `Recreate`: its pool is as large as the monitor and it copies the `ContentSize` part, so a resize loses no frame. For an HDR switch, or a window larger than the monitor, it starts a new pool and session.
 - **`Closed` never reaches a thread that only waits for frames.** It came only while the thread that had made the item handled window messages. `kairo-capture` asks `IsWindow` or `GetMonitorInfoW` each time it wakes.
 - **`MinUpdateInterval`** reads 16 ms before anything sets it. Left at that, frames mostly came every second refresh of the 64 Hz monitor (median step 31.25 ms, against 15.6 ms with the rule). It takes 0, and even −100 ns, without an error.
-- **Borderless consent** for this unpackaged program: `DeniedByUser`, with nobody there to answer a prompt. Capture works all the same.
+- **Borderless consent** for this unpackaged program: `DeniedByUser`, and never a prompt. Windows answers within 0.3 s from the signed-in user's setting for desktop programs ("Screenshot borders", `ms-settings:privacy-graphicscapturewithoutborder`), whatever the program's path. On the runner's Windows Servers it starts switched off, and `Allowed` came once it was on; the runner's Windows 11 (arm64, build 26200) said `Allowed` straight away ([2026-12-26](https://github.com/Maty3k/Kairo/actions/runs/51873784279)). Capture works either way.
 - **A frame can arrive before its own `SystemRelativeTime`**, by up to 10 ms: one more reason never to pace on arrival.
 
 ### 2.5 DDA (Win10 default, Win11 fallback)
@@ -1214,7 +1214,7 @@ Exit rule (plan, decision 26): log every engine day; count PC-available days onl
 | 2 | Audio start rule (§5.3) in real players | A/V sync of every clip | M3 task 9 + SP8 player matrix |
 | 3 | `MinUpdateInterval` OS default (16 ms on CI's runner); delivered rate per interval on 360/180 Hz; VRR behaviour | duplicate ticks vs copy cost | SP2 |
 | 4 | Whether WGC (window vs monitor) demotes Independent Flip; AFMF frames visible to capture | game latency/VRR; warning text | SP1, 13 §3.2 |
-| 5 | Unpackaged `RequestAccessAsync(Borderless)` prompt/result (`DeniedByUser` on CI's runner) on 25H2/26H2 | yellow border | SP2 |
+| 5 | Unpackaged `RequestAccessAsync(Borderless)` prompt/result (on CI never a prompt: `DeniedByUser` on Windows Server, `Allowed` on 25H2 for arm64, §2.4) on the PC's build | yellow border | SP2 |
 | 6 | PDH engine-type name on AMD (`VideoCodec`?) and visibility of other processes to a standard user | IR detection, governor | SP9 (`typeperf -q "GPU Engine"`) |
 | 7 | AMD registry names for IR and hotkeys; IR host process path | coexistence warning | SP9 diff script |
 | 8 | VCN default split on RX 7000; VCN 5 AV1 alignment; `REQUESTED_THROUGHPUT` scope | headroom, AV1 offer | SP1/SP7 |

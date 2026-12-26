@@ -325,32 +325,14 @@ impl Report {
         serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
     }
 
-    /// Writes the report into `folder` through a temporary file and a rename, so a reader never
-    /// sees half a file.
+    /// Writes the report into `folder`, whole or not at all.
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
-        let temporary = folder.join(format!("{REPORT}.tmp"));
-        fs::write(&temporary, self.json())?;
-        fs::rename(&temporary, folder.join(REPORT)).inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })
+        write_report(folder, &self.json())
     }
 
     /// The summary for standard output: no path, device, LUID, index or log line.
     pub fn summary(&self) -> String {
-        let mut text = format!(
-            "{}: exit {} ({})\n",
-            self.run_id, self.exit_code, self.reason
-        );
-        for p in &self.phases {
-            let outcome = match p.outcome {
-                PhaseOutcome::Ok => "ok",
-                PhaseOutcome::Refused => "refused",
-                PhaseOutcome::Failed => "failed",
-                PhaseOutcome::Timeout => "timed out",
-                PhaseOutcome::Skipped => "skipped",
-            };
-            let _ = writeln!(text, "  {:<8} {:>7.1} s  {outcome}", p.name, p.seconds);
-        }
+        let mut text = summary_head(&self.run_id, self.exit_code, &self.reason, &self.phases);
         if let Some(a) = &self.adapter
             && let Some(matches) = a.matches
         {
@@ -391,6 +373,32 @@ impl Report {
         let _ = writeln!(text, "files: {}", self.files.join(", "));
         text
     }
+}
+
+/// Writes `json` as `harness.json` into `folder` through a temporary file and a rename, so a reader
+/// never sees half a file.
+pub fn write_report(folder: &Path, json: &str) -> std::io::Result<()> {
+    let temporary = folder.join(format!("{REPORT}.tmp"));
+    fs::write(&temporary, json)?;
+    fs::rename(&temporary, folder.join(REPORT)).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
+/// Every verb's first summary lines: the run, its exit code and why, and how each phase went.
+pub fn summary_head(run_id: &str, exit_code: u8, reason: &str, phases: &[PhaseRecord]) -> String {
+    let mut text = format!("{run_id}: exit {exit_code} ({reason})\n");
+    for p in phases {
+        let outcome = match p.outcome {
+            PhaseOutcome::Ok => "ok",
+            PhaseOutcome::Refused => "refused",
+            PhaseOutcome::Failed => "failed",
+            PhaseOutcome::Timeout => "timed out",
+            PhaseOutcome::Skipped => "skipped",
+        };
+        let _ = writeln!(text, "  {:<8} {:>7.1} s  {outcome}", p.name, p.seconds);
+    }
+    text
 }
 
 /// The last line of a child's standard error, for the report: printable ASCII only, at most 200

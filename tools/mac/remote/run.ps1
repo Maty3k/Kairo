@@ -8,6 +8,21 @@
 
 Assert-PcIdle 'run' ([bool]$Pc['FullscreenRefuses'])
 
+# For a run that encodes (pc harness capture and corpus): which programs already use a video engine,
+# such as AMD's Instant Replay, sampled for 3 s now that the PC is free (research 17 section 5.3).
+# The Mac sends the text of tools/pc/bench/encoder-usage.ps1 in the prelude; it is dot-sourced from
+# memory, so its command line stays off. Its JSON names programs, so it goes to the Mac's .dogfood/
+# and nothing of it is printed here. A failure is recorded in its place and never stops the job.
+if ($Pc.ContainsKey('EncoderUsageB64')) {
+    try {
+        . ([scriptblock]::Create($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['EncoderUsageB64']))))
+        $encoderUse = (Get-EncoderUsage -Seconds 3).Json
+    } catch {
+        $encoderUse = ConvertTo-Json -Compress -InputObject ([ordered]@{ kairo_encoder_usage = 1; error = (Get-LibraryProblem $_ 1).Message })
+    }
+    Send-KV 'encoder_use' ([Convert]::ToBase64String($Utf8NoBom.GetBytes($encoderUse)))
+}
+
 $jobText = $Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['JobB64']))
 $run = Start-KairoJob $jobText
 $job = $run.Job
