@@ -23,6 +23,7 @@ use kairo_core::job::{
 use kairo_core::layout::Layout;
 use kairo_core::stops::{self, Front, Games, Look, Lookout, Stop, Verdict};
 use kairo_core::time;
+use kairo_window::platform::foreground_window;
 use windows::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS,
 };
@@ -200,11 +201,11 @@ type Eyes<'a> = &'a mut dyn FnMut(Option<&Job>) -> Look;
 /// Looks for real. It opens no process: the programs' names come from a snapshot, and the job
 /// object lists its own processes.
 fn look(job: Option<&Job>) -> Look {
-    let before = platform::foreground_window().ok();
+    let before = foreground_window().ok();
     let ours = job.map_or_else(|| Ok(Vec::new()), Job::process_ids);
     // Asked twice, because the job's own window may close, and its process end, before the list is
     // read: off the list, it would pass for another program's. Then this look gets no answer.
-    let front = platform::foreground_window().ok();
+    let front = foreground_window().ok();
     let front = front.filter(|front| before.as_ref() == Some(front));
     Look {
         front: front.map(|window| match window {

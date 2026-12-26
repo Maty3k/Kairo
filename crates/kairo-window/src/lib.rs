@@ -9,18 +9,19 @@
 //!   view; `Present` with the caller's flags and a lost device told apart; the frame-latency
 //!   wait. Each program makes its own swap chain and draws its own way.
 //! - `platform` (Windows): QPC time, the EcoQoS opt-out, `KeepDisplayOn` and `KeepAwake`, the
-//!   session's idle time, the foreground lock time-out and the `--activate` wait; the window (its
-//!   class name and title given by the program) with its panic-safe window procedure; and `Cover`,
-//!   a black, topmost window over one display that never takes focus (research 17 §4.3).
+//!   session's idle time, the window in front and whether it fills its screen, the foreground lock
+//!   time-out and the `--activate` wait; the window (its class name and title given by the
+//!   program) with its panic-safe window procedure; and `Cover`, a black, topmost window over one
+//!   display that never takes focus (research 17 §4.3).
 //! - [`ready`]: the ready file, written whole and only if it doesn't exist.
 //! - [`stdin`]: the `--stop-on-stdin-eof` watcher.
 //!
 //! The crate has the testbed's shape: `unsafe` only in the Windows-only `gpu` and `platform`
 //! modules, every block with a `// SAFETY:` comment (CLAUDE.md). Off Windows it builds to its pure
 //! parts, `ready` and `stdin`, so the workspace builds, lints and tests on the Mac and Linux.
-//! Every call is on the program's own window, device, process or thread: nothing here synthesises
-//! input, hooks anything, attaches to another thread's input, captures the screen or opens
-//! another process (CLAUDE.md house rules 1–4).
+//! Every call is on the program's own window, device, process or thread, or asks which window is in
+//! front: nothing here synthesises input, hooks anything, attaches to another thread's input,
+//! captures the screen or opens another process (CLAUDE.md house rules 1–4).
 //!
 //! **The exit-rule clock.** This is instrument code, outside the exit-rule clock like the testbed,
 //! loadgen and the bench (M1's goal and "The exit-rule clock"). One edge, as with `kairo-display`

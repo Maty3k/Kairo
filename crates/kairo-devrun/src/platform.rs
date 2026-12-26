@@ -10,13 +10,9 @@ use std::os::windows::io::AsRawHandle;
 use std::process::Child;
 
 use kairo_core::stops::Program;
-use kairo_core::watch::{self, ScreenRect, WindowFacts};
+use kairo_core::watch;
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, GetLastError, HANDLE, HWND,
-    RECT,
-};
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, GetLastError, HANDLE,
 };
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenSessionId};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -37,10 +33,6 @@ use windows::Win32::System::Threading::{
     ResumeThread, SYNCHRONIZATION_SYNCHRONIZE, THREAD_SUSPEND_RESUME,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsZoomed, WS_CAPTION,
-};
 use windows::core::{HSTRING, Owned, PCWSTR, PWSTR};
 
 /// The Windows session of this process. Session 0 is the services session, where SSH logins
@@ -342,92 +334,6 @@ fn resume_thread(thread_id: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// The foreground window, as the watch agent reports it and a job's looks judge it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ForegroundWindow {
-    /// The window handle as a number; it changes when another window comes to the front.
-    pub window_id: usize,
-    /// The process that owns the window.
-    pub pid: u32,
-    /// Covers its monitor and is neither the desktop nor a maximized ordinary window.
-    pub fullscreen: bool,
-}
-
-/// The foreground window; `Ok(None)` when there is none (for example on the lock screen), and an
-/// error when Windows doesn't say, as when the window closes in the middle of the questions.
-pub fn foreground_window() -> io::Result<Option<ForegroundWindow>> {
-    // SAFETY: no preconditions; the result may be null.
-    let window = unsafe { GetForegroundWindow() };
-    if window.is_invalid() {
-        return Ok(None);
-    }
-    let mut pid = 0u32;
-    // SAFETY: `pid` is a valid place for the process id.
-    if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(Some(ForegroundWindow {
-        window_id: window.0 as usize,
-        pid,
-        fullscreen: window_facts(window)?.is_some_and(|facts| watch::is_fullscreen(&facts)),
-    }))
-}
-
-/// `Ok(None)` for a window that is on no monitor.
-// On GitHub's Windows Server 2025 the fullscreen test was right (2026-12-26) for the testbed in
-// borderless and exclusive fullscreen, for Edge, Chrome and Firefox in full screen, also from a
-// maximized window, and for windowed and maximized ones.
-// TODO(verify) on the PC: a real game, and a maximized window with a taskbar that hides itself.
-fn window_facts(window: HWND) -> io::Result<Option<WindowFacts>> {
-    let mut rect = RECT::default();
-    // SAFETY: `rect` is a valid place for the window rectangle.
-    unsafe { GetWindowRect(window, &mut rect) }?;
-    // SAFETY: no preconditions; MONITOR_DEFAULTTONULL gives null for an off-screen window.
-    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
-    if monitor.is_invalid() {
-        return Ok(None);
-    }
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `info` is a MONITORINFO with cbSize set.
-    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        return Err(io::Error::other("the monitor has gone"));
-    }
-    // SAFETY: reading a window's style has no side effects.
-    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) };
-    // SAFETY: no side effects.
-    let maximized = unsafe { IsZoomed(window) }.as_bool();
-    let has_caption = (style as u32 & WS_CAPTION.0) == WS_CAPTION.0;
-    Ok(Some(WindowFacts {
-        window: screen_rect(rect),
-        monitor: screen_rect(info.rcMonitor),
-        maximized_with_caption: maximized && has_caption,
-        shell: watch::is_shell_window_class(&class_name(window)?),
-    }))
-}
-
-fn class_name(window: HWND) -> io::Result<String> {
-    let mut buffer = [0u16; 64];
-    // SAFETY: the buffer is valid for its whole length, which the wrapper passes.
-    let length = unsafe { GetClassNameW(window, &mut buffer) };
-    let length = usize::try_from(length).unwrap_or(0).min(buffer.len());
-    if length == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(String::from_utf16_lossy(&buffer[..length]))
-}
-
-fn screen_rect(rect: RECT) -> ScreenRect {
-    ScreenRect {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    }
-}
-
 /// File name of a process's program, e.g. `game.exe`; `None` if Windows refuses even
 /// query-limited access (protected or anti-cheat processes).
 pub fn process_exe_name(pid: u32) -> Option<String> {
@@ -474,8 +380,6 @@ mod tests {
         session_id().unwrap();
         let _ = last_input_tick();
         let _ = tick_count();
-        // A CI runner may or may not have a desktop; the query must simply not fail badly.
-        let _ = foreground_window();
     }
 
     #[test]

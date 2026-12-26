@@ -2,9 +2,10 @@
 //! The Win32 calls M1's instruments share (docs/research/17-loadgen-bench/README.md §3.1, §4.3;
 //! written for the testbed, research 16 §4.1–4.3): QPC time, the EcoQoS opt-out, the display
 //! request, the session's idle time and the foreground lock time-out, a window and its messages,
-//! taking the foreground, and the black [`Cover`] over another display. Every call is on this
-//! process, its own threads or its own windows: nothing here synthesises input, hooks anything,
-//! attaches to another thread's input or opens another process (CLAUDE.md house rules 1 and 4).
+//! taking the foreground, the window in front, and the black [`Cover`] over another display. Every
+//! call is on this process, its own threads or its own windows, or asks where a window is and whose:
+//! nothing here synthesises input, hooks anything, attaches to another thread's input or opens
+//! another process (CLAUDE.md house rules 1 and 4).
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -48,6 +49,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
 };
 use windows::core::{HSTRING, PCWSTR};
+
+mod foreground;
+
+pub use foreground::{ForegroundWindow, foreground_window, process_of};
 
 /// Set when the window gets `WM_CLOSE`.
 static CLOSE: AtomicBool = AtomicBool::new(false);
