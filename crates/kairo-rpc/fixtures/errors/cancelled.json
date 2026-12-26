@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32010,
+    "message": "the job was cancelled",
+    "data": {
+      "kind": "cancelled"
+    }
+  }
+}

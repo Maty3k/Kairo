@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32012,
+    "message": "not in safe mode",
+    "data": {
+      "kind": "safeMode"
+    }
+  }
+}
