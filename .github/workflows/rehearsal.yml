@@ -1,0 +1,460 @@
+# A dress rehearsal of the first evening at the PC. Throwaway: this branch is deleted afterwards.
+name: Rehearsal
+on:
+  push:
+    branches: [scratch/rehearsal]
+permissions:
+  contents: read
+concurrency:
+  group: rehearsal
+  cancel-in-progress: true
+jobs:
+  evening:
+    name: The evening, on a fresh Windows machine
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      ERR: '::error::'
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # `pc sync` pushes, and git refuses a push from a shallow clone
+
+      # This machine has no UAC: what an administrator makes belongs to Administrators, not to the
+      # account, and pc refuses such files. The owner's PC has UAC.
+      - name: Let files of the Administrators pass (no UAC here)
+        shell: bash
+        run: |
+          sed -i "s/if (\$owner -cne \$OwnerSid) {/if (@(\$OwnerSid, 'S-1-5-32-544') -cnotcontains \$owner) {/" tools/mac/remote/lib.ps1
+          sed -i "s/if (\$owner -cne \$ownerSid) {/if (@(\$ownerSid, 'S-1-5-32-544') -cnotcontains \$owner) {/" tools/mac/remote/deploy.ps1
+          git diff | grep '^[-+] '; [ "$(git diff --numstat | wc -l)" = 2 ]
+
+      # The runner image has no working winget, and the bootstrap stops without it. This installs
+      # Microsoft's own release v1.29.380 (also the owner's version) and its dependencies; the
+      # SHA-256 values are the GitHub release asset digests. (Repair-WinGetPackageManager fails on
+      # this image: the App Installer bundle it finds has no x64 package.)
+      - name: Install winget
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $base = 'https://github.com/microsoft/winget-cli/releases/download/v1.29.380'
+          $dir = Join-Path $env:RUNNER_TEMP 'winget'
+          $null = New-Item -ItemType Directory -Force -Path $dir
+          $files = [ordered]@{
+            'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle' = '65dea9c01ce08ee7b763366b27c0e651f97db857c11ca9b9c301826c10092f2e'
+            'DesktopAppInstaller_Dependencies.zip'                   = 'ba875afe9d190f61218985ac0292a99d1db710bf93e13c68944ca9d89f0d82d1'
+          }
+          foreach ($name in $files.Keys) {
+            & "$env:SystemRoot\System32\curl.exe" -fsSL --retry 3 -o "$dir\$name" "$base/$name"
+            if ($LASTEXITCODE -ne 0) { throw "download failed: $name" }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir\$name").Hash.ToLowerInvariant()
+            if ($hash -ne $files[$name]) { throw "wrong SHA-256 for ${name}: $hash" }
+          }
+          Expand-Archive -LiteralPath "$dir\DesktopAppInstaller_Dependencies.zip" -DestinationPath "$dir\deps"
+          $deps = @(Get-ChildItem -LiteralPath "$dir\deps" -Recurse -Include *.appx, *.msix | Where-Object { $_.FullName -match '(?i)x64' } | ForEach-Object FullName)
+          Write-Host ('dependencies: ' + ($deps -join ', '))
+          Add-AppxPackage -Path "$dir\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle" -DependencyPath $deps -ForceApplicationShutdown -ForceUpdateFromAnyVersion
+          $winget = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+          & $winget --version
+          if ($LASTEXITCODE -ne 0) { throw 'winget does not run' }
+
+      - name: Throwaway SSH keys (the Mac's, and a later Mac's)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'e2e-ssh'
+          $null = New-Item -ItemType Directory -Force -Path $dir
+          foreach ($name in 'id', 'new') {
+            & "$env:SystemRoot\System32\OpenSSH\ssh-keygen.exe" -q -t ed25519 -N '' -f "$dir\$name" -C e2e
+            if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }
+            # ssh refuses a private key that other accounts can read.
+            icacls "$dir\$name" /inheritance:r /grant:r "$($env:USERNAME):F"
+            if ($LASTEXITCODE -ne 0) { throw 'icacls failed' }
+          }
+
+      - name: Bootstrap, first run (as the owner runs it, with -Yes)
+        shell: powershell
+        working-directory: ${{ runner.temp }}
+        run: |
+          $key = (Get-Content -Raw "$env:RUNNER_TEMP\e2e-ssh\id.pub").Trim()
+          $text = Get-Content -Raw "$env:GITHUB_WORKSPACE\tools\pc\bootstrap.ps1"
+          & ([scriptblock]::Create($text)) -MacKey $key -Yes
+
+      - name: What this machine shows
+        if: always()
+        shell: pwsh
+        run: |
+          query session
+          Get-CimInstance Win32_VideoController | Format-Table Name, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate
+          Get-ScheduledTask -TaskPath '\Kairo\' | ForEach-Object { '{0}: {1} {2} {3}' -f $_.TaskName, $_.State, $_.Principal.LogonType, $_.Principal.RunLevel }
+          exit 0
+
+      - name: The Mac's programs this machine lacks
+        if: always()
+        shell: bash
+        run: |
+          # tools/mac/pc runs on the Mac: BSD stat and base64, and jq in /usr/bin.
+          cp /c/ProgramData/chocolatey/lib/jq/tools/jq.exe /usr/bin/jq.exe
+          ls -l /usr/bin/shasum /usr/bin/core_perl/shasum || true; [ -x /usr/bin/shasum ] || cp /usr/bin/core_perl/shasum /usr/bin/shasum
+          mv /usr/bin/base64.exe /usr/bin/base64-gnu.exe
+          printf '#!/bin/bash\n[ "$1" = -D ] && { shift; set -- -d "$@"; }\nexec /usr/bin/base64-gnu.exe "$@"\n' >/usr/bin/base64
+          mv /usr/bin/stat.exe /usr/bin/stat-gnu.exe
+          printf '#!/bin/bash\n[ "$1" = -f ] && [ "$2" = %%z ] && { shift 2; set -- -c %%s "$@"; }\nexec /usr/bin/stat-gnu.exe "$@"\n' >/usr/bin/stat
+          mv /usr/bin/date.exe /usr/bin/date-gnu.exe
+          printf '#!/bin/bash\na=(); for x in "$@"; do [ "$x" = -v-60S ] && a+=(-d "60 seconds ago") || a+=("$x"); done\nexec /usr/bin/date-gnu.exe "${a[@]}"\n' >/usr/bin/date
+          chmod +x /usr/bin/base64 /usr/bin/stat /usr/bin/date
+          date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z; date -u +%T
+          echo hello | /usr/bin/base64 | /usr/bin/base64 -D; stat -f %z README.md; /usr/bin/jq --version; /usr/bin/shasum --version
+          mkdir -p ~/.ssh
+          printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /c/ProgramData/ssh/ssh_host_ed25519_key.pub)" >>~/.ssh/known_hosts
+          { echo "KAIRO_PC=$USERNAME@127.0.0.1"; echo "KAIRO_PC_KEY=$(cygpath -u "$RUNNER_TEMP")/e2e-ssh/id"; } >>"$GITHUB_ENV"
+
+      # The owner's PC has the build of 2026-10-23, whose devrun runs the first new build.
+      - name: The build that is on the owner's PC, made with the tools of that day
+        if: always()
+        shell: bash
+        run: |
+          git worktree add -q ../old b41af54
+          cd ../old
+          SECONDS=0
+          tools/mac/pc sync --force; echo "sync $? after $SECONDS s"
+          tools/mac/pc build --force --tail 5; echo "build $? after $SECONDS s"
+          tools/mac/pc deploy --force; echo "deploy $? after $SECONDS s"
+          ls -l /c/kairo/bin /c/kairo/bin/current/; cat /c/kairo/state/watch.json
+
+      - name: pc status, on the old build
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc status || code=$?
+          echo "exit $code after $SECONDS s (expected 0, or 3: the machine counts its own start as input)"
+          [ "$code" = 0 ] || [ "$code" = 3 ] || { echo "${ERR}exit $code, expected 0 or 3"; exit 1; }
+
+      - name: pc ffmpeg
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc ffmpeg --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc sync
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc sync --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc build
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc build --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc deploy
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc deploy --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: What pc deploy put in place
+        if: always()
+        shell: bash
+        run: |
+          ls -l /c/kairo/bin/current/; cat /c/kairo/bin/current/build.json; echo; ls -l /c/kairo/state /c/kairo/logs
+          cat /c/kairo/state/watch.json; echo; tail -20 /c/kairo/logs/devrun.log
+          exit 0
+
+      - name: pc status, with the watch agent
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc status || code=$?
+          echo "exit $code after $SECONDS s (expected 0, or 3: the machine counts its own start as input)"
+          [ "$code" = 0 ] || [ "$code" = 3 ] || { echo "${ERR}exit $code, expected 0 or 3"; exit 1; }
+
+      - name: pc run hotkey-check
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc run hotkey-check --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc harness displays
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc harness displays --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: Name the display, and an OLED that is off
+        if: always()
+        shell: bash
+        run: |
+          cat .dogfood/pc/displays.json; echo
+          /usr/bin/jq '{kairo_monitors: 1, aliases: {"180hz": .targets[0].device_path, oled: "\\\\?\\DISPLAY#OFF#1&2&3#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"}}' .dogfood/pc/displays.json >m.json
+          mv m.json .dogfood/pc/monitors.json; cat .dogfood/pc/monitors.json
+
+      - name: The test window's checks (software graphics here, so missed frames are expected)
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          KAIRO_REPO=$PWD bash evening/testbed-checks.sh >checks.txt || code=$?
+          cat checks.txt
+          echo "exit $code after $SECONDS s (expected 1: software graphics and no sound device)"
+          for f in .dogfood/evening/testbed-*/*.txt; do echo "== $f"; tail -30 "$f" | cut -c1-240; done
+          # Only the window that doesn't fit on this 1024x768 screen leaves nothing to judge.
+          grep -qx 'not judged: windowed-full' checks.txt || { echo "${ERR}$(tail -1 checks.txt)"; exit 1; }
+
+      # Programs that aren't a job's own, as the owner's games aren't: does the watch agent see them?
+      - name: What pc status says of the window in front
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          bin=/c/kairo/bin/current; bad=0
+          path=$(/usr/bin/jq -r '.targets[0].device_path' .dogfood/pc/displays.json)
+          look() { # look NAME WANTED-FULLSCREEN WANTED-PROGRAM
+            local w i
+            for i in 1 2 3 4 5 6; do
+              w=$(tools/mac/pc status --json 2>/dev/null | /usr/bin/jq -c '[.watch.foreground_fullscreen, .watch.foreground_exe]')
+              [ "$w" = "[$2,$3]" ] && { echo "SEEN $1: $w"; return; }
+              sleep 4
+            done
+            echo "WRONG $1: $w, wanted [$2,$3]"; bad=1; pwsh -NoProfile -File evening/look.ps1
+          }
+          look nothing false null
+          for m in "borderless true" "exclusive true" "windowed false"; do
+            set -- $m; size=; [ $1 = windowed ] && size='--size 640x360'
+            want=null; [ $2 = true ] && want='"testbed.exe"'
+            (cd "$RUNNER_TEMP" && exec "$bin/testbed.exe" --monitor "$path" --mode $1 $size $([ $1 = exclusive ] || echo --activate) --fps 64 --seconds 25 --beep off --log front-$1.log) & t=$!
+            for i in $(seq 1 240); do grep -q '^e ready' "$RUNNER_TEMP/front-$1.log" 2>/dev/null && break; kill -0 $t 2>/dev/null || break; sleep 1; done
+            sleep 4; look "testbed $1" $2 "$want"; wait $t; echo "testbed $1 exit $?"; grep '^e ' "$RUNNER_TEMP/front-$1.log" | tr '\n' ' '; echo
+          done
+          powershell -NoProfile -Command 'Start-Process notepad -WindowStyle Maximized'; sleep 6
+          look "a maximised window" false null
+          powershell -NoProfile -Command 'Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process'; sleep 2
+          powershell -NoProfile -Command 'Start-Process msedge -ArgumentList "--no-first-run","--kiosk","about:blank","--edge-kiosk-type=fullscreen","--user-data-dir=$env:RUNNER_TEMP\edge"'; sleep 15
+          look "a browser in full screen" true '"msedge.exe"'
+          powershell -NoProfile -Command 'Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process'
+          [ $bad = 0 ] || { echo "${ERR}the watch agent saw something else"; exit 1; }
+          exit 0
+
+      - name: pc run wgc-caps (Windows' question about the border)
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc run wgc-caps --force | tee caps.txt || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          grep -q borderless caps.txt || { echo "${ERR}no answer about the border"; exit 1; }
+          rm caps.txt; [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc harness probe, as on the 180 Hz monitor
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+
+          tools/mac/pc harness probe --monitor 180hz --seconds 20 --force -- --device software || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          dir=$(ls -d .dogfood/harness/*/ | tail -1); ls -l "$dir"
+          /usr/bin/jq -c '{exit_code, reason, pass, warmup, unsteady, check, borderless, phases}' "${dir}harness.json"
+          for f in harness.json probe.json caps.json probe.trace; do [ -s "$dir$f" ] || { echo "${ERR}$f didn't come"; exit 1; }; done
+          head -4 "${dir}probe.trace"; tail -2 "${dir}probe.trace"
+          /usr/bin/jq -c 'del(.adapter, .monitor, .device)' "${dir}probe.json"
+          /usr/bin/jq -c '[.cmd[1:] | .[] | select(test("DISPLAY") | not)], .abort_on_input, .cover_displays, .max_seconds' "$(ls .dogfood/jobs/probe-*.json | tail -1)"
+
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc harness probe, as on the OLED
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          cp .dogfood/pc/monitors.json m.keep
+          /usr/bin/jq '.aliases |= {"180hz": .oled, oled: .["180hz"]}' m.keep >.dogfood/pc/monitors.json
+          tools/mac/pc harness probe --monitor oled --seconds 20 --force -- --device software || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          dir=$(ls -d .dogfood/harness/*/ | tail -1); ls -l "$dir"
+          /usr/bin/jq -c '{exit_code, reason, pass, warmup, unsteady, check, borderless, phases}' "${dir}harness.json"
+          for f in harness.json probe.json caps.json probe.trace; do [ -s "$dir$f" ] || { echo "${ERR}$f didn't come"; exit 1; }; done
+          head -4 "${dir}probe.trace"; tail -2 "${dir}probe.trace"
+          /usr/bin/jq -c 'del(.adapter, .monitor, .device)' "${dir}probe.json"
+          /usr/bin/jq -c '[.cmd[1:] | .[] | select(test("DISPLAY") | not)], .abort_on_input, .cover_displays, .max_seconds' "$(ls .dogfood/jobs/probe-*.json | tail -1)"
+          mv m.keep .dogfood/pc/monitors.json
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc logs brings a probe's trace again
+        if: always()
+        shell: bash
+        run: |
+          id=$(ls .dogfood/jobs | grep '^probe-' | tail -1); id=${id%.json}; dir=.dogfood/harness/${id#probe-}/
+          sum=$(shasum -a 256 "${dir}probe.trace" | cut -c1-64); rm "${dir}probe.trace" "${dir}caps.json"
+          code=0; tools/mac/pc logs "$id" --force || code=$?
+          ls -l "$dir"; echo "exit $code (expected 0)"
+          [ "$sum" = "$(shasum -a 256 "${dir}probe.trace" | cut -c1-64)" ] && [ -s "${dir}caps.json" ] || { echo "${ERR}not the same trace"; exit 1; }
+
+      - name: pc harness probe on a monitor that isn't there
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc harness probe --monitor oled --seconds 20 --force || code=$?
+          echo "exit $code after $SECONDS s (expected 1)"
+          dir=$(ls -d .dogfood/harness/*/ | tail -1); ls -l "$dir"
+          [ "$code" = 1 ] || { echo "${ERR}exit $code, expected 1"; exit 1; }
+
+      - name: pc harness capture --smoke (no AMD card here)
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc harness capture --smoke --force || code=$?
+          echo "exit $code after $SECONDS s (expected 1)"
+          [ "$code" = 1 ] || { echo "${ERR}exit $code, expected 1"; exit 1; }
+
+      - name: pc harness capture --smoke, with the fallback (no AMD card here)
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc harness capture --smoke --capture ddagrab --force || code=$?
+          echo "exit $code after $SECONDS s (expected 1)"
+          [ "$code" = 1 ] || { echo "${ERR}exit $code, expected 1"; exit 1; }
+
+      - name: pc harness corpus (no AMD card here)
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc harness corpus --force || code=$?
+          echo "exit $code after $SECONDS s (expected 1)"
+          [ "$code" = 1 ] || { echo "${ERR}exit $code, expected 1"; exit 1; }
+          dir=$(ls -d .dogfood/harness/*/ | tail -1); ls -l "$dir"
+          for f in harness.json build.out build.err ffmpeg.log; do [ -s "$dir$f" ] || { echo "${ERR}$f didn't come"; exit 1; }; done
+          cat "${dir}build.err"; tail -5 "${dir}ffmpeg.log"
+          rm "${dir}build.err" "${dir}ffmpeg.log"; id=$(ls .dogfood/jobs | grep corpus | tail -1); tools/mac/pc logs "${id%.json}" --force
+          for f in build.err ffmpeg.log; do [ -s "$dir$f" ] || { echo "${ERR}pc logs didn't bring $f"; exit 1; }; done
+
+      - name: kairo-verify from C:\\kairo, with the DLLs pc deploy put there
+        if: always()
+        shell: bash
+        run: |
+          code=0
+          printf '%s' '{"id":"ipcm-build","cmd":["C:\\kairo\\bin\\current\\kairo-verify.exe","corpus","build","--encoder","ipcm","--ffmpeg","C:\\kairo\\tools\\ffmpeg\\bin\\ffmpeg.exe","--out","C:\\kairo\\logs\\ipcm"],"cwd":null,"max_seconds":600,"abort_on_input":true,"window":"hidden"}' >b.json
+          printf '%s' '{"id":"ipcm-check","cmd":["C:\\kairo\\bin\\current\\kairo-verify.exe","corpus","check","C:\\kairo\\logs\\ipcm","--ffprobe","C:\\kairo\\tools\\ffmpeg\\bin\\ffprobe.exe"],"cwd":null,"max_seconds":600,"abort_on_input":true,"window":"hidden"}' >c.json
+          tools/mac/pc run b.json --force || code=$?
+          tools/mac/pc run c.json --force || code=$?
+          rm b.json c.json; exit $code
+
+      - name: pc harness events
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc harness events || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc logs
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc logs --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: What the record of the video engines holds
+        if: always()
+        shell: bash
+        run: |
+          n=0; for f in .dogfood/harness/*/encoder-use.json; do [ -s "$f" ] && { n=$((n + 1)); echo "== $f"; cat "$f"; echo; }; done
+          [ "$n" -ge 3 ] || { echo "${ERR}only $n records"; exit 1; } # two captures and a corpus
+
+      - name: Everything the runs left
+        if: always()
+        shell: bash
+        run: |
+          find .dogfood -type f | sort | head -60
+          for f in .dogfood/harness/*/harness.json; do echo "== $f"; /usr/bin/jq -c '{exit_code, reason, phases}' "$f"; done
+          for f in .dogfood/harness/*/*.log .dogfood/harness/*/*.err; do [ -s "$f" ] && { echo "== $f"; tail -25 "$f" | cut -c1-300; }; done
+          exit 0
+
+      # M1's "checks found only in code comments".
+      - name: What stopping the tasks ends, and what outlives them
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          bad=0; say() { if [ "$1" = 1 ]; then echo "RIGHT $2"; else echo "WRONG $2"; bad=1; fi; }
+          ps() { powershell -NoProfile -Command "$1" | tr -d '\r'; }
+          agent() { ps "(Get-CimInstance Win32_Process -Filter \"Name='kairo-devrun.exe'\" | Where-Object { \$_.CommandLine -match 'watch\s*\$' }).ProcessId"; }
+          ran() { ps "(Get-ScheduledTaskInfo -TaskPath '\\Kairo\\' -TaskName Ensure).LastRunTime.ToString('HH:mm:ss')"; }
+          hello() { ps "@(Get-Process kairo-hello -ErrorAction SilentlyContinue).Count"; }
+          grep -E '"cmd":"(watch|ensure)"' /c/kairo/logs/devrun.log | cut -c1-200
+          a=$(agent); r=$(ran); sleep 125; b=$(agent); s=$(ran)
+          [ -n "$a" ] && [ "$a" = "$b" ] && [ "$r" != "$s" ]; say $((1 - $?)) "the watch agent outlives the Ensure task: pid $a, then $b; the task ran at $r, then $s"
+          ps "Start-ScheduledTask -TaskPath '\\Kairo\\' -TaskName Engine"
+          for i in $(seq 1 20); do [ "$(hello)" = 1 ] && break; sleep 1; done
+          n=$(hello); say $((n == 1)) "the Engine task starts the hello window: $n running"
+          ps "Stop-ScheduledTask -TaskPath '\\Kairo\\' -TaskName Engine"; sleep 2
+          n=$(hello); say $((n == 0)) "stopping the Engine task closes it: $n running"
+          tools/mac/pc run hello --force >run-hello.txt 2>&1 & p=$!
+          for i in $(seq 1 30); do [ "$(hello)" = 1 ] && break; sleep 1; done
+          n=$(hello); say $((n == 1)) "the Run task starts a job's program: $n running"
+          ps "Stop-ScheduledTask -TaskPath '\\Kairo\\' -TaskName Run"; sleep 2
+          n=$(hello); say $((n == 0)) "stopping the Run task ends the job's program: $n running"
+          wait $p; echo "pc run said (exit $?):"; tail -5 run-hello.txt
+          exit $bad
+
+      - name: pc doctor
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc doctor || echo "doctor: exit $?"
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      - name: pc rollback
+        if: always()
+        shell: bash
+        run: |
+          SECONDS=0; code=0
+          tools/mac/pc rollback --force || code=$?
+          echo "exit $code after $SECONDS s (expected 0)"
+          [ "$code" = 0 ] || { echo "${ERR}exit $code, expected 0"; exit 1; }
+
+      # Last, since nothing can be captured after it.
+      - name: What pc status says of a locked screen
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          tools/mac/pc status | grep -i 'screen'
+          rundll32.exe user32.dll,LockWorkStation; sleep 8
+          tools/mac/pc status | tee locked.txt | grep -i 'screen'
+          tools/mac/pc status --json | /usr/bin/jq -c '.watch'
+          grep -q 'LogonUI.exe is running' locked.txt && echo "RIGHT pc status sees the lock" || { echo "WRONG pc status doesn't see the lock"; exit 1; }
