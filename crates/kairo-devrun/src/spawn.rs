@@ -47,8 +47,9 @@ impl fmt::Display for StartError {
 /// Starts `command` suspended, puts it in a new kill-on-close job and lets it run, so even its
 /// first instructions run inside the job and every process it starts can be stopped. With a
 /// `job_name`, another process can ask [`platform::job_holds`] whether a program is the job's.
-// TODO(verify) on the PC (M0): this nests correctly when `kairo-devrun` itself runs inside the
-// scheduled task's job (nested jobs exist since Windows 8; CI covers only the plain case).
+// It nests in the scheduled task's own job, as jobs can since Windows 8: stopping `\Kairo\Run`
+// ended the job's program on GitHub's Windows Server 2025 (2026-12-26). CI's tests cover only the
+// plain case.
 pub fn start_in_job(
     command: &mut Command,
     creation_flags: u32,
@@ -102,7 +103,7 @@ pub fn ensure(layout: &Layout) -> ExitCode {
 
 /// `engine`: runs `kairo-hello.exe` from this build until it exits. It runs in a kill-on-close
 /// job, so stopping `\Kairo\Engine` (which ends only this process) also closes the window.
-// TODO(verify) on the PC (M0): Stop-ScheduledTask \Kairo\Engine closes the hello window.
+// On GitHub's Windows Server 2025 it did (2026-12-26).
 pub fn engine(layout: &Layout) -> ExitCode {
     if let Err(code) = app::require_interactive(layout, "engine") {
         return code;
@@ -144,8 +145,8 @@ pub fn engine(layout: &Layout) -> ExitCode {
 
 /// Starts a program that outlives this process: without standard handles or a console, and
 /// outside the scheduled task's job if Windows allows it.
-// TODO(verify) on the PC (M0): the watch agent outlives the \Kairo\Ensure task instance in both
-// branches below (cookbook §12, item 16); devrun.log should show one "started" per logon.
+// On GitHub's Windows Server 2025 the watch agent outlived nine runs of `\Kairo\Ensure` (2026-12-26;
+// cookbook §12, item 16). On the PC, devrun.log should show one "started" per sign-in (M1).
 fn spawn_detached(layout: &Layout, exe: &Path, args: &[&str]) -> io::Result<Child> {
     let mut command = Command::new(exe);
     command
