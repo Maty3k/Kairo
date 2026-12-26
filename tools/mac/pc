@@ -1599,6 +1599,7 @@ JQ_PROBE_SUMMARY='
  else "trace: \(.check.frames) frames in \(.trace_seconds) s, "
    + (if .pass then "PASS: whole, and it replays to its summary"
       else "FAIL: \(.check.problem // "no new frame for 3 s or more")" end) end),
+(if .unsteady != null then "the testbed'"'"'s own frames were not steady: \(.unsteady)" else empty end),
 (if .borderless != null then "yellow border: Windows'"'"' answer to hiding it: \(.borderless)" else empty end)
 | gsub("[[:cntrl:]]"; " ")
 '
