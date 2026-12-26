@@ -629,10 +629,9 @@ pub fn recipes(encoder: Encoder) -> Vec<Recipe> {
             .fails(&["content.bars_lines"], &["content.bars"]),
         R::mux("unreadable", Video::Defect(Defect::Unreadable), None)
             .fails(&["content.barcode"], &[]),
-        // A cue or another track's beep is sound between the track's own beeps too.
+        // A cue is sound between the track's own beeps too; another track's beep, found as one, isn't.
         R::mux("cue", Video::Good, Some(Defect::Cue)).fails(&["audio.cue"], &["audio.tone_snr"]),
-        R::mux("leak", Video::Good, Some(Defect::Leak))
-            .fails(&["audio.routing"], &["audio.tone_snr"]),
+        R::mux("leak", Video::Good, Some(Defect::Leak)).fails(&["audio.routing"], &[]),
         R::mux("noisy", Video::Good, Some(Defect::Noisy)).fails(&["audio.tone_snr"], &[]),
         R {
             expect: Video::Hdr(Curve::Natural),

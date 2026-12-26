@@ -1732,12 +1732,7 @@ fn aac_clips_from_synth_behave() {
             None,
             &["audio.tone_snr", "audio.cue"],
         ),
-        (
-            "leak",
-            Some(Defect::Leak),
-            None,
-            &["audio.tone_snr", "audio.routing"],
-        ),
+        ("leak", Some(Defect::Leak), None, &["audio.routing"]),
         ("noisy", Some(Defect::Noisy), None, &["audio.tone_snr"]),
         (
             "game-late",
