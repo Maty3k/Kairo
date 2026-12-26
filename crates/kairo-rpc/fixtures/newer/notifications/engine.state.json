@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "method": "engine.state",
+  "params": {
+    "state": "paused",
+    "since": "2026-12-26T19:31:07.000Z"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocol": {
+      "major": 0,
+      "minor": 9,
+      "patch": 2
+    },
+    "engine": {
+      "name": "kairo-engine",
+      "version": "0.9.2",
+      "pid": 4242,
+      "startedAt": "2026-12-26T18:04:11.250Z",
+      "build": "0123abc"
+    },
+    "features": [
+      "hevc"
+    ],
+    "session": 7
+  }
+}

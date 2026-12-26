@@ -11,6 +11,7 @@ The exit rule's public log ([M1, "The exit-rule clock"](../milestones/M1.md#the-
 | Date | Day | Engine work | PC available for 2 hours | Code | Counted so far | Loop signals |
 |---|---|---|---|---|---|---|
 | 2026-12-25 | Before the first commit, and excluded in any case: the PC was unavailable | About 1 hour | No | `kairo-capture` and `kairo-wgc-probe`, tested on GitHub's Windows runner | 0 | None |
+| 2026-12-26 | Excluded: the PC was unavailable | About 1 hour | No | `kairo-capture`: its tests wait for no fixed time any more, and it is merged (#53) | 0 | None |
 
 A loop signal is the same compile, borrow or COM error class unresolved after 3 attempts, or an `unsafe` crash unresolved after 1 day.
 

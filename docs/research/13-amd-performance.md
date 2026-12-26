@@ -526,6 +526,11 @@ Hotkeys are stored as `HKLM\SOFTWARE\AMD\DVR\<Name>` = "Mod+Mod,Key". AMD states
 | All hotkeys off | `HKCU\Software\AMD\DVR\HotkeysDisabled` = 1 | – | [M] |
 
 - **Kairo's Alt+F8 and Alt+F6 clash with none of these.**
+- **Corrected 2026-12-26** from other people's PCs and tools; `kairo-hotkey-probe` reads all of it, and SP9's diff confirms it on this PC:
+  - `HKLM` holds AMD's defaults. A hotkey the user changes goes to `HKCU\Software\AMD\DVR` under the same name, and counts first [M, replay-vault].
+  - Arrow keys are written as Windows' names (`Ctrl+Alt,VK_UP`; `Rotation00Hotkey`, `Rotation90Hotkey` and so on) and mouse buttons as `MOUSE_MIDDLE` or `MOUSE_5` (`MicPushToTalkHotkey`) [M]. Whether a function key is written `F8` or `VK_F8` isn't known; the probe reads both.
+  - `ToggleUpscaling` and `ToggleFrameGen` (Alt+Shift+G) hold hotkeys though their names don't end in `Hotkey` [M]. `ToggleRsPerfOverlayProfileHotkey` is Ctrl+Shift+X [M].
+  - Chill, Anti-Lag and Boost have theirs as numbers in `HKCU\Software\AMD\CN` [L, one source, AutoOS]: `ChillHk` 0x127A, `DelagHk` 0x124C, `BoostHk` 0x124B, `DelagBoostIndicatorHk` 0x10124C. Read as virtual-key codes, one to a byte, they are Alt+F11, Alt+L, Alt+K and Alt+Shift+L. **Alt+F11 is also the plan's proposed Flag key.**
 - AMD loads an in-game hotkey module into games (`amdihk64.dll`, seen by third-party code) [M]. So an AMD combination may be caught *inside the game* while `RegisterHotKey` for the same keys still succeeds. **Detect conflicts by parsing AMD's registry**, not by relying on `ERROR_HOTKEY_ALREADY_REGISTERED` (1409).
 - Third-party "how to clip with AMD" pages listing Alt+F8/F9/F10 for AMD conflict with each other and look like copies of NVIDIA guides. Don't rely on them.
 
@@ -930,6 +935,8 @@ float4 main(float4 pos : SV_Position) : SV_Target {
 - Jellyfin AMD hardware acceleration: https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/amd/
 - ForceComposedFlip README: https://github.com/fernandoenzo/ForceComposedFlip
 - AMDHotkeys (default hotkey table): https://github.com/johngibbs/AMDHotkeys/blob/51fa86e94c7c5d44e4d9f78d7c0ff316414b1b26/AMDHotkeys.psm1
+- replay-vault (user's hotkeys over AMD's defaults, the text forms): https://github.com/ItsFlamme/replay-vault/blob/06703bb5e5254d861633209277c545cabb1b950e/src/amd.rs
+- AutoOS (Chill, Anti-Lag and Boost hotkeys as numbers): https://github.com/tinodin/AutoOS/blob/644c7bfed0161847c5362c0a5a68eb42bc130f30/src/AutoOS.Core/Helpers/GPU/AmdHelper.cs
 - AMDLSS5 AMD DVR registry probe: https://github.com/Wehaveall/AMDLSS5/blob/51e8f342929f8632e4d5f27bd3e84a81db5b3b4a/src/helper/runtime/overlay_amd.cpp
 - AMD DVR tweak scripts: https://github.com/HickerDicker/SapphireOS (AMD Dwords by imribiy.bat) · https://github.com/ToXTweaks/ToX-Free-Utility (GPUTweaks.cs)
 - PDH usage in Rust: https://github.com/shm11C3/HardwareVisualizer/blob/main/core/src/infrastructure/providers/windows/pdh_provider.rs · engine-type test: https://github.com/McHauge/Spout-Multi-Recorder (internal/hwstat/parse_windows_test.go)

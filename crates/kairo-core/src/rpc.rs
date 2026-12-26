@@ -234,9 +234,20 @@ pub fn parse_incoming(payload: &[u8]) -> Result<Incoming, Rejection> {
 
 /// A request as one JSON object, ready for [`write_frame`].
 pub fn request(id: u64, method: &str, params: Value) -> Vec<u8> {
+    message(Some(id), method, params)
+}
+
+/// A notification as one JSON object, ready for [`write_frame`].
+pub fn notification(method: &str, params: Value) -> Vec<u8> {
+    message(None, method, params)
+}
+
+fn message(id: Option<u64>, method: &str, params: Value) -> Vec<u8> {
     let mut object = Map::new();
     object.insert("jsonrpc".to_owned(), Value::from("2.0"));
-    object.insert("id".to_owned(), Value::from(id));
+    if let Some(id) = id {
+        object.insert("id".to_owned(), Value::from(id));
+    }
     object.insert("method".to_owned(), Value::from(method));
     object.insert("params".to_owned(), params);
     Value::Object(object).to_string().into_bytes()
@@ -366,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_single_json_objects() {
+    fn requests_and_notifications_are_single_json_objects() {
         let bytes = request(9, "hello.keys", json!({"limit": 5}));
         let parsed = parse_incoming(&bytes).unwrap();
         assert_eq!(
@@ -376,6 +387,14 @@ mod tests {
                 method: "hello.keys".to_owned(),
                 params: json!({"limit": 5}),
             }
+        );
+        // A notification is the same without an id.
+        assert_eq!(
+            parse_incoming(&notification("clip.saved", json!({"a": 1}))),
+            Ok(Incoming::Notification {
+                method: "clip.saved".to_owned(),
+                params: json!({"a": 1}),
+            })
         );
     }
 }
