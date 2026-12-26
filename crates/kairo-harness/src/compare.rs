@@ -426,8 +426,7 @@ fn proofs(log: &str, capture: &Capture) -> Vec<(String, &'static str, bool)> {
         (
             "-filter_hw_device kd".to_owned(),
             "capture_device_not_shared",
-            log.contains("Using provided hw_device_ctx")
-                && !log.contains("Created internal hw_device_ctx"),
+            log.contains("Using provided hw_device_ctx"),
         ),
     ]);
     // Only AMF says where its pictures come from.

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `kairo-tone.exe beeps` (docs/research/16-verify-testbed/README.md §5): the "voice chat"
-//! beep, 2 kHz by default, at every whole QPC second + 500 ms but one in ten ([`Tone::plays`]; with
-//! `--every-second`, none is left out), on the default playback device, from its own process. The
-//! harness starts it beside the testbed, never as its child, so an include-tree capture of the
-//! testbed's process doesn't take it as game sound. Its log, `kairo_core::testbed_log`'s tone format, says when each beep was
-//! meant to play and when it did; it names no device and no path (CLAUDE.md).
+//! beep, 2 kHz by default, at every whole QPC second + 500 ms but one in ten
+//! ([`beeps::voice_sounds`]; with `--every-second`, none is left out), on the default playback
+//! device, from its own process. The harness starts it beside the testbed, never as its child, so
+//! an include-tree capture of the testbed's process doesn't take it as game sound. Its log,
+//! `kairo_core::testbed_log`'s tone format, says when each beep was meant to play and when it did;
+//! it names no device and no path (CLAUDE.md).
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -13,7 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kairo_core::testbed_log::{Event, TONE_LOG_HEADER, ToneHeader, ToneRecord, VoiceRecord};
-use kairo_core::testsig::Tone;
 use kairo_core::timeline::HNS_PER_SECOND;
 use kairo_window::platform;
 
@@ -103,7 +103,7 @@ pub fn run(config: &ToneConfig) -> u8 {
                 break;
             }
             // A second left out has no beep and no line: the numbers go on past it.
-            if !config.every_second && !Tone::Voice.plays(first_second + next as i64) {
+            if !beeps::voice_sounds(first_second, next, config.every_second) {
                 next += 1;
                 continue;
             }

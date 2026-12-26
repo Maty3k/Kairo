@@ -15,7 +15,7 @@
 
 use std::collections::VecDeque;
 
-use kairo_core::testsig::{self, BEEP_MS, BEEP_PEAK_DBFS};
+use kairo_core::testsig::{self, BEEP_MS, BEEP_PEAK_DBFS, Tone};
 use kairo_core::timeline::HNS_PER_SECOND;
 
 /// The stream's rate.
@@ -272,6 +272,12 @@ pub fn voice_target(first_second: i64, k: u64, offset_ms: u32) -> i64 {
     (first_second + k as i64) * HNS_PER_SECOND + i64::from(offset_ms) * 10_000
 }
 
+/// Whether voice beep k sounds: one second in ten has none ([`Tone::plays`]), unless `every_second`
+/// is to have its beep.
+pub fn voice_sounds(first_second: i64, k: u64, every_second: bool) -> bool {
+    every_second || Tone::Voice.plays(first_second + k as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +297,17 @@ mod tests {
         assert!((gain(-30.0) - 1.0).abs() < 1e-7);
         assert!((gain(-36.0) - 0.501_187).abs() < 1e-6);
         assert_eq!(voice_target(100, 2, 500), 1_025_000_000);
+    }
+
+    /// A single beep that tells someone something must sound in whichever second it falls.
+    #[test]
+    fn one_second_in_ten_is_silent_unless_every_second_is_asked_for() {
+        let of_ten = |every_second| {
+            (0..10)
+                .filter(|&k| voice_sounds(7, k, every_second))
+                .count()
+        };
+        assert_eq!((of_ten(false), of_ten(true)), (9, 10));
     }
 
     #[test]
