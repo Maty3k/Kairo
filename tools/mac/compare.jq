@@ -125,7 +125,7 @@ def mode_line($alone; $recorded):
        mode_line($alone; $recorded)
       else empty end),
      ($runs | map(.capture.delivery // empty) | if . == [] then empty else
-       "the recordings: Windows delivered \(map(.delivered) | add) pictures, \(map(.encoded) | add) were encoded, \(map(.dropped) | add) not needed, \(map(.duplicated) | add) shown again for want of a new one" end),
+       "the recordings got \(map(.new_per_second | fixed) | join(", ")) new pictures a second: Windows delivered \(map(.delivered) | add), of which \(map(.dropped) | add) weren't needed, and \(map(.duplicated) | add) of the \(map(.encoded) | add) encoded are repeats" end),
      (if .repeats > 0 then "done again: " + ([.runs[] | select(.outcome != "ok") | "run \(.n) (\(.outcome | gsub("_"; " ")))"] | join(", ")) else empty end),
      (if .scene.hdr // false then "note: that screen is in HDR. The engine will also turn each picture into SDR on the card, which isn't in this number" else empty end),
      (if any(.runs[]; .capture.border // false) then "note: Windows kept its yellow border around the game while it was recorded" else empty end),

@@ -27,6 +27,7 @@ REPORT = json.loads((ROOT / 'crates/kairo-harness/tests/compare-report.json').re
 # This report's notes are tested on their own.
 REPORT['scene']['hdr'] = False
 FLIP, COPY = 'Hardware: Independent Flip', 'Composed: Copy with GPU GDI'
+OVERLAY = 'Hardware Composed: Independent Flip'
 
 # Frame rates by the runs' places, in the order A B B A A B: 2.5%, 2% and 2.5% lost. The report's screen
 # has 179.96 Hz.
@@ -106,6 +107,8 @@ class Verdict(unittest.TestCase):
         self.assertTrue(lines[7].startswith('recording costs 2.33% of the average frame rate, and 2.33% of the 1% lows. '
                                             "Three pairs can show a large loss, but they can't prove a small one"), lines[7])
         self.assertEqual(lines[8], 'present mode: the same without and with recording')
+        self.assertEqual(lines[9], "the recordings got 60.00, 60.00, 60.00 new pictures a second: Windows delivered 27360, of "
+                                   "which 13680 weren't needed, and 0 of the 13680 encoded are repeats")
         self.assertEqual(lines[-1], 'VERDICT: at most 5%: fine for a quick look')
 
     def test_a_large_loss_is_too_much(self):
@@ -267,6 +270,8 @@ class Verdict(unittest.TestCase):
                               ({FLIP: 100}, {FLIP: 98, COPY: 2}, True),
                               ({FLIP: 98, COPY: 2}, {FLIP: 98, COPY: 2}, False),
                               ({FLIP: 98, COPY: 2}, {FLIP: 90, COPY: 10}, True),
+                              ({FLIP: 60, COPY: 40}, {FLIP: 40, COPY: 60}, True),
+                              ({FLIP: 980, COPY: 20}, {FLIP: 980, COPY: 5, OVERLAY: 15}, True),
                               ({FLIP: 1000}, {FLIP: 995, COPY: 5}, False)):
             modes = Comparison()
             for n in modes.stats:

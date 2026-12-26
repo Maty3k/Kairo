@@ -421,9 +421,10 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            when it can't be judged. --owner-present is required: this job doesn't stop
                            for a game, a fullscreen window or the owner's input. Games with an
                            anti-cheat are refused. --judge fetches and judges a finished run again,
-                           after a dropped connection. --seconds (5 to 59) and --picture test
-                           (FFmpeg's own picture, with h264_mf) are rehearsals, never a verdict.
-                           The last line is the verdict; without one, something failed before it.
+                           after a dropped connection. --seconds 5 is a first try of 2 to 3 minutes;
+                           it and --picture test (FFmpeg's own picture, with h264_mf) are rehearsals,
+                           never a verdict. The last line is the verdict; without one, something
+                           failed before it.
   harness events [--ack STAMP]
                            Run the reset checks that harness runs left pending. Never refuses. A reset
                            found blocks all of them until the owner has seen it and said so; then
