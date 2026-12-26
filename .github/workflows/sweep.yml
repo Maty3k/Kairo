@@ -214,6 +214,7 @@ jobs:
         shell: bash
         run: |
           . "$LIB"
+          mkdir -p .dogfood/jobs
           path=$(/usr/bin/jq -r '.aliases."180hz"' .dogfood/pc/monitors.json | tr -d '\r')
           script='$d = "C:\kairo\logs\moves"; $b = "C:\kairo\bin\current"; [void](New-Item -ItemType Directory $d)'
           script="$script"'; Start-Process "$b\testbed.exe" "--monitor PATH --mode windowed --pace timer --fps 360 --pattern motion --beep off --seconds 40 --ready $d\ready.json --log $d\testbed.log" -NoNewWindow'
@@ -222,12 +223,3 @@ jobs:
           /usr/bin/jq -n --arg path "$path" --arg s "$script" '($s | split("PATH") | join($path)) as $s | {id: "moves", cmd: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-Command", $s], cwd: null, max_seconds: 90, abort_on_input: false, window: "hidden"}' >.dogfood/jobs/moves.json
           expect 0 tools/mac/pc run .dogfood/jobs/moves.json --force
           ls -l /c/kairo/logs/moves; cat /c/kairo/logs/moves/ready.json /c/kairo/logs/moves/moves.json; tail -2 /c/kairo/logs/moves/moves.trace
-
-      - name: Everything the runs left
-        if: always()
-        shell: bash
-        run: |
-          find .dogfood -type f | sort | head -80; ls -l /c/kairo/logs | tail -60
-          for f in .dogfood/harness/*/harness.json; do echo "== $f"; /usr/bin/jq -c '{verb, exit_code, reason, phases: [.phases[] | "\(.name) \(.seconds) \(.outcome)"]}' "$f"; done
-          tail -40 /c/kairo/logs/devrun.log
-          exit 0
