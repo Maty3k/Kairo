@@ -296,7 +296,7 @@ Nothing else: no analytics, remote fonts or lookups. WebView2 keeps wry's defaul
 ```
 Kairo/ (public, GPL-3.0)  CLAUDE.md LICENSE SECURITY.md PRIVACY.md CHANGELOG.md THIRD_PARTY_NOTICES.md SETUP.md
 ├─ crates/  kairo-core (pure logic) · kairo-rpc · kairo-engine · kairo-net · kairo-cli · kairo-mock-engine
-│           kairo-verify · kairo-testbed · kairo-loadgen · kairo-probes · kairo-devrun
+│           kairo-verify · kairo-testbed · kairo-loadgen · kairo-capture · kairo-probes · kairo-devrun
 ├─ apps/ui/  Tauri 2 (src-tauri: engine client, kairo-media, clipboard, drag) + React/TS
 ├─ locales/ · data/{games,known-bad-drivers}.json · tools/{mac,pc}/ · .claude/commands/
 └─ docs/  PLAN.md (this plan) · research/ (00–13, 15–17, prototypes/) · adr/ · spikes/ · milestones/

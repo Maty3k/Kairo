@@ -92,7 +92,7 @@ Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 │  ├─ kairo-rpc/              serde + ts-rs + schemars types, rpc_methods! registry, PROTOCOL_VERSION, codec(), pipe_name(), fixtures
 │  ├─ kairo-engine/           bin kairo-engine: control (default) | --media | --ensure | --shutdown | --open
 │  ├─ kairo-net/              the only crate with sockets (update check, Sentry transport)
-│  ├─ kairo-cli/  kairo-mock-engine/  kairo-verify/  kairo-testbed/  kairo-probes/  kairo-devrun/
+│  ├─ kairo-cli/  kairo-mock-engine/  kairo-verify/  kairo-testbed/  kairo-capture/  kairo-probes/  kairo-devrun/
 ├─ apps/ui/                   Vite + React; apps/ui/src-tauri = crate kairo-ui
 ├─ shaders/                   kairo_nv12.hlsl, pointer.hlsl (include_str!, compiled at runtime)
 ├─ tools/mac/pc  tools/pc/*.ps1  data/games.json  docs/{research,adr,spikes,milestones}
@@ -103,7 +103,7 @@ Kairo/                        (public, GPL-3.0; "-only" vs "-or-later" is Q18)
 | Module | Files | Owner thread |
 |---|---|---|
 | control | `shell.rs` (T0 loop, tray, hotkeys, WinEvent, power), `ipc/` (pipe server, sessions, media link), `detect/`, `db.rs`, `crash/server.rs`, `logging.rs`, `lifecycle.rs` (mutex, job, Run key, restart policy) | T0 / tokio / detect / db |
-| capture | `device.rs`, `wgc.rs`, `wgc_rate.rs`, `dda.rs`, `pointer.rs`, `monitors.rs`, `hdr.rs`, `target.rs`, `health.rs` | pool worker → GPU thread |
+| capture | the crate `kairo-capture`, `dda.rs`, `pointer.rs`, `monitors.rs`, `hdr.rs`, `target.rs`, `health.rs` | pool worker → GPU thread |
 | gpu | `lock.rs` (GpuLock), `shaders.rs`, `convert.rs`, `nv12_selftest.rs`, `vp_fallback.rs`, `timer.rs` | GPU thread |
 | encode | `ffi_hw.rs`, `video.rs`, `amf_opts.rs`, `probe.rs`, `governor.rs`, `aac.rs`, `log.rs` | encoder thread |
 | save | `mux.rs`, `verify.rs` | save thread |
@@ -169,8 +169,9 @@ Version gates **[RC]**: `IsCursorCaptureEnabled` 19041 · `IsBorderRequired` + `
 WGC pool worker (OS)            GPU thread (ours, MTA, owns all immediate-context work under GpuLock)
   FrameArrived:                   loop on the QPC pacer (high-res waitable timer):
     TryGetNextFrame → Mailbox       frame = mailbox newest (older ones Close()d by the handler)
-    (newest wins, older Close())    consume(): ContentSize check → Recreate | CopyResource → ring[i]; frame.Close()
-  item.Closed → mailbox.closed      at tick: newest ring slot with ts ≤ tick (else repeat) → convert → NV12 pool frame → encoder channel
+    (newest wins, older Close())    consume(): copy the ContentSize part → ring[i]; frame.Close()
+  closed target: asked at each      at tick: newest ring slot with ts ≤ tick (else repeat) → convert → NV12 pool frame → encoder channel
+    wake, no event (§2.4)
 ```
 
 - `IDirect3DDevice` (WinRT) is not `Send`: build `GpuDevice` on the GPU thread. WGC runtime classes are `Send + Sync` **[RC]**.
@@ -285,7 +286,7 @@ pub struct AdvancedColorInfo2 { pub header: DISPLAYCONFIG_DEVICE_INFO_HEADER, pu
 pub const GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(15);
 ```
 - DXGI cannot tell ACM/WCG SDR from plain SDR; only `active_color_mode` can. FP16 pool only when HDR is active.
-- Poll `IDXGIFactory1::IsCurrent()` at 1 Hz; when false, create a **new** factory, re-read, and `Recreate` the pool with the other format. Win+Alt+B toggles HDR for tests.
+- Poll `IDXGIFactory1::IsCurrent()` at 1 Hz; when false, create a **new** factory, re-read, and start a new pool and session in the other format (§2.4). Win+Alt+B toggles HDR for tests.
 
 ### 2.7 Health, fullscreen, own windows
 
@@ -307,7 +308,7 @@ pub const GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCON
 4. `RequestAccessAsync(..).join()` only on an MTA thread; never `.join()` on T0 (STA).
 5. Two pool buffers; never hold a WGC frame across ticks.
 6. Never set `MinUpdateInterval` to exactly 1/fps (≈45 fps on 60 Hz) or 0 on the 360 Hz panel.
-7. `Recreate` on any `ContentSize` change; never with 0×0.
+7. Make the pool as large as the monitor and copy the `ContentSize` part; never `Recreate` (§2.4).
 8. `D3D_DRIVER_TYPE_UNKNOWN` with an explicit adapter; `IDXGIAdapter` (not `…1`) for the parameter.
 9. Elevated games: window capture may fail (0x80070424/0x80070057) or go black → monitor fallback.
 10. Device removed (driver update, TDR): rebuild device, pool (`Recreate(newDevice)`), DDA, ring textures, FFmpeg contexts; start a new epoch.
@@ -1123,7 +1124,7 @@ $trig = @((New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAM
           (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)))
 Register-ScheduledTask -TaskPath '\Kairo\' -TaskName 'Ensure' -Action $ens -Trigger $trig -Principal $prin -Settings $set -Force
 ```
-Whether a standard (non-admin) user may register the logon trigger, and whether `-RepetitionInterval` without `-RepetitionDuration` repeats indefinitely on this build, are **[U]** (M0). Ad-hoc equivalent of the task model (no priority control, so never for timing): `schtasks /create /tn "Kairo\Adhoc" /tr "C:\kairo\builds\current\kairo-probes.exe wgc --seconds 30" /sc once /st 00:00 /it /rl LIMITED /f` then `schtasks /run /tn "Kairo\Adhoc"`.
+Whether a standard (non-admin) user may register the logon trigger, and whether `-RepetitionInterval` without `-RepetitionDuration` repeats indefinitely on this build, are **[U]** (M0). Ad-hoc equivalent of the task model (no priority control, so never for timing): `schtasks /create /tn "Kairo\Adhoc" /tr "C:\kairo\builds\current\kairo-wgc-probe.exe caps" /sc once /st 00:00 /it /rl LIMITED /f` then `schtasks /run /tn "Kairo\Adhoc"`.
 
 ### 10.3 `tools/mac/pc` (bash; remote shell is pwsh 7)
 
@@ -1211,9 +1212,9 @@ Exit rule (plan, decision 26): log every engine day; count PC-available days onl
 |---|---|---|---|
 | 1 | `cargo xwin check` of `ffmpeg-sys-next` end to end on the Mac | Mac-side compile loop for the encode crate | M0 exit 5 (fallback: PC-generated bindings) |
 | 2 | Audio start rule (§5.3) in real players | A/V sync of every clip | M3 task 9 + SP8 player matrix |
-| 3 | `MinUpdateInterval` OS default; delivered rate per interval on 360/180 Hz; VRR behaviour | duplicate ticks vs copy cost | SP2 |
+| 3 | `MinUpdateInterval` OS default (16 ms on CI's runner); delivered rate per interval on 360/180 Hz; VRR behaviour | duplicate ticks vs copy cost | SP2 |
 | 4 | Whether WGC (window vs monitor) demotes Independent Flip; AFMF frames visible to capture | game latency/VRR; warning text | SP1, 13 §3.2 |
-| 5 | Unpackaged `RequestAccessAsync(Borderless)` prompt/result on 25H2/26H2 | yellow border | SP2 |
+| 5 | Unpackaged `RequestAccessAsync(Borderless)` prompt/result (`DeniedByUser` on CI's runner) on 25H2/26H2 | yellow border | SP2 |
 | 6 | PDH engine-type name on AMD (`VideoCodec`?) and visibility of other processes to a standard user | IR detection, governor | SP9 (`typeperf -q "GPU Engine"`) |
 | 7 | AMD registry names for IR and hotkeys; IR host process path | coexistence warning | SP9 diff script |
 | 8 | VCN default split on RX 7000; VCN 5 AV1 alignment; `REQUESTED_THROUGHPUT` scope | headroom, AV1 offer | SP1/SP7 |
