@@ -149,9 +149,11 @@ pub struct HdrState {
     pub active: bool,
     /// 24H2 and later: SDR, WCG or HDR. `None` before 24H2, where only `active` tells.
     pub mode: Option<ColorMode>,
-    /// The SDR white level in nits (`SDRWhiteLevel` / 1000 × 80).
+    /// The SDR white level in nits (`SDRWhiteLevel` / 1000 × 80), or 0 if Windows doesn't say.
+    /// 80 is a real level, so it can't stand for that: an HDR picture shown for 240 nits but
+    /// converted for 80 would come out three times too bright.
     pub sdr_white_nits: f64,
-    /// DXGI's maximum luminance in nits.
+    /// DXGI's maximum luminance in nits, or 0 if it doesn't list the output.
     pub max_luminance_nits: f64,
     /// Bits per colour channel.
     pub bits_per_color: u32,
