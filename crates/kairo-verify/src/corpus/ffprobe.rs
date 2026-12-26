@@ -11,13 +11,13 @@
 //! on `file:<name>` with only the `file` protocol, so neither its JSON nor its messages name a
 //! folder, and the last message line it prints is kept with any path taken out.
 //!
-//! What FFmpeg's demuxer does that is expected here, as ffprobe 8.0.1 shows on the Mac's
-//! VideoToolbox corpus: it ignores the edit lists when asked to (`-ignore_editlist 1`, as the
-//! parser's timing does); it moves a stream's dts down by its most negative composition offset,
-//! so that no pts comes before its dts; a stream's `duration_ts` is the smaller of `mdhd`'s
-//! duration and the sum of `stts`; its `default` disposition is the track's enabled flag; and
-//! its colour is the SPS VUI's whenever the VUI has a colour description (a clip whose `colr`
-//! says 6/6/6 over a VUI of 1/1/1 reads bt709), `colr`'s otherwise.
+//! What FFmpeg's demuxer does that is expected here, as ffprobe n9.0.2, the pinned version, shows
+//! on the Mac's VideoToolbox corpus: it ignores the edit lists when asked to (`-ignore_editlist
+//! 1`, as the parser's timing does); it moves a stream's dts down by its most negative composition
+//! offset, so that no pts comes before its dts; a stream's `duration_ts` is the smaller of
+//! `mdhd`'s duration and the sum of `stts`; its `default` disposition is the track's enabled flag;
+//! and its colour is `colr`'s before the SPS VUI's (`colour`). ffprobe gives every field compared
+//! here on every clip of that corpus, so one it leaves out is a difference like any other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
@@ -295,6 +295,35 @@ fn colour_names(primaries: u16, transfer: u16, matrix: u16) -> [Option<&'static 
     [primaries, transfer, matrix]
 }
 
+/// The colour FFmpeg 9 gives an H.264 track: the code points of its primaries, transfer and
+/// matrix, and whether its range is full, `None` where neither `colr` nor the SPS VUI says.
+///
+/// `parameters_from_context` in its `libavformat/demux.c` puts the container's values back over
+/// those the decoder took from the SPS:
+/// 1. `colr`'s three codes together, if any of them is specified (not 2);
+/// 2. its range flag, which an `nclx` box always has, whatever its codes;
+/// 3. the VUI's for what `colr` leaves open.
+///
+/// So a clip whose `colr` says 6/6/6 over a VUI of 1/1/1 (`colr.mp4`) reads smpte170m. ffprobe
+/// 8.0.1 had it the other way round, bt709 from the VUI, and disagrees with this on that clip.
+fn colour(vui: &h264::Vui, colr: &[Colr]) -> (Option<[u16; 3]>, Option<bool>) {
+    let nclx = colr.iter().rev().find_map(|c| match *c {
+        Colr::Nclx {
+            primaries,
+            transfer,
+            matrix,
+            full_range,
+            ..
+        } => Some(([primaries, transfer, matrix], full_range)),
+        Colr::Other(_) => None,
+    });
+    let codes = nclx
+        .map(|(codes, _)| codes)
+        .filter(|codes| codes.iter().any(|&c| c != 2))
+        .or(vui.colour.map(|(p, t, m)| [p, t, m].map(u16::from)));
+    (codes, nclx.map(|(_, full)| full).or(vui.full_range))
+}
+
 /// What the parser read of one track, in ffprobe's terms.
 #[derive(Debug, Default)]
 struct Want {
@@ -349,30 +378,8 @@ fn stream_fields(clip: &Clip, index: usize, track: &Track) -> Want {
                 {
                     want.set("pix_fmt", "yuv420p");
                 }
-                // The VUI's colour when it has one, colr's otherwise.
-                let vui = sps.vui.unwrap_or_default();
-                let colour = match (vui.colour, colr.as_slice()) {
-                    (Some((p, t, m)), _) => Some((
-                        p.into(),
-                        t.into(),
-                        m.into(),
-                        vui.full_range.unwrap_or(false),
-                    )),
-                    (
-                        None,
-                        [
-                            Colr::Nclx {
-                                primaries,
-                                transfer,
-                                matrix,
-                                full_range,
-                                ..
-                            },
-                        ],
-                    ) => Some((*primaries, *transfer, *matrix, *full_range)),
-                    _ => None,
-                };
-                if let Some((p, t, m, full)) = colour {
+                let (codes, full_range) = colour(&sps.vui.unwrap_or_default(), colr);
+                if let Some([p, t, m]) = codes {
                     let [p, t, m] = colour_names(p, t, m);
                     for (field, name) in [
                         ("color_primaries", p),
@@ -383,6 +390,8 @@ fn stream_fields(clip: &Clip, index: usize, track: &Track) -> Want {
                             want.set(field, name);
                         }
                     }
+                }
+                if let Some(full) = full_range {
                     want.set("color_range", if full { "pc" } else { "tv" });
                 }
             }
@@ -592,12 +601,14 @@ pub fn compare(file: &str, clip: &Clip, json: &str) -> CrossCheck {
             continue;
         };
         for (field, ours) in stream_fields(clip, index, track).fields {
-            if let Some(theirs) = got(stream, field)
-                && theirs != ours
-            {
-                out.differ(format!(
+            match got(stream, field) {
+                Some(theirs) if theirs == ours => {}
+                Some(theirs) => out.differ(format!(
                     "stream {index}: {field} is {ours} to the parser, {theirs} to ffprobe"
-                ));
+                )),
+                None => out.differ(format!(
+                    "stream {index}: {field} is {ours} to the parser, ffprobe gives none"
+                )),
             }
         }
         let theirs = by_stream.get(&position).map_or(&[][..], Vec::as_slice);

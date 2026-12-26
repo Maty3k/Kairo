@@ -1448,10 +1448,7 @@ fn bars_lines(plan: &Plan, decoded: &Decoded, a: &Analysis) -> Outcome {
         return Outcome::skip("the picture is too small for the bars band");
     }
     let (limit, source) = match plan.bars_lines_codes {
-        Some(codes) => (
-            codes,
-            "the corpus's calibration, max(4, 2 × its worst good clip) (README §7.4)",
-        ),
+        Some(codes) => (codes, crate::corpus::CALIBRATION),
         None => (
             profile::BARS_LINES_MAX_CODES,
             "README §2 item 14 (proposed)",
