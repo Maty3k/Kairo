@@ -441,10 +441,10 @@ testbed.exe --monitor <monitorDevicePath> [--mode borderless|windowed|exclusive]
 ## 5. The voice-tone process (`kairo-tone.exe`)
 
 ```
-kairo-tone.exe beeps [--hz 2000] [--offset-ms 500] [--seconds S] [--dbfs -30] [--run-tag N] [--log FILE] [--stop-on-stdin-eof]
+kairo-tone.exe beeps [--hz 2000] [--offset-ms 500] [--seconds S] [--dbfs -30] [--every-second] [--run-tag N] [--log FILE] [--stop-on-stdin-eof]
 ```
 
-- **Signal.** A 2 kHz beep, same envelope as the game beep, starting at the absolute QPC whole second + 500 ms, in every second but those left out (§2 item 8), which get no `v` line.
+- **Signal.** A 2 kHz beep, same envelope as the game beep, starting at the absolute QPC whole second + 500 ms, in every second but those left out (§2 item 8), which get no `v` line. With `--every-second` none is left out: `pc harness compare` signals the owner with it.
   - `--dbfs` above −30 is refused (CL:26).
   - On the half-second grid, even 2nd-harmonic distortion of the 1 kHz beep (measured −87 to −107 dB [Mac]) lands at game-beep times, never voice times.
 - **Device.** WASAPI shared render only, console default device, the same `audio` module as the testbed.

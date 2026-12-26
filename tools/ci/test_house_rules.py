@@ -646,7 +646,8 @@ class Repository(unittest.TestCase):
         ssh.key server.pem kairo.pfx kairo.p12 apple.p8 kairo.snk putty.ppk kairo.cer kairo.crt
         id_rsa id_ecdsa id_ed25519 id_ed25519.pub kairo_pc .env .env.local
         bootstrap-report.json watch.json displays.json monitors.json env.json bench.json harness.json
-        harness-displays.json corpus-report.json verify.json verify.txt pre.json ready.json
+        harness-displays.json corpus-report.json verify.json verify.txt pre.json stats.json
+        compare.txt ready.json
         expect.json last-build.json next.json m0-1.result.json good.report.json bench-1.decision.json
         good.expect.json amd-diff/key before.json after-driver.json diff-driver.txt logs/run.log
     '''
