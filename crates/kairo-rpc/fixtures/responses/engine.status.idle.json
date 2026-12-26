@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "state": "idle",
+    "buffer": {
+      "bufferedMs": 0,
+      "capacityMs": 300000,
+      "bytes": 0
+    },
+    "savesInFlight": 0,
+    "sessionLocked": false,
+    "displayOn": true
+  }
+}

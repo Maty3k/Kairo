@@ -1,0 +1,778 @@
+{
+  "$defs": {
+    "BufferStatus": {
+      "description": "The replay buffer. As the notification `buffer.status` it comes at most twice a second, and\nonly to a client that asked for that topic in `engine.hello`.",
+      "properties": {
+        "bufferedMs": {
+          "description": "How long a clip could be if a key were pressed now, in ms. It starts again from 0 after a\npause or a restart of the recording, because a clip never spans one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "description": "The memory it uses, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capacityMs": {
+          "description": "How much the buffer holds once it is full, in ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bufferedMs",
+        "capacityMs",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "ClientInfo": {
+      "description": "A program that calls the engine.",
+      "properties": {
+        "name": {
+          "description": "Its name, such as `kairo-cli`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ClipFailed": {
+      "description": "What `clip.failed` says: there is no clip.",
+      "properties": {
+        "jobId": {
+          "description": "The id that `clip.save` answered. A save that a key started has one too.",
+          "type": "string"
+        },
+        "message": {
+          "description": "Why, in English, for a log or a terminal. It never holds a path.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/FailedReason",
+          "description": "Why, for the program that reads this."
+        }
+      },
+      "required": [
+        "jobId",
+        "reason",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ClipSaveParams": {
+      "description": "What `clip.save` takes: either `bindingId` or `lengthS`, and when the key was pressed.",
+      "properties": {
+        "bindingId": {
+          "description": "The key binding whose length the clip gets. Error -32004 if there is no such binding.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lengthS": {
+          "description": "The clip's length in whole seconds, from 1 to 300.",
+          "format": "uint32",
+          "maximum": 300,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "qpc": {
+          "description": "When the key was pressed, which is where the clip ends however late the call arrives: QPC\ntime in units of 100 ns, so the counter times 10,000,000 divided by its frequency. Without\nit, or if it lies in the future, the clip ends when the engine reads the call.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ClipSaved": {
+      "description": "What `clip.saved` says: the clip's file is complete and has passed its check.",
+      "properties": {
+        "clipId": {
+          "description": "The clip's id in the library, which stays the same when its file gets another name.",
+          "type": "string"
+        },
+        "durationMs": {
+          "description": "How long it is, in ms. It can be up to a second longer than asked, because it starts on a\nkeyframe.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fileName": {
+          "description": "Its file's name, without the folder.",
+          "type": "string"
+        },
+        "jobId": {
+          "description": "The id that `clip.save` answered. A save that a key started has one too.",
+          "type": "string"
+        },
+        "missingSound": {
+          "description": "The audio tracks where silence stands in for sound that was lost. Usually empty.",
+          "items": {
+            "$ref": "#/$defs/MissingSound"
+          },
+          "type": "array"
+        },
+        "shortened": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Shortened"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set exactly when the clip is shorter than asked."
+        }
+      },
+      "required": [
+        "jobId",
+        "clipId",
+        "fileName",
+        "durationMs",
+        "missingSound"
+      ],
+      "type": "object"
+    },
+    "Empty": {
+      "description": "Nothing yet. Later versions may add fields.",
+      "type": "object"
+    },
+    "EngineInfo": {
+      "description": "A running engine.",
+      "properties": {
+        "name": {
+          "description": "`kairo-engine`, or `kairo-mock-engine` for the mock.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "Its process id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "description": "When it started: RFC 3339, in UTC.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "pid",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "EngineState": {
+      "description": "Whether the engine is recording into its replay buffer.",
+      "oneOf": [
+        {
+          "const": "idle",
+          "description": "There is nothing to record: no game is running.",
+          "type": "string"
+        },
+        {
+          "const": "recording",
+          "description": "It is recording.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "Recording is on hold: the PC is locked, its screens are off, or somebody paused it.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It should be recording and can't: the capture or the encoder doesn't work.",
+          "type": "string"
+        }
+      ]
+    },
+    "EngineStatus": {
+      "description": "What `engine.status` answers: what the engine is doing right now.",
+      "properties": {
+        "buffer": {
+          "$ref": "#/$defs/BufferStatus",
+          "description": "The replay buffer, as in `buffer.status`."
+        },
+        "displayOn": {
+          "description": "The PC's screens are on. While they are off, nothing can be captured.",
+          "type": "boolean"
+        },
+        "game": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Game"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The game it records. Missing when there is none."
+        },
+        "savesInFlight": {
+          "description": "How many saves have not ended in `clip.saved` or `clip.failed` yet.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionLocked": {
+          "description": "The PC is locked, so nothing can be captured.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/EngineState",
+          "description": "Whether it is recording."
+        }
+      },
+      "required": [
+        "state",
+        "buffer",
+        "savesInFlight",
+        "sessionLocked",
+        "displayOn"
+      ],
+      "type": "object"
+    },
+    "ErrorData": {
+      "description": "An error's `data`: its `kind`, and what else a program needs to know about it.",
+      "oneOf": [
+        {
+          "description": "The connection hasn't had a successful `engine.hello` yet.",
+          "properties": {
+            "kind": {
+              "const": "notReady",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The client and the engine speak different major versions. The client should ask the engine\nto stop with `engine.shutdown`, and start the one it belongs to.",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/ProtocolVersion",
+              "description": "The version the engine speaks."
+            },
+            "kind": {
+              "const": "protocolMismatch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "engine"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The engine is doing something that rules this out for now.",
+          "properties": {
+            "kind": {
+              "const": "busy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "There is nothing with the id that the call names.",
+          "properties": {
+            "kind": {
+              "const": "notFound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Somebody else changed it since the client read it.",
+          "properties": {
+            "kind": {
+              "const": "conflict",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Another program holds that key.",
+          "properties": {
+            "kind": {
+              "const": "hotkeyInUse",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Nothing can be captured.",
+          "properties": {
+            "kind": {
+              "const": "captureUnavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No encoder works.",
+          "properties": {
+            "kind": {
+              "const": "encoderUnavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Windows, or a setting, doesn't allow it.",
+          "properties": {
+            "kind": {
+              "const": "denied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was cancelled.",
+          "properties": {
+            "kind": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This engine or this PC can't do that.",
+          "properties": {
+            "kind": {
+              "const": "unsupported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Not in safe mode.",
+          "properties": {
+            "kind": {
+              "const": "safeMode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FailedReason": {
+      "description": "Why a save gave no clip.",
+      "oneOf": [
+        {
+          "const": "noFootage",
+          "description": "Nothing had been recorded by the time the key was pressed.",
+          "type": "string"
+        },
+        {
+          "const": "diskFull",
+          "description": "The disk is full.",
+          "type": "string"
+        },
+        {
+          "const": "cannotWrite",
+          "description": "The file couldn't be written for another reason: the folder is gone, or may not be used.",
+          "type": "string"
+        },
+        {
+          "const": "badFile",
+          "description": "The file was written twice, and didn't pass its check either time.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "Kairo itself went wrong.",
+          "type": "string"
+        }
+      ]
+    },
+    "Game": {
+      "description": "A game.",
+      "properties": {
+        "name": {
+          "description": "Its name, as Kairo shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "HelloParams": {
+      "description": "What `engine.hello` takes. Only `protocol` is needed.",
+      "properties": {
+        "client": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which program is calling, for the engine's log."
+        },
+        "protocol": {
+          "$ref": "#/$defs/ProtocolVersion",
+          "description": "The version the client speaks."
+        },
+        "topics": {
+          "description": "The notifications to send that a client has to ask for. All others come anyway.",
+          "items": {
+            "$ref": "#/$defs/Topic"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "HelloResult": {
+      "description": "What `engine.hello` answers.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/EngineInfo",
+          "description": "The engine itself."
+        },
+        "features": {
+          "description": "What this engine can do that not every engine can. No names are defined yet.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "$ref": "#/$defs/ProtocolVersion",
+          "description": "The version the engine speaks."
+        },
+        "safeMode": {
+          "description": "The safe mode the engine is in after repeated crashes: 1 is the fallback encoder, 2 also\nthe fallback capture, 3 no recording at all. Missing when all is well.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "engine",
+        "features"
+      ],
+      "type": "object"
+    },
+    "JobRef": {
+      "description": "A job the engine has begun. A notification with the same `jobId` says how it ended.",
+      "properties": {
+        "jobId": {
+          "description": "The job's id. Compare it, and read nothing into it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "MissingSound": {
+      "description": "How much sound one audio track lacks.",
+      "properties": {
+        "missingMs": {
+          "description": "How much is missing in all, in ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "track": {
+          "$ref": "#/$defs/Track",
+          "description": "The track."
+        }
+      },
+      "required": [
+        "track",
+        "missingMs"
+      ],
+      "type": "object"
+    },
+    "ProtocolVersion": {
+      "description": "A version of the contract. Two programs can talk when their `major` is the same: within one\n`major`, versions only add.",
+      "properties": {
+        "major": {
+          "description": "Goes up when something is changed or taken away.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor": {
+          "description": "Goes up when something is added.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
+    },
+    "Shortened": {
+      "description": "Why a clip is shorter than asked.",
+      "properties": {
+        "askedMs": {
+          "description": "The length asked for, in ms.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/ShortenedReason",
+          "description": "What made it shorter. If several things did, the one that cost the most."
+        }
+      },
+      "required": [
+        "askedMs",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ShortenedReason": {
+      "description": "What can make a clip shorter than asked.",
+      "oneOf": [
+        {
+          "const": "justStarted",
+          "description": "Recording had only just started.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "Recording had been on hold (the PC locked, its screens off, or paused), and the clip has\nonly what came after that.",
+          "type": "string"
+        },
+        {
+          "const": "restarted",
+          "description": "Recording had to start again (another window or picture size, or the graphics driver), and\nthe clip has only what came after that.",
+          "type": "string"
+        },
+        {
+          "const": "memoryLimit",
+          "description": "The buffer's memory limit left no room for more.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "The picture stopped before the clip's end, as when the game closes.",
+          "type": "string"
+        }
+      ]
+    },
+    "ShutdownParams": {
+      "description": "What `engine.shutdown` takes.",
+      "properties": {
+        "reason": {
+          "description": "Why, for the engine's log, such as `update`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StatusParams": {
+      "description": "What `engine.status` takes: nothing.",
+      "type": "object"
+    },
+    "Topic": {
+      "description": "A notification that a client has to ask for, by its name.",
+      "oneOf": [
+        {
+          "const": "buffer.status",
+          "description": "`buffer.status`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Track": {
+      "description": "A clip's audio tracks.",
+      "oneOf": [
+        {
+          "const": "mix",
+          "description": "All the others together: the track that players play.",
+          "type": "string"
+        },
+        {
+          "const": "game",
+          "description": "The game.",
+          "type": "string"
+        },
+        {
+          "const": "mic",
+          "description": "The microphone.",
+          "type": "string"
+        },
+        {
+          "const": "voiceChat",
+          "description": "Voice chat.",
+          "type": "string"
+        },
+        {
+          "const": "everythingElse",
+          "description": "Every other program.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Made from crates/kairo-rpc; don't edit. Its README says how to change the contract. The types are in $defs. A reader passes over fields, enum values and notifications that aren't here: a newer minor version may have added them.",
+  "errors": {
+    "busy": -32003,
+    "cancelled": -32010,
+    "captureUnavailable": -32007,
+    "conflict": -32005,
+    "denied": -32009,
+    "encoderUnavailable": -32008,
+    "hotkeyInUse": -32006,
+    "notFound": -32004,
+    "notReady": -32001,
+    "protocolMismatch": -32002,
+    "safeMode": -32012,
+    "unsupported": -32011
+  },
+  "methods": {
+    "clip.save": {
+      "description": "Saves the last seconds as a clip. The answer comes at once, with the id of the job. `clip.saved` or `clip.failed` follows it with the same id, whatever happens to the save.",
+      "params": {
+        "$ref": "#/$defs/ClipSaveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobRef"
+      }
+    },
+    "engine.hello": {
+      "description": "Opens a connection: the client says which version it speaks, and learns who the engine is. Every connection starts with it. Error -32002 if the two speak different major versions. A client may call it again to ask for other topics.",
+      "params": {
+        "$ref": "#/$defs/HelloParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HelloResult"
+      }
+    },
+    "engine.shutdown": {
+      "description": "Stops the engine: it answers, finishes the saves in flight, and ends, which closes the connections. It works before `engine.hello` too.",
+      "params": {
+        "$ref": "#/$defs/ShutdownParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "engine.status": {
+      "description": "What the engine is doing right now.",
+      "params": {
+        "$ref": "#/$defs/StatusParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EngineStatus"
+      }
+    }
+  },
+  "notifications": {
+    "buffer.status": {
+      "description": "The state of the replay buffer, at most twice a second. Only a client that asked for the topic in `engine.hello` gets this.",
+      "params": {
+        "$ref": "#/$defs/BufferStatus"
+      }
+    },
+    "clip.failed": {
+      "description": "A save has given no clip. Every client gets this.",
+      "params": {
+        "$ref": "#/$defs/ClipFailed"
+      }
+    },
+    "clip.saved": {
+      "description": "A clip has been saved, by whatever key, program or button. Every client gets this.",
+      "params": {
+        "$ref": "#/$defs/ClipSaved"
+      }
+    }
+  },
+  "protocol": {
+    "major": 0,
+    "minor": 1
+  },
+  "title": "Kairo's engine contract"
+}

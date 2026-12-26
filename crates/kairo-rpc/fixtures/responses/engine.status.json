@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "state": "recording",
+    "buffer": {
+      "bufferedMs": 183400,
+      "capacityMs": 300000,
+      "bytes": 583212000
+    },
+    "game": {
+      "name": "Example Game"
+    },
+    "savesInFlight": 1,
+    "sessionLocked": false,
+    "displayOn": true
+  }
+}

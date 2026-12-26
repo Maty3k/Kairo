@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32013,
+    "message": "the library is being moved",
+    "data": {
+      "kind": "libraryMoving",
+      "percent": 40
+    }
+  }
+}

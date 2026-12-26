@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "engine.hello",
+  "params": {
+    "protocol": {
+      "major": 0,
+      "minor": 1
+    }
+  }
+}

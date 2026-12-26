@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "method": "clip.failed",
+  "params": {
+    "jobId": "01KDCM5T0V8Q3Z7R2W9E4N6B1X",
+    "reason": "diskFull",
+    "message": "the disk is full (os error 112)"
+  }
+}

@@ -1,15 +1,17 @@
 # Kairo workspace (docs/PLAN.md §2.11; layout: docs/research/15-implementation-cookbook.md §1).
-# Crates: kairo-core (shared contract and media maths, tested everywhere), the PC-side dev-loop tools,
-# the Mac's mock engine, and M1's kairo-verify (the clip checker, research 16), kairo-display
-# (monitor by device path, adapter by LUID), kairo-window (the Windows code M1's instruments share,
-# research 17 §3.1), kairo-harness, kairo-testbed (testbed.exe) and kairo-capture (the engine's
-# Windows.Graphics.Capture module and kairo-wgc-probe.exe).
+# Crates: kairo-core (shared formats and media maths, tested everywhere), kairo-rpc (the engine's
+# contract), the PC-side dev-loop tools, the Mac's mock engine, and M1's kairo-verify (the clip
+# checker, research 16), kairo-display (monitor by device path, adapter by LUID), kairo-window (the
+# Windows code M1's instruments share, research 17 §3.1), kairo-harness, kairo-testbed
+# (testbed.exe) and kairo-capture (the engine's Windows.Graphics.Capture module and
+# kairo-wgc-probe.exe).
 # The research prototypes under docs/research/prototypes/ are standalone and not members.
 
 [workspace]
 resolver = "3"
 members = [
     "crates/kairo-core",
+    "crates/kairo-rpc",
     "crates/kairo-devrun",
     "crates/kairo-hello",
     "crates/kairo-cli",
@@ -35,6 +37,7 @@ publish = false
 [workspace.dependencies]
 kairo-core = { path = "crates/kairo-core" }
 kairo-display = { path = "crates/kairo-display" }
+kairo-rpc = { path = "crates/kairo-rpc" }
 kairo-window = { path = "crates/kairo-window" }
 kairo-testbed = { path = "crates/kairo-testbed" }
 # serde and serde_json: moved on 2026-12-25, when 1.0.229 was yanked and serde_json below 1.0.157 had
@@ -50,6 +53,10 @@ wasapi = "=0.26.0"
 # it leaves out the FFT resampler and its realfft and num-complex dependencies. Checked on
 # crates.io on 2026-10-24: MIT OR Apache-2.0.
 rubato = { version = "=5.0.1", default-features = false }
+# TypeScript and JSON Schema made from kairo-rpc's types (docs/PLAN.md §2.1), in its tests only.
+# Checked on crates.io on 2026-12-26: MIT.
+schemars = "=1.2.3"
+ts-rs = "=12.0.1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
