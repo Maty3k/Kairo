@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32002,
+    "message": "Protocol mismatch",
+    "data": {
+      "kind": "protocolMismatch",
+      "engine": {
+        "major": 0,
+        "minor": 9,
+        "patch": 2
+      },
+      "update": "ready"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "engine.hello",
+  "params": {
+    "protocol": {
+      "major": 0,
+      "minor": 1
+    },
+    "client": {
+      "name": "kairo-ui",
+      "version": "0.1.0"
+    },
+    "topics": [
+      "buffer.status"
+    ]
+  }
+}

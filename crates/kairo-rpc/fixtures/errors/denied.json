@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32009,
+    "message": "Windows does not allow it",
+    "data": {
+      "kind": "denied"
+    }
+  }
+}

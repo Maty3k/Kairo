@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "engine.shutdown",
+  "params": {
+    "reason": "update",
+    "waitMs": 5000
+  }
+}

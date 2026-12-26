@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "method": "clip.saved",
+  "params": {
+    "jobId": "01KDCM5T0V8Q3Z7R2W9E4N6B1X",
+    "clipId": "01KDCM5T9H4J6K8M0P2S5V7Y3C",
+    "fileName": "2026-12-26_19-31-07_Example Game.mp4",
+    "durationMs": 12017,
+    "shortened": {
+      "askedMs": 30000,
+      "reason": "monitorUnplugged",
+      "monitor": 2
+    },
+    "missingSound": [
+      {
+        "track": "music",
+        "missingMs": 4011,
+        "gaps": 1
+      },
+      {
+        "track": "mic",
+        "missingMs": 21
+      }
+    ],
+    "poster": "a1b2c3"
+  }
+}
