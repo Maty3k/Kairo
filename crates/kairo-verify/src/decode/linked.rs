@@ -17,6 +17,7 @@
 
 use std::ops::ControlFlow;
 use std::path::PathBuf;
+use std::sync::Once;
 
 use ffmpeg::format::sample::Type as Layout;
 use ffmpeg::format::{Pixel, Sample};
@@ -66,6 +67,10 @@ pub fn build() -> super::LinkedFfmpeg {
 
 /// FFmpeg's error, as a message for a report: its code's text only, never a path.
 fn text(error: Error) -> String {
+    // `Display` takes FFmpeg's own codes' texts from a table that is empty until this fills it
+    // (ffmpeg-next's util/error.rs); once, and before the first look, since the table has no lock.
+    static TEXTS: Once = Once::new();
+    TEXTS.call_once(ffmpeg::util::error::register_all);
     error.to_string()
 }
 
@@ -413,5 +418,27 @@ mod tests {
             assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()), "{version}");
         }
         assert_eq!(ffmpeg.config_sha256.len(), 64);
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_opened_says_why() {
+        let start = |clip: PathBuf| match Linked::new(clip).open() {
+            Err(DecodeError::Start(why)) => why,
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("opened it"),
+        };
+        let clip = std::env::temp_dir().join(format!("kairo-no-mp4-{}.mp4", std::process::id()));
+        std::fs::write(&clip, [b'x'; 4_096]).unwrap();
+        let why = start(clip.clone());
+        std::fs::remove_file(&clip).unwrap();
+        // One of FFmpeg's own codes, and one of the C library's.
+        assert_eq!(
+            why,
+            "FFmpeg couldn't open the clip: Invalid data found when processing input"
+        );
+        assert_eq!(
+            start(clip),
+            "FFmpeg couldn't open the clip: No such file or directory"
+        );
     }
 }
