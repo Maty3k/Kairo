@@ -3,7 +3,8 @@
 # in the owner's session (interactive, unelevated). Then wait for C:\kairo\logs\<id>.result.json
 # and print it with the job's output. Refuses while the PC is busy unless --force.
 # Exit code: 0 ok, 1 the job failed or could not run, 2 bad job, 3/4 refused, 5 still running
-# when the wait ended, 6 kairo-devrun stopped the job (time limit or owner input).
+# when the wait ended, 6 kairo-devrun stopped the job or didn't start it (time limit, owner input, a
+# game, another program's fullscreen window).
 
 Assert-PcIdle 'run' ([bool]$Pc['FullscreenRefuses'])
 
@@ -54,11 +55,17 @@ $reason = [string](Get-Field $result 'reason')
 Send-KV 'job_exit' ([string]$exitCode)
 Send-KV 'job_reason' $reason
 if ((Get-Field $result 'aborted') -eq $true) {
-    Say ('job ' + $job.Id + ' was stopped by kairo-devrun (' + $reason + ')')
+    $what = ' was stopped by kairo-devrun ('
+    if ($null -eq $exitCode) { $what = ' was not started by kairo-devrun (' }
+    Say ('job ' + $job.Id + $what + $reason + ')')
     Exit-Pc 6
 }
 if ($reason -and ($reason -cne 'exited')) {
     Say ('job ' + $job.Id + ' did not run normally (' + $reason + ')')
+    if ($reason -ceq 'invalid_job') {
+        # Test-KairoJob passed it, so the two sides know different fields.
+        Say 'The kairo-devrun on the PC is most likely older than this job: pc sync, pc build and pc deploy, then try again.'
+    }
     Exit-Pc 1
 }
 if ($exitCode -ne 0) {

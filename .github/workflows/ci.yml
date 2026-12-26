@@ -47,8 +47,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Test kairo-core, the mock engine, kairo-verify, and the pure parts of the testbed, the harness, kairo-window and the probes
-        run: cargo test -p kairo-core -p kairo-mock-engine -p kairo-verify -p kairo-testbed -p kairo-harness -p kairo-window -p kairo-probes --locked
+      - name: Test kairo-core, the mock engine, kairo-verify, and the pure parts of the testbed, the harness, kairo-window, kairo-capture and the probes
+        run: cargo test -p kairo-core -p kairo-mock-engine -p kairo-verify -p kairo-testbed -p kairo-harness -p kairo-window -p kairo-capture -p kairo-probes --locked
 
       # The shipped kairo-verify has no dev-tools: it never spawns FFmpeg (research 16 §2 item 3).
       - name: kairo-verify without dev-tools
@@ -91,10 +91,17 @@ jobs:
       - name: shellcheck (tools/mac)
         run: shellcheck tools/mac/pc tools/mac/keychain-askpass tools/mac/*.sh
 
+  # Two halves on two machines, since every merge waits for them.
   windows:
-    name: Windows (build, clippy, tests, lossless corpus)
+    name: Windows (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - build, tests
+          - clippy, kairo-verify as it ships, lossless corpus
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,25 +159,31 @@ jobs:
           (Join-Path $ff 'bin') >> $env:GITHUB_PATH
 
       - name: Build
+        if: matrix.part == 'build, tests'
         run: cargo build --workspace --all-targets --locked
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
       # The runner has a desktop: kairo-window's cover tests and the hotkey probe's registrations
-      # fail here rather than report a skip.
+      # fail here rather than report a skip, and
+      # kairo-capture's tests capture real windows.
       - name: Test
+        if: matrix.part == 'build, tests'
         env:
           KAIRO_CI_DESKTOP: "1"
         run: cargo test --workspace --locked
 
+      - name: Clippy
+        if: matrix.part != 'build, tests'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
       # The shipped kairo-verify: the linked decoder and no dev-tools (research 16 §2 item 3).
       - name: Test kairo-verify without dev-tools, as it ships
+        if: matrix.part != 'build, tests'
         run: cargo test -p kairo-verify --no-default-features --lib --locked
 
       # Research 16 §9's W tier: every defect but B-frames, built with the pinned ffmpeg.exe (its real
       # muxer and AAC) and judged by the linked decoder. Generated here; never uploaded.
       - name: CI's lossless corpus, judged by the linked decoder
+        if: matrix.part != 'build, tests'
         shell: pwsh
         run: |
           cargo build -p kairo-verify --release --locked

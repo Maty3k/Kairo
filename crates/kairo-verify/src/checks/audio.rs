@@ -5,11 +5,15 @@
 //!
 //! Audio sample s of a track plays at s / 48 kHz on the clip's timeline, AAC priming included,
 //! and a picture at its own sample's presentation time: both from Kairo's sample tables, with no
-//! edit list (`container.no_editlist` owns that). The game beep of flash m is expected where the
-//! barcode line puts testbed frame F·m; the voice and mic beeps are found by scanning the tracks
-//! that should carry them, and every track is then measured at those times.
+//! edit list (`container.no_editlist` owns that). Every second of the clip has a [`Slot`] for each
+//! tone a track should carry: the game's at flash m, where the barcode line or the testbed's log
+//! puts testbed frame F·m; the voice's and the mic's by `kairo-tone`'s log, a synthetic clip's
+//! flashes, or the beeps found. Every track is measured at every slot, so a beep lost, too quiet,
+//! gone from one channel, or in a second the schedule leaves silent shows wherever it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use kairo_core::testsig;
 
 use serde_json::{Value, json};
 
@@ -25,7 +29,7 @@ use crate::profile::{self, Plan, Profile};
 pub(crate) enum Kind {
     /// The testbed's 1 kHz beep, at each flash.
     Game,
-    /// The voice-tone process's 2 kHz beep, at k s + 0.5 s on its own clock.
+    /// The voice-tone process's 2 kHz beep, at k s + 0.5 s on the performance counter.
     Voice,
     /// The 3 kHz mic marker, at k s + 0.25 s in synthetic clips.
     Mic,
@@ -34,11 +38,25 @@ pub(crate) enum Kind {
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::Game, Kind::Voice, Kind::Mic];
 
-    pub fn hz(self) -> f64 {
+    /// Its beep, as the testbed, `kairo-tone` and `synth` play it.
+    fn beep(self) -> testsig::Tone {
         match self {
-            Self::Game => 1_000.0,
-            Self::Voice => 2_000.0,
-            Self::Mic => 3_000.0,
+            Self::Game => testsig::Tone::Game,
+            Self::Voice => testsig::Tone::Voice,
+            Self::Mic => testsig::Tone::Mic,
+        }
+    }
+
+    pub fn hz(self) -> f64 {
+        f64::from(self.beep().hz())
+    }
+
+    /// The track that carries it alone.
+    fn own_track(self) -> &'static str {
+        match self {
+            Self::Game => "Game",
+            Self::Voice => "Voice chat",
+            Self::Mic => "Mic",
         }
     }
 
@@ -122,18 +140,59 @@ pub(crate) struct Track<'a> {
     pub expected: Expected,
     /// Its (L+R)/2 at 48 kHz.
     pub samples: &'a [f32],
+    /// Its (L−R)/2; empty unless it is stereo.
+    pub side: &'a [f32],
     /// Whether it was cut at [`profile::AUDIO_MAX_SECONDS`], so it ends before the clip does.
     pub truncated: bool,
 }
 
-/// Where the game beeps belong: each flash m with its expected onset, in audio samples.
+impl Track<'_> {
+    /// Its left and right channels over `span`, the same for a mono track; `None` past its end.
+    fn channels(&self, span: std::ops::Range<usize>) -> Option<[Vec<f32>; 2]> {
+        let mid = self.samples.get(span.clone())?;
+        let side = self.side.get(span).unwrap_or(&[]);
+        Some([1.0, -1.0].map(|sign| {
+            let side = side.iter().copied().chain(std::iter::repeat(0.0));
+            mid.iter().zip(side).map(|(m, s)| m + sign * s).collect()
+        }))
+    }
+
+    /// The narrowband level of `hz` over the steady part of a beep that starts at `at`: the
+    /// downmix's, the left channel's and the right's. Past the track's end it is silence: the
+    /// track stopped early; past the 10-minute cap it isn't known.
+    fn levels(&self, hz: f64, at: f64) -> Option<[f64; 3]> {
+        let (start, len) = audio::plateau(at)?;
+        let Some([left, right]) = self.channels(start..start + len) else {
+            return (!self.truncated).then_some([audio::db(0.0); 3]);
+        };
+        let level = |x: &[f32], start| audio::level_db(x, hz, start, len);
+        Some([
+            level(self.samples, start)?,
+            level(&left, 0)?,
+            level(&right, 0)?,
+        ])
+    }
+}
+
+/// One second's beep of a tone: where it belongs, and whether one plays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Slot {
+    /// The game beep's flash, the others' second.
+    pub second: i64,
+    /// Its onset, in samples.
+    pub at: f64,
+    /// False in a second the schedule leaves silent ([`testsig::Tone::plays`]).
+    pub due: bool,
+}
+
+/// Where the game beeps belong by the pictures: at each flash m the clip shows.
 pub(crate) fn game_expected(
     line: &Line,
     numbers: &[Option<i64>],
     pts: &[i64],
     timescale: u64,
     flash_fps: u32,
-) -> Vec<(i64, f64)> {
+) -> Vec<Slot> {
     // (testbed frame, clip time) of the readable frames after the held frame 0.
     let points: Vec<(i64, f64)> = numbers
         .iter()
@@ -169,79 +228,177 @@ pub(crate) fn game_expected(
         offsets.sort_by(f64::total_cmp);
         let alpha = offsets[((offsets.len() - 1) as f64 * 0.05).floor() as usize];
         let ticks = alpha + line.beta * n_f as f64;
-        out.push((m, ticks / timescale as f64 * RATE));
+        out.push(Slot {
+            second: m,
+            at: ticks / timescale as f64 * RATE,
+            due: Kind::Game.beep().plays(m),
+        });
     }
     out
 }
 
-/// Where the game beeps belong by the testbed's log (README §6.3 `av.offset`, with logs): beep m
-/// at the time it played, on the clip's clock (`clock`, from [`Source::clip_clock`]), for the
-/// flashes the clip shows. Comparing the clip's beeps with these is exact A/V: the testbed's
-/// own aim, played against shown, drops out.
-pub(crate) fn game_from_log(
-    source: &Source,
+/// The slot of `second` by a log, on the clip's clock (`clock`, from [`Source::clip_clock`]):
+/// where its line says the beep played or, without a line, at `rest` if the schedule leaves the
+/// second silent. `None` for a beep the log can't place.
+fn logged(
+    kind: Kind,
+    second: i64,
+    line: Option<Option<f64>>,
+    rest: Option<f64>,
     clock: f64,
-    numbers: &[Option<i64>],
-) -> Vec<(i64, f64)> {
+) -> Option<Slot> {
+    let (at, due) = match line {
+        Some(played) => (played?, true),
+        None if !kind.beep().plays(second) => (rest?, false),
+        None => return None,
+    };
+    Some(Slot {
+        second,
+        at: (at + clock) * RATE,
+        due,
+    })
+}
+
+/// Where the game beeps belong by the testbed's log (README §6.3 `av.offset`, with logs): beep m
+/// at the time it played, for the flashes the clip shows. Comparing the clip's beeps with these is
+/// exact A/V: the testbed's own aim, played against shown, drops out.
+pub(crate) fn game_from_log(source: &Source, clock: f64, numbers: &[Option<i64>]) -> Vec<Slot> {
     let readable = numbers.iter().flatten();
     let (Some(&first), Some(&last)) = (readable.clone().min(), readable.max()) else {
         return Vec::new();
     };
-    source
-        .beeps
-        .iter()
-        .filter_map(|&(m, n_f, played)| {
-            (first..=last)
-                .contains(&n_f)
-                .then(|| Some((m, (played? + clock) * RATE)))?
+    let lines: BTreeMap<i64, Option<f64>> = source.beeps.iter().map(|b| (b.0, b.2)).collect();
+    let f = i64::from(source.nominal_fps.max(1));
+    (first.div_euclid(f)..=last.div_euclid(f))
+        .filter(|m| f * m >= first)
+        .filter_map(|m| {
+            let line = lines.get(&m).copied();
+            logged(Kind::Game, m, line, source.display_s(f * m), clock)
         })
         .collect()
 }
 
-/// Where the voice beeps belong by `kairo-tone`'s log (`voices`: number, played time), on the
-/// clip's clock, within a clip of `length` samples.
-pub(crate) fn voice_from_log(voices: &[(i64, f64)], clock: f64, length: f64) -> Vec<f64> {
-    voices
+/// Where the voice beeps belong by `kairo-tone`'s log (`voices`: number, played time), `offset`
+/// seconds into each second of the performance counter, within a clip of `length` samples.
+pub(crate) fn voice_from_log(
+    voices: &[(i64, f64)],
+    offset: f64,
+    clock: f64,
+    length: f64,
+) -> Vec<Slot> {
+    let lines: BTreeMap<i64, f64> = voices
         .iter()
-        .map(|&(_, played)| (played + clock) * RATE)
-        .filter(|&at| at >= 0.0 && at + BEEP_LEN <= length)
+        .map(|&(_, played)| ((played - offset).round() as i64, played))
+        .collect();
+    let first = (-clock - offset).ceil();
+    let last = (length / RATE - clock - offset).floor();
+    (first as i64..=last as i64)
+        .filter_map(|second| {
+            let line = lines.get(&second).copied().map(Some);
+            let rest = Some(second as f64 + offset);
+            logged(Kind::Voice, second, line, rest, clock)
+        })
         .collect()
 }
 
-/// Where the game beeps belong (each flash m with its expected onset, in samples) and how they
-/// were placed, for the report; or why there are none.
-pub(crate) type GameWindows = Result<(Vec<(i64, f64)>, &'static str), String>;
-
-/// The beeps and levels each track shows at every event, worked out once for all six checks.
-pub(crate) struct Audio<'a> {
-    tracks: Vec<Track<'a>>,
-    /// Each flash m with its expected game onset (samples).
-    game: Vec<(i64, f64)>,
-    /// Per track, per tone, the beep measured at each event (the game's at each flash).
-    beeps: Vec<BTreeMap<Kind, Vec<Option<Beep>>>>,
-    /// Per track, per tone, the narrowband level in each event's steady part.
-    levels: Vec<BTreeMap<Kind, Vec<f64>>>,
-    /// Per track, per tone without events, the loudest 80 ms window of a sliding scan.
-    scans: Vec<BTreeMap<Kind, f64>>,
-    /// Per track, the cue's best match.
-    cues: Vec<Option<CueMatch>>,
-    /// Why there are no game windows, when there aren't.
-    no_game: Option<String>,
-    /// How the game windows were placed, for the report.
-    game_via: &'static str,
-    /// Where the voice beeps belong by `kairo-tone`'s log; empty without one.
-    voice_expected: Vec<f64>,
+/// Where `kind`'s beeps belong in a synthetic clip, whose seconds start at its flashes: after
+/// each of the `game` slots, and after the flash before the first.
+fn on_flashes(kind: Kind, game: &[Slot]) -> Vec<Slot> {
+    let before = game.first().map(|s| (s.second - 1, s.at - RATE));
+    before
+        .into_iter()
+        .chain(game.iter().map(|s| (s.second, s.at)))
+        .map(|(second, flash)| Slot {
+            second,
+            at: flash + f64::from(kind.beep().offset_ms()) * MS,
+            due: kind.beep().plays(second),
+        })
+        .collect()
 }
 
-/// How far a beep is searched for around where it should be: ±250 ms around a flash, then ±500
-/// ms (half the flash period) around a flash with no beep that close, and ±100 ms around
-/// another track's beep.
-const FLASH_RADIUS: f64 = 250.0 * MS;
+/// Where `kind`'s beeps belong when nothing but the `found` ones, in order, says: a second apart
+/// in a clip of `length` samples. The silent seconds are the ones that fit the beeps found best,
+/// so this can't tell sound that is whole seconds off, and in a clip shorter than
+/// [`testsig::REST_EVERY`] seconds one lost beep can pass for a silent second.
+fn on_found(kind: Kind, found: &[f64], length: f64) -> Vec<Slot> {
+    let Some(&base) = found.first() else {
+        return Vec::new();
+    };
+    let at = |k: i64| base + k as f64 * RATE;
+    let heard: BTreeSet<i64> = found
+        .iter()
+        .map(|f| ((f - base) / RATE).round() as i64)
+        .collect();
+    let seconds: Vec<i64> = ((-base / RATE).floor() as i64..=(length / RATE).ceil() as i64)
+        .filter(|&k| fits(at(k), length))
+        .collect();
+    let misfits = |first: &i64| {
+        let odd = |k: &&i64| kind.beep().plays(first + **k) != heard.contains(*k);
+        seconds.iter().filter(odd).count()
+    };
+    let first = (0..testsig::REST_EVERY).min_by_key(misfits).unwrap_or(0);
+    seconds
+        .iter()
+        .map(|&k| Slot {
+            second: first + k,
+            at: at(k),
+            due: heard.contains(&k) || kind.beep().plays(first + k),
+        })
+        .collect()
+}
+
+/// Whether a beep that belongs at `at` is whole in a clip of `length` samples, even as far off
+/// its picture as [`av_offset`] allows.
+fn fits(at: f64, length: f64) -> bool {
+    let slack = profile::AV_MAX_MS * MS;
+    at >= slack && at + BEEP_LEN + slack <= length
+}
+
+/// What was played while the clip was recorded, as far as its pictures and the logs say.
+pub(crate) struct Played {
+    /// The game beeps' slots and how they were placed, for the report; or why there are none.
+    pub game: Result<(Vec<Slot>, &'static str), String>,
+    /// The voice beeps' slots by `kairo-tone`'s log.
+    pub voice: Option<Vec<Slot>>,
+    /// The voice beep's peak, in dBFS.
+    pub voice_db: f64,
+    /// Whether the voice and the mic marker keep to the flashes, as in a synthetic clip.
+    pub synthetic: bool,
+}
+
+/// The beeps and levels each track shows in every slot, worked out once for all six checks.
+pub(crate) struct Audio<'a> {
+    tracks: Vec<Track<'a>>,
+    detectors: BTreeMap<Kind, Detector>,
+    /// Per tone, where its beeps belong; empty for a tone no track should carry, or none does.
+    slots: BTreeMap<Kind, Vec<Slot>>,
+    /// Per track, per tone, the beep measured in each slot.
+    beeps: Vec<BTreeMap<Kind, Vec<Option<Beep>>>>,
+    /// Per track, per tone, the levels in each slot ([`Track::levels`]).
+    levels: Vec<BTreeMap<Kind, Vec<Option<[f64; 3]>>>>,
+    /// Per track, per tone without slots, the loudest 80 ms window of a sliding scan.
+    scans: Vec<BTreeMap<Kind, f64>>,
+    /// Per track, the cue's best match, and the cue's length in samples.
+    cues: Vec<Option<CueMatch>>,
+    cue_len: f64,
+    /// Why the pictures place no game beeps, when they don't.
+    no_game: Option<String>,
+    /// How the game's slots were placed, for the report.
+    game_via: &'static str,
+    /// Whether the voice's slots come from `kairo-tone`'s log.
+    voice_logged: bool,
+    voice_db: f64,
+}
+
+/// How far a beep is searched for around its slot on a track that should carry it: ±250 ms, then
+/// ±500 ms (half way to the next) where none is that close. On another track, ±100 ms around the
+/// carrying track's beep.
+const NEAR_RADIUS: f64 = 250.0 * MS;
 const WIDE_RADIUS: f64 = 500.0 * MS;
 const EVENT_RADIUS: f64 = 100.0 * MS;
 
 /// A beep's length, in samples.
-const BEEP_LEN: f64 = 100.0 * MS;
+const BEEP_LEN: f64 = testsig::BEEP_MS as f64 * MS;
 
 /// One beep timed against the pictures.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,8 +407,8 @@ pub(crate) struct Timed {
     pub flash: Option<i64>,
     /// Where it should start (the game beep) or starts, in seconds.
     pub at_s: f64,
-    /// How far after its picture it plays, in ms; `None` where a track that carries the game
-    /// beep has none within [`WIDE_RADIUS`] of this flash.
+    /// How far after its picture it plays, in ms; `None` where a track that carries the beep has
+    /// none within [`WIDE_RADIUS`] of its slot.
     pub offset_ms: Option<f64>,
 }
 
@@ -277,127 +434,104 @@ fn preference(tracks: &[Track<'_>], first: &str) -> Vec<usize> {
 }
 
 impl<'a> Audio<'a> {
-    /// Measures `tracks` against the game beeps' expected onsets and how they were placed, or
-    /// why there are none, and the voice beeps' from `kairo-tone`'s log when there is one.
-    /// `cue` is the cue's PCM at 48 kHz.
-    pub fn new(
-        tracks: Vec<Track<'a>>,
-        game: GameWindows,
-        voice: Option<Vec<f64>>,
-        cue: &[f32],
-    ) -> Self {
+    /// Measures `tracks` against what was `played`. `cue` is the cue's PCM at 48 kHz.
+    pub fn new(mut tracks: Vec<Track<'a>>, played: Played, cue: &[f32]) -> Self {
         let detectors: BTreeMap<Kind, Detector> = Kind::ALL
             .iter()
             .map(|&k| (k, Detector::new(k.hz())))
             .collect();
-        let (game, game_via, no_game) = match game {
-            Ok((game, via)) => (game, via, None),
-            Err(why) => (Vec::new(), "game beeps", Some(why)),
+        // An engine save isn't told whether a mic marker was played: one at the marker's own
+        // level in the Mix or on the Mic track says so, and belongs in both.
+        let unsaid: Vec<usize> = (0..tracks.len())
+            .filter(|&i| matches!(tracks[i].title.as_str(), "Mix" | "Mic"))
+            .filter(|&i| tracks[i].expected.mic == Tone::Any)
+            .collect();
+        let marker = |b: &Beep| {
+            (b.level_db - testsig::BEEP_PEAK_DBFS).abs() <= profile::ROUTING_LEVEL_TOLERANCE_DB
         };
-        // Each tone's reference onsets (samples): the game's from the beeps found nearest each
-        // flash, the others from a scan.
-        let mut events: BTreeMap<Kind, Vec<f64>> = BTreeMap::new();
+        if unsaid.iter().any(|&i| {
+            let found = detectors[&Kind::Mic].scan(tracks[i].samples);
+            found.iter().any(marker)
+        }) {
+            for i in unsaid {
+                tracks[i].expected.mic = Tone::Present;
+            }
+        }
+        let (game, game_via, no_game) = match played.game {
+            Ok((game, via)) => (Some(game), via, None),
+            Err(why) => (None, "game beeps", Some(why)),
+        };
+        let longest = tracks.iter().map(|t| t.samples.len()).max().unwrap_or(0) as f64;
+        let mut slots = BTreeMap::new();
         let mut beeps: Vec<BTreeMap<Kind, Vec<Option<Beep>>>> =
             tracks.iter().map(|_| BTreeMap::new()).collect();
-        // The game: every track measured at each flash, further out where no beep that counts
-        // is near it, so a late or slipping track is timed rather than missed; the reference
-        // onset is the first carrying track's beep that counts, else the expected time.
-        let game_detector = &detectors[&Kind::Game];
-        for (i, track) in tracks.iter().enumerate() {
-            beeps[i].insert(
-                Kind::Game,
-                game.iter()
-                    .map(|&(_, e)| {
-                        let near = game_detector.measure(track.samples, e, FLASH_RADIUS);
-                        if near.is_some_and(|b| game_detector.counts(&b)) {
-                            return near;
-                        }
-                        game_detector.find(track.samples, e, WIDE_RADIUS).or(near)
-                    })
-                    .collect(),
-            );
-        }
-        let carriers = preference(&tracks, "Game");
-        events.insert(
-            Kind::Game,
-            game.iter()
-                .enumerate()
-                .map(|(j, &(_, e))| {
-                    carriers
-                        .iter()
-                        .filter(|&&i| tracks[i].expected.game == Tone::Present)
-                        .find_map(|&i| beeps[i][&Kind::Game][j].filter(|b| game_detector.counts(b)))
-                        .map_or(e, |b| b.at)
-                })
-                .collect(),
-        );
-        // Voice and mic: scanned in the tracks that should carry them, the dedicated one
-        // first; every track then measured near those onsets.
-        for (kind, first) in [(Kind::Voice, "Voice chat"), (Kind::Mic, "Mic")] {
-            let detector = &detectors[&kind];
-            let found = preference(&tracks, first)
+        let mut levels: Vec<BTreeMap<Kind, Vec<Option<[f64; 3]>>>> =
+            tracks.iter().map(|_| BTreeMap::new()).collect();
+        let mut scans: Vec<BTreeMap<Kind, f64>> = tracks.iter().map(|_| BTreeMap::new()).collect();
+        let mut game_windows: Vec<(f64, f64)> = Vec::new();
+        for (&kind, detector) in &detectors {
+            let counts = |b: &Beep| detector.counts(b);
+            let carriers: Vec<usize> = preference(&tracks, kind.own_track())
                 .into_iter()
                 .filter(|&i| tracks[i].expected.tone(kind) == Tone::Present)
-                .map(|i| detector.scan(tracks[i].samples))
-                .find(|onsets| !onsets.is_empty())
-                .unwrap_or_default();
-            // Detections first; without any, the voice log's times (README §6.3: voice windows
-            // from detections, else from the voice log).
-            let onsets: Vec<f64> = match (&voice, kind) {
-                (Some(logged), Kind::Voice) if found.is_empty() => logged.clone(),
-                _ => found.iter().map(|b| b.at).collect(),
-            };
-            for (i, track) in tracks.iter().enumerate() {
-                beeps[i].insert(
-                    kind,
-                    onsets
-                        .iter()
-                        .map(|&at| detector.measure(track.samples, at, EVENT_RADIUS))
-                        .collect(),
-                );
-            }
-            events.insert(kind, onsets);
-        }
-        // Levels in each event's steady part; a tone with no events is scanned instead, outside
-        // the game windows (± 10 ms).
-        let game_windows: Vec<(f64, f64)> = events[&Kind::Game]
-            .iter()
-            .map(|&at| (at - 10.0 * MS, at + 110.0 * MS))
-            .collect();
-        let mut levels = Vec::with_capacity(tracks.len());
-        let mut scans = Vec::with_capacity(tracks.len());
-        let longest = tracks.iter().map(|t| t.samples.len()).max().unwrap_or(0);
-        for track in &tracks {
-            let mut per_kind = BTreeMap::new();
-            let mut scanned = BTreeMap::new();
-            for kind in Kind::ALL {
-                let onsets = &events[&kind];
-                if onsets.is_empty() {
-                    let skip: &[(f64, f64)] = if kind == Kind::Game {
-                        &[]
-                    } else {
-                        &game_windows
-                    };
-                    scanned.insert(kind, scan_level(track.samples, kind.hz(), skip));
-                    continue;
+                .collect();
+            let mut placed = match (kind, &game, &played.voice) {
+                _ if carriers.is_empty() => Vec::new(),
+                (Kind::Game, Some(game), _) => game.clone(),
+                (Kind::Voice, _, Some(voice)) => voice.clone(),
+                (Kind::Voice | Kind::Mic, Some(game), _) if played.synthetic => {
+                    on_flashes(kind, game)
                 }
-                // A window past this track's end but inside a longer track's is silence: the
-                // track stopped early. Past the 10-minute cap, or the clip's end, it isn't judged.
-                per_kind.insert(
-                    kind,
-                    onsets
-                        .iter()
-                        .filter_map(|&at| {
-                            let (start, len) = audio::plateau(at)?;
-                            audio::level_db(track.samples, kind.hz(), start, len).or_else(|| {
-                                (!track.truncated && start + len <= longest).then(|| audio::db(0.0))
-                            })
-                        })
-                        .collect(),
-                );
+                _ => {
+                    let scan = |&i: &usize| detector.scan(tracks[i].samples);
+                    let mut found: Vec<f64> =
+                        carriers.iter().flat_map(scan).map(|b| b.at).collect();
+                    found.sort_by(f64::total_cmp);
+                    on_found(kind, &found, longest)
+                }
+            };
+            placed.retain(|s| fits(s.at, longest));
+            // A track that should carry the tone is searched further out where no beep that
+            // counts is near, so a late or slipping one is timed rather than missed.
+            for &i in &carriers {
+                let x = tracks[i].samples;
+                let find = |s: &Slot| {
+                    let near = detector.measure(x, s.at, NEAR_RADIUS);
+                    near.filter(counts)
+                        .or_else(|| detector.find(x, s.at, WIDE_RADIUS))
+                        .or(near)
+                };
+                beeps[i].insert(kind, placed.iter().map(find).collect());
             }
-            levels.push(per_kind);
-            scans.push(scanned);
+            // The others are measured where the first carrying track's beep is.
+            let onsets: Vec<f64> = placed
+                .iter()
+                .enumerate()
+                .map(|(j, s)| {
+                    carriers
+                        .iter()
+                        .find_map(|&i| beeps[i][&kind][j].filter(counts))
+                        .map_or(s.at, |b| b.at)
+                })
+                .collect();
+            for (i, track) in tracks.iter().enumerate() {
+                let beeps = beeps[i].entry(kind).or_insert_with(|| {
+                    let near = |&at: &f64| detector.measure(track.samples, at, EVENT_RADIUS);
+                    onsets.iter().map(near).collect()
+                });
+                let level = |(&at, beep): (&f64, &Option<Beep>)| {
+                    track.levels(kind.hz(), beep.filter(counts).map_or(at, |b| b.at))
+                };
+                levels[i].insert(kind, onsets.iter().zip(&*beeps).map(level).collect());
+                if placed.is_empty() {
+                    scans[i].insert(kind, scan_level(track.samples, kind.hz(), &game_windows));
+                }
+            }
+            if kind == Kind::Game {
+                let around = |&at: &f64| (at - 10.0 * MS, at + BEEP_LEN + 10.0 * MS);
+                game_windows = onsets.iter().map(around).collect();
+            }
+            slots.insert(kind, placed);
         }
         let cues = tracks
             .iter()
@@ -405,103 +539,71 @@ impl<'a> Audio<'a> {
             .collect();
         Self {
             tracks,
-            game,
+            detectors,
+            slots,
             beeps,
             levels,
             scans,
             cues,
+            cue_len: cue.len() as f64,
             no_game,
             game_via,
-            voice_expected: voice.unwrap_or_default(),
+            voice_logged: played.voice.is_some(),
+            voice_db: played.voice_db,
         }
     }
 
-    /// Each track's beeps timed against the pictures (README §6.3 av.offset), with how. A track
-    /// that should carry the game beep and does is timed at every flash whose beep lies inside
-    /// it, a flash without one counting as missing. With `kairo-tone`'s log, a track that should
-    /// carry the voice beep and does is timed the same way at every beep the log places in it.
-    /// Otherwise a voice-only or mic-only track is timed through the anchor, the Mix if it
-    /// times the game beep, else the first track that does: each of its beeps is the anchor's
-    /// offset at the nearest flash plus the beep's distance from the anchor's same beep. A
-    /// track without a single beep of its kind is routing's to judge.
-    fn offsets(&self) -> Vec<Option<(Vec<Timed>, Kind, String)>> {
-        let game_detector = Detector::new(Kind::Game.hz());
-        let direct: Vec<Option<Vec<Timed>>> = self
-            .tracks
+    /// The beep of `kind` that counts on track `i` in each slot.
+    fn counted(&self, i: usize, kind: Kind) -> impl Iterator<Item = (&Slot, Option<Beep>)> {
+        let detector = &self.detectors[&kind];
+        self.slots[&kind]
             .iter()
-            .enumerate()
-            .map(|(i, track)| {
-                let beeps = &self.beeps[i][&Kind::Game];
-                // A track without a single game beep is routing's to judge.
-                if track.expected.game != Tone::Present
-                    || !beeps.iter().flatten().any(|b| game_detector.counts(b))
-                {
-                    return None;
-                }
-                let end = track.samples.len() as f64;
-                Some(
-                    beeps
-                        .iter()
-                        .zip(&self.game)
-                        .filter_map(|(b, &(m, e))| {
-                            let counted = b.filter(|b| game_detector.counts(b));
-                            // A beep that would run past the track's end isn't expected in it.
-                            if counted.is_none() && e + BEEP_LEN > end {
-                                return None;
-                            }
-                            Some(Timed {
-                                flash: Some(m),
-                                at_s: e / RATE,
-                                offset_ms: counted.map(|b| (b.at - e) / MS),
-                            })
-                        })
-                        .collect(),
-                )
+            .zip(&self.beeps[i][&kind])
+            .map(|(slot, beep)| (slot, beep.filter(|b| detector.counts(b))))
+    }
+
+    /// The beeps of `kind` due on track `i` timed against their slots; `None` on a track that
+    /// shouldn't carry them, or has none at all, which is routing's to judge.
+    fn timed(&self, i: usize, kind: Kind) -> Option<Vec<Timed>> {
+        if self.tracks[i].expected.tone(kind) != Tone::Present {
+            return None;
+        }
+        let end = self.tracks[i].samples.len() as f64;
+        let timed: Vec<Timed> = self
+            .counted(i, kind)
+            // A beep that would run past the track's end isn't expected in it.
+            .filter(|(slot, beep)| slot.due && (beep.is_some() || slot.at + BEEP_LEN <= end))
+            .map(|(slot, beep)| Timed {
+                flash: (kind == Kind::Game).then_some(slot.second),
+                at_s: slot.at / RATE,
+                offset_ms: beep.map(|b| (b.at - slot.at) / MS),
             })
             .collect();
-        let anchor = preference(&self.tracks, "Mix").into_iter().find(|&i| {
-            direct[i]
-                .as_ref()
-                .is_some_and(|t| t.iter().any(|t| t.offset_ms.is_some()))
-        });
+        timed.iter().any(|t| t.offset_ms.is_some()).then_some(timed)
+    }
+
+    /// Each track's beeps timed against the pictures (README §6.3 av.offset), with how. A track
+    /// that should carry the game beep and does is timed at every flash that has one, and with
+    /// `kairo-tone`'s log a voice track at every beep the log places in it, never through the Mix,
+    /// which shares any delay of the voice path; a beep not found counts as missing. Otherwise a
+    /// voice-only or mic-only track is timed through the anchor, the Mix if it times the game
+    /// beep, else the first track that does: each of its beeps is the anchor's offset at the
+    /// nearest flash plus the beep's distance from the anchor's same beep.
+    fn offsets(&self) -> Vec<Option<(Vec<Timed>, Kind, String)>> {
+        let direct: Vec<Option<Vec<Timed>>> = (0..self.tracks.len())
+            .map(|i| self.timed(i, Kind::Game))
+            .collect();
+        let anchor = preference(&self.tracks, "Mix")
+            .into_iter()
+            .find(|&i| direct[i].is_some());
         (0..self.tracks.len())
             .map(|i| {
                 if let Some(timed) = &direct[i] {
                     return Some((timed.clone(), Kind::Game, self.game_via.to_owned()));
                 }
-                // A voice track is timed against `kairo-tone`'s log when there is one (README §6.3:
-                // voice-only tracks from the voice log, else from Mix), each beep searched for
-                // as widely as a game beep, and never through the Mix, which shares any delay
-                // of the voice path.
-                if !self.voice_expected.is_empty()
-                    && self.tracks[i].expected.tone(Kind::Voice) == Tone::Present
-                {
-                    let d = Detector::new(Kind::Voice.hz());
-                    let samples = self.tracks[i].samples;
-                    let end = samples.len() as f64;
-                    let timed: Vec<Timed> = self
-                        .voice_expected
-                        .iter()
-                        .filter_map(|&e| {
-                            let found = d.measure(samples, e, WIDE_RADIUS).filter(|b| d.counts(b));
-                            if found.is_none() && e + BEEP_LEN > end {
-                                return None;
-                            }
-                            Some(Timed {
-                                flash: None,
-                                at_s: e / RATE,
-                                offset_ms: found.map(|b| (b.at - e) / MS),
-                            })
-                        })
-                        .collect();
-                    if !timed.iter().any(|t| t.offset_ms.is_some()) {
-                        return None;
-                    }
-                    return Some((
-                        timed,
-                        Kind::Voice,
-                        "voice beeps, against kairo-tone's log".to_owned(),
-                    ));
+                if self.voice_logged && self.tracks[i].expected.voice == Tone::Present {
+                    let via = "voice beeps, against kairo-tone's log".to_owned();
+                    return Some((self.timed(i, Kind::Voice)?, Kind::Voice, via));
                 }
                 let a = anchor.filter(|&a| a != i)?;
                 let anchor_timed: Vec<(f64, f64)> = direct[a]
@@ -513,12 +615,11 @@ impl<'a> Audio<'a> {
                     if self.tracks[i].expected.tone(kind) != Tone::Present {
                         return None;
                     }
-                    let d = Detector::new(kind.hz());
-                    let timed: Vec<Timed> = self.beeps[i][&kind]
-                        .iter()
-                        .zip(&self.beeps[a][&kind])
-                        .filter_map(|(x, y)| {
-                            let (x, y) = (x.filter(|b| d.counts(b))?, y.filter(|b| d.counts(b))?);
+                    let timed: Vec<Timed> = self
+                        .counted(i, kind)
+                        .zip(self.counted(a, kind))
+                        .filter_map(|((_, x), (_, y))| {
+                            let (x, y) = (x?, y?);
                             let at = y.at / RATE;
                             let base = anchor_timed
                                 .iter()
@@ -546,6 +647,56 @@ impl<'a> Audio<'a> {
                 })
             })
             .collect()
+    }
+
+    /// The levels a beep of `kind` may read on track `i`, in dBFS: the one it was played at, ±
+    /// [`profile::ROUTING_LEVEL_TOLERANCE_DB`]. Kairo's mix plays voice chat 3 dB down unless told
+    /// otherwise (`kairo_core::mix`) and a synthetic clip's doesn't, so off its own track a voice
+    /// beep may be that much quieter too.
+    fn level_range(&self, i: usize, kind: Kind) -> (f64, f64) {
+        let tolerance = profile::ROUTING_LEVEL_TOLERANCE_DB;
+        let (played, down) = match kind {
+            Kind::Voice if self.tracks[i].title == kind.own_track() => (self.voice_db, 0.0),
+            Kind::Voice => (self.voice_db, 3.0),
+            Kind::Game | Kind::Mic => (testsig::BEEP_PEAK_DBFS, 0.0),
+        };
+        (played - down - tolerance, played + tolerance)
+    }
+
+    /// The loudest 10 ms between track `i`'s first beep and its last, in either channel, as its
+    /// time in seconds and its RMS in dBFS: at least 50 ms from every beep of any tone, found or
+    /// due, since an AAC transform spreads one over 42.7 ms, and from the cue, which has its own
+    /// check.
+    fn between_beeps(&self, i: usize) -> Option<(f64, f64)> {
+        let mut busy: Vec<(f64, f64)> = Vec::new();
+        for kind in Kind::ALL {
+            let carries = self.tracks[i].expected.tone(kind) == Tone::Present;
+            for (slot, beep) in self.slots[&kind].iter().zip(&self.beeps[i][&kind]) {
+                let due = (carries && slot.due).then_some(slot.at);
+                busy.extend(beep.map(|b| b.at).or(due).map(|at| (at, at + BEEP_LEN)));
+            }
+        }
+        let first = busy.iter().map(|b| b.0).min_by(f64::total_cmp)?;
+        let last = busy.iter().map(|b| b.1).max_by(f64::total_cmp)?;
+        let cue = self.cues[i].filter(|c| c.ncc >= profile::CUE_PRESENT_NCC);
+        busy.extend(cue.map(|c| (c.at as f64, c.at as f64 + self.cue_len)));
+        let (len, clear) = ((10.0 * MS) as usize, 50.0 * MS);
+        (first.max(0.0) as usize..last as usize)
+            .step_by(len)
+            .filter(|&n| {
+                let (from, to) = (n as f64, (n + len) as f64);
+                !busy
+                    .iter()
+                    .any(|&(a, b)| from < b + clear && to > a - clear)
+            })
+            .filter_map(|n| {
+                let rms = self.tracks[i].channels(n..n + len)?.map(|x| {
+                    let power: f64 = x.iter().map(|&v| f64::from(v).powi(2)).sum();
+                    audio::db((power / len as f64).sqrt())
+                });
+                Some((n as f64 / RATE, rms[0].max(rms[1])))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 }
 
@@ -582,8 +733,9 @@ fn fmt_ms(v: f64) -> String {
     format!("{v:+.2} ms")
 }
 
-/// `av.offset`: each track's beeps against the pictures, every event within 40 ms, and no flash
-/// without its beep on a track that carries the game beep.
+/// `av.offset`: each track's beeps against the pictures, every event within 40 ms, no flash
+/// without its beep on a track that carries the game beep, and no beep in a second the schedule
+/// leaves silent, which is how sound that is whole seconds off shows.
 pub(crate) fn av_offset(audio: &Audio<'_>) -> Outcome {
     if let Some(why) = &audio.no_game {
         return Outcome::cannot(why.clone());
@@ -636,6 +788,23 @@ pub(crate) fn av_offset(audio: &Audio<'_>) -> Outcome {
                         t.at_s
                     ),
                 }),
+            }
+        }
+    }
+    for (i, track) in audio.tracks.iter().enumerate() {
+        for kind in Kind::ALL {
+            if track.expected.tone(kind) != Tone::Present {
+                continue;
+            }
+            for (slot, beep) in audio.counted(i, kind).filter(|(slot, _)| !slot.due) {
+                outcome.require(beep.is_none(), || {
+                    format!(
+                        "{}: a {} beep in the second at {:.3} s, which has none: the sound is whole seconds off",
+                        track.title,
+                        kind.name(),
+                        slot.at / RATE
+                    )
+                });
             }
         }
     }
@@ -706,18 +875,14 @@ pub(crate) fn av_inter_track(audio: &Audio<'_>) -> Outcome {
         if audio.tracks[mix].expected.tone(kind) != Tone::Present {
             continue;
         }
-        let d = Detector::new(kind.hz());
         for (i, track) in audio.tracks.iter().enumerate() {
             if i == mix || track.expected.tone(kind) != Tone::Present {
                 continue;
             }
-            let gaps: Vec<f64> = audio.beeps[i][&kind]
-                .iter()
-                .zip(&audio.beeps[mix][&kind])
-                .filter_map(|(x, y)| {
-                    let (x, y) = (x.filter(|b| d.counts(b))?, y.filter(|b| d.counts(b))?);
-                    Some((x.at - y.at) / MS)
-                })
+            let gaps: Vec<f64> = audio
+                .counted(i, kind)
+                .zip(audio.counted(mix, kind))
+                .filter_map(|((_, x), (_, y))| Some((x?.at - y?.at) / MS))
                 .collect();
             if gaps.is_empty() {
                 continue;
@@ -742,21 +907,38 @@ pub(crate) fn av_inter_track(audio: &Audio<'_>) -> Outcome {
 }
 
 /// `audio.tone_snr`: each beep a track should carry, fitted over its steady part, jointly with
-/// any other tone there: SNR ≥35 dB and within 1 Hz. In engine clips with a Mic track, and their
-/// `original` copies, the Mix's SNR only warns (room noise, README §6.5).
+/// any other tone there: SNR ≥35 dB and within 1 Hz; and between the beeps, nothing louder than
+/// that leaves under them. In engine clips with a Mic track, and their `original` copies, noise
+/// in the Mix and on the Mic track only warns (the room's, README §6.5).
 pub(crate) fn tone_snr(audio: &Audio<'_>, plan: &Plan) -> Outcome {
     let (min_db, hz_tolerance) = (profile::TONE_SNR_MIN_DB, profile::TONE_HZ_TOLERANCE);
+    // A sine's RMS is 3 dB under its peak.
+    let quiet_db = testsig::BEEP_PEAK_DBFS - 3.0 - min_db;
     let mut outcome = Outcome {
-        limit: json!({"min_snr_db": min_db, "hz": hz_tolerance, "source": "README §6.5 (proposed), signals.md §3.5"}),
+        limit: json!({"min_snr_db": min_db, "hz": hz_tolerance, "between_beeps_db": quiet_db,
+                      "source": "README §6.5 (proposed), signals.md §3.5"}),
         ..Outcome::default()
     };
     let has_mic = audio.tracks.iter().any(|t| t.title == "Mic");
     let mut worst: Option<f64> = None;
+    let mut loudest: Option<f64> = None;
     let mut fitted = 0;
     for (i, track) in audio.tracks.iter().enumerate() {
         let soft = matches!(plan.profile, Profile::Engine | Profile::Original)
-            && track.title == "Mix"
+            && matches!(track.title.as_str(), "Mix" | "Mic")
             && has_mic;
+        let carries = Kind::ALL
+            .iter()
+            .any(|&k| track.expected.tone(k) == Tone::Present);
+        if let Some((at_s, db)) = audio.between_beeps(i).filter(|_| carries) {
+            loudest = Some(loudest.map_or(db, |l: f64| l.max(db)));
+            if db > quiet_db {
+                outcome.violation(!soft, format!(
+                    "{}: {db:.1} dBFS of sound between the beeps at {at_s:.3} s, over {quiet_db}",
+                    track.title
+                ));
+            }
+        }
         for kind in Kind::ALL {
             if track.expected.tone(kind) != Tone::Present {
                 continue;
@@ -810,72 +992,80 @@ pub(crate) fn tone_snr(audio: &Audio<'_>, plan: &Plan) -> Outcome {
     if fitted == 0 {
         return Outcome::skip("no beep a track should carry was found (audio.routing)");
     }
-    outcome.value = json!({"beeps": fitted, "min_snr_db": worst});
+    outcome.value = json!({"beeps": fitted, "min_snr_db": worst, "between_beeps_db": loudest});
     outcome.detail = format!("{fitted} beeps, worst {:.1} dB", worst.unwrap_or(0.0));
     outcome
 }
 
 /// `audio.routing`: each tone's narrowband level in each track against what the track should
-/// carry: present at ≥−60 dBFS in ≥90% of its windows, absent at ≤−70 dBFS in every one, and a
-/// leak in between, which fails an absent route and warns on a present one (README §2 item 16).
+/// carry. Present: every beep due in the clip, on both channels, within 3 dB of the level it was
+/// played at ([`Audio::level_range`]). Absent: at ≤−70 dBFS wherever the tone plays elsewhere
+/// (README §2 item 16).
 pub(crate) fn routing(audio: &Audio<'_>) -> Outcome {
-    let (present_db, share, absent_db) = (
-        profile::ROUTING_PRESENT_DB,
-        profile::ROUTING_PRESENT_SHARE,
-        profile::ROUTING_ABSENT_DB,
-    );
+    let absent_db = profile::ROUTING_ABSENT_DB;
     let mut outcome = Outcome {
-        limit: json!({"present_db": present_db, "present_share": share, "absent_db": absent_db,
-                      "source": "README §2 item 16 (proposed)"}),
+        limit: json!({"beep_db": testsig::BEEP_PEAK_DBFS, "within_db": profile::ROUTING_LEVEL_TOLERANCE_DB,
+                      "absent_db": absent_db, "source": "README §2 item 16 (proposed)"}),
         ..Outcome::default()
     };
+    let longest = audio.tracks.iter().map(|t| t.samples.len()).max();
     let mut table = Vec::new();
     for (i, track) in audio.tracks.iter().enumerate() {
         for kind in Kind::ALL {
+            let (title, name) = (&track.title, kind.name());
             let want = track.expected.tone(kind);
-            let (heard, loudest) = match audio.levels[i].get(&kind) {
-                Some(levels) if !levels.is_empty() => {
-                    let loud = levels.iter().filter(|&&l| l >= present_db).count();
-                    let loudest = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let heard = if loud as f64 >= share * levels.len() as f64 {
-                        Tone::Present
-                    } else if loudest <= absent_db {
-                        Tone::Absent
-                    } else {
-                        Tone::Any
-                    };
-                    (heard, loudest)
+            let (low, high) = audio.level_range(i, kind);
+            let off = |level: f64| (low - level).max(level - high);
+            // Each beep due but off its level: where it is, its worst level, and the channel if
+            // only one is off.
+            let mut due = 0;
+            let mut wrong: Vec<(f64, f64, &str)> = Vec::new();
+            let mut loudest = audio.scans[i].get(&kind).copied().unwrap_or(audio::db(0.0));
+            for (slot, levels) in audio.slots[&kind].iter().zip(&audio.levels[i][&kind]) {
+                let Some(levels) = levels else {
+                    continue;
+                };
+                loudest = levels.iter().copied().fold(loudest, f64::max);
+                if !slot.due {
+                    continue;
                 }
-                _ => {
-                    // No beep of this tone anywhere: present can't hold; absent is the scan's.
-                    let loudest = audio.scans[i].get(&kind).copied().unwrap_or(audio::db(0.0));
-                    let heard = if loudest <= absent_db {
-                        Tone::Absent
-                    } else {
-                        Tone::Any
-                    };
-                    (heard, loudest)
-                }
-            };
-            table.push(json!({"track": track.title, "tone": kind.name(), "want": want,
-                              "heard": match heard { Tone::Any => "leak", Tone::Present => "present", Tone::Absent => "absent" },
-                              "loudest_db": loudest}));
-            let what = format!(
-                "{} carries the {} beep at up to {loudest:.1} dBFS",
-                track.title,
-                kind.name()
+                due += 1;
+                let worst = levels
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| off(*a).total_cmp(&off(*b)));
+                let Some(worst) = worst.filter(|&l| off(l) > 0.0) else {
+                    continue;
+                };
+                let channel = match levels.map(|l| off(l) > 0.0) {
+                    [_, true, false] => " on the left",
+                    [_, false, true] => " on the right",
+                    _ => "",
+                };
+                wrong.push((slot.at / RATE, worst, channel));
+            }
+            table.push(
+                json!({"track": title, "tone": name, "want": want, "beeps": due,
+                              "off_level": wrong.len(), "loudest_db": loudest}),
             );
-            match (want, heard) {
-                (Tone::Any, _) | (Tone::Present, Tone::Present) | (Tone::Absent, Tone::Absent) => {}
-                (Tone::Present, Tone::Any) => outcome
-                    .warns
-                    .push(format!("{what}: only some of its beeps, or faint")),
-                (Tone::Present, Tone::Absent) => outcome.fails.push(format!(
-                    "{}: no {} beep, which it should carry",
-                    track.title,
-                    kind.name()
-                )),
-                (Tone::Absent, _) => outcome.fails.push(format!("{what}, which it shouldn't")),
+            match want {
+                Tone::Present => {
+                    if let Some(&(at_s, level, channel)) = wrong.first() {
+                        outcome.fails.push(format!(
+                            "{title}: {} of {due} {name} beeps aren't at {low:.0} to {high:.0} dBFS, the first at {at_s:.3} s: {level:.1} dBFS{channel}",
+                            wrong.len()
+                        ));
+                    }
+                    // Any 2.2 s hold one beep whole, even around a silent second.
+                    outcome.require(
+                        !audio.slots[&kind].is_empty() || longest < Some((2.2 * RATE) as usize),
+                        || format!("{title}: no {name} beep, which it should carry"),
+                    );
+                }
+                Tone::Absent => outcome.require(loudest <= absent_db, || {
+                    format!("{title} carries the {name} beep at up to {loudest:.1} dBFS, which it shouldn't")
+                }),
+                Tone::Any => {}
             }
         }
     }

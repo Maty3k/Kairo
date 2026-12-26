@@ -18,7 +18,7 @@ use kairo_core::time;
 use kairo_core::watch::{self, WatchStatus};
 
 use crate::app::{self, EXIT_FAILED};
-use crate::{devlog, platform};
+use crate::{devlog, platform, run};
 
 /// Held while a watch agent runs; `ensure` looks for it.
 pub const WATCH_MUTEX: &str = r"Global\Kairo.Devrun.Watch";
@@ -77,9 +77,14 @@ fn sample(names: &mut ExeNames) -> WatchStatus {
     let last_input_ms_ago = last_input.map(|tick| watch::ticks_between(tick, now));
     // Only a fullscreen program is named (a game, as far as M0 can tell). Which other program is
     // in front, such as a browser or a chat app, is not reported (house rules: no non-game
-    // window titles), and its process is never opened.
+    // window titles), and its process is never opened. The running job's own window, such as the
+    // testbed's, is Claude's and not the owner's.
     let (fullscreen, exe) = match platform::foreground_window() {
-        Some(window) if window.fullscreen => (true, names.lookup(window.window_id, window.pid)),
+        Ok(Some(window))
+            if window.fullscreen && !platform::job_holds(run::JOB_OBJECT, window.pid) =>
+        {
+            (true, names.lookup(window.window_id, window.pid))
+        }
         _ => (false, None),
     };
     WatchStatus::new(time::now_utc(), last_input_ms_ago, fullscreen, exe)

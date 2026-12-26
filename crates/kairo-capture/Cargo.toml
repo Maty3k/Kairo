@@ -1,0 +1,54 @@
+[package]
+name = "kairo-capture"
+description = "Kairo's Windows.Graphics.Capture module and kairo-wgc-probe.exe, which traces its frames and prints what the PC can do (M1, research 08, cookbook §2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kairo-wgc-probe"
+path = "src/bin/kairo-wgc-probe.rs"
+
+[dependencies]
+kairo-core = { workspace = true }
+kairo-display = { workspace = true }
+kairo-window = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation",                   # TypedEventHandler, TimeSpan, the consent call's result
+    "Foundation_Metadata",          # which WGC properties this Windows has
+    "Graphics",                     # SizeInt32
+    "Graphics_Capture",             # the capture item, frame pool and session, the consent call
+    "Graphics_DirectX",             # the pool's pixel format
+    "Graphics_DirectX_Direct3D11",  # the device and the surfaces as WinRT sees them
+    "Security_Authorization_AppCapabilityAccess", # the consent call's answer
+    "System_Profile",               # the Windows build (caps)
+    "Win32_Foundation",             # handles, LUID, HWND, error codes
+    "Win32_Graphics_Direct3D",      # driver types
+    "Win32_Graphics_Direct3D11",    # the device, our textures, the copy
+    "Win32_Graphics_Dxgi",          # the adapter by its LUID
+    "Win32_Graphics_Dxgi_Common",   # the textures' formats
+    "Win32_Graphics_Gdi",           # HMONITOR, whether it is there, the one a window is on
+    "Win32_Security",               # CreateEventW's and CreateWaitableTimerExW's attributes
+    "Win32_System_Com",             # CoIncrementMTAUsage
+    "Win32_System_Threading",       # the consumer's event and timer
+    "Win32_System_WinRT_Direct3D11", # a D3D11 device as a WinRT one, a surface's texture
+    "Win32_System_WinRT_Graphics_Capture", # a capture item for an HWND or HMONITOR
+    "Win32_UI_WindowsAndMessaging", # whether a window is still there
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+kairo-testbed = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D11on12", # a D3D11 device that can be lost on purpose
+    "Win32_Graphics_Direct3D12",    # the same
+] }
+
+[lints]
+workspace = true

@@ -102,8 +102,9 @@ pub fn read(bytes: &[u8]) -> Result<Wav, String> {
     })
 }
 
-/// Writes `mono` as a 32-bit float WAV at `rate`, the same samples on each of `channels`.
-pub fn write_float(out: &mut dyn Write, rate: u32, channels: u16, mono: &[f32]) -> io::Result<()> {
+/// Writes `mono` as a 32-bit float WAV at `rate`, on one channel for each of `gains`, at that gain.
+pub fn write_float(out: &mut dyn Write, rate: u32, gains: &[f32], mono: &[f32]) -> io::Result<()> {
+    let channels = gains.len() as u16;
     let block = 4 * u32::from(channels);
     let data = u32::try_from(mono.len())
         .ok()
@@ -128,8 +129,8 @@ pub fn write_float(out: &mut dyn Write, rate: u32, channels: u16, mono: &[f32]) 
     let mut frame = Vec::with_capacity(block as usize);
     for &sample in mono {
         frame.clear();
-        for _ in 0..channels {
-            frame.extend(sample.to_le_bytes());
+        for gain in gains {
+            frame.extend((gain * sample).to_le_bytes());
         }
         out.write_all(&frame)?;
     }
@@ -190,20 +191,20 @@ mod tests {
     #[test]
     fn writes_what_it_reads() {
         let mut out = Vec::new();
-        write_float(&mut out, 48_000, 2, &[0.5, -0.25]).unwrap();
+        write_float(&mut out, 48_000, &[1.0, 0.5], &[0.5, -0.25]).unwrap();
         assert_eq!(out.len(), 44 + 16);
         assert_eq!(
             read(&out).unwrap(),
             Wav {
                 rate: 48_000,
                 channels: 2,
-                samples: vec![0.5, 0.5, -0.25, -0.25]
+                samples: vec![0.5, 0.25, -0.25, -0.125]
             }
         );
         let mut mono = Vec::new();
-        write_float(&mut mono, 48_000, 1, &[0.125]).unwrap();
+        write_float(&mut mono, 48_000, &[1.0], &[0.125]).unwrap();
         assert_eq!(read(&mono).unwrap().samples, [0.125]);
-        assert!(write_float(&mut Vec::new(), 48_000, 0, &[0.0]).is_err());
+        assert!(write_float(&mut Vec::new(), 48_000, &[], &[0.0]).is_err());
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! `kairo-devrun`: the M0 dev-loop runner in the owner's Windows session (docs/PLAN.md §3.1).
 //!
 //! - `run --job C:\kairo\jobs\next.json` (task `\Kairo\Run`): runs one job with a time limit,
-//!   stopped at the owner's first input if the job asks; writes `logs\<id>.result.json`.
+//!   stopped when a game or another program's fullscreen window comes up, and at the owner's first
+//!   input if the job asks; writes `logs\<id>.result.json`.
 //! - `watch` (started by `ensure`): rewrites `C:\kairo\state\watch.json` every second.
 //! - `ensure` (task `\Kairo\Ensure`, at logon and every minute): starts `watch` if needed.
 //! - `engine` (task `\Kairo\Engine`): runs the engine; in M0 that is `kairo-hello.exe`.
@@ -24,6 +25,8 @@ mod platform;
 mod run;
 #[cfg(windows)]
 mod spawn;
+#[cfg(windows)]
+mod stage;
 #[cfg(windows)]
 mod watch;
 

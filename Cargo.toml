@@ -2,7 +2,8 @@
 # Crates: kairo-core (shared contract and media maths, tested everywhere), the PC-side dev-loop tools,
 # the Mac's mock engine, and M1's kairo-verify (the clip checker, research 16), kairo-display
 # (monitor by device path, adapter by LUID), kairo-window (the Windows code M1's instruments share,
-# research 17 §3.1), kairo-harness, kairo-testbed (testbed.exe) and kairo-probes (M1's probes:
+# research 17 §3.1), kairo-harness, kairo-testbed (testbed.exe), kairo-capture (the engine's
+# Windows.Graphics.Capture module and kairo-wgc-probe.exe) and kairo-probes (M1's other probes:
 # kairo-hotkey-probe.exe today).
 # The research prototypes under docs/research/prototypes/ are standalone and not members.
 
@@ -19,6 +20,7 @@ members = [
     "crates/kairo-window",
     "crates/kairo-harness",
     "crates/kairo-testbed",
+    "crates/kairo-capture",
     "crates/kairo-probes",
 ]
 
@@ -36,6 +38,7 @@ publish = false
 kairo-core = { path = "crates/kairo-core" }
 kairo-display = { path = "crates/kairo-display" }
 kairo-window = { path = "crates/kairo-window" }
+kairo-testbed = { path = "crates/kairo-testbed" }
 # serde and serde_json: moved on 2026-12-25, when 1.0.229 was yanked and serde_json below 1.0.157 had
 # three advisories (RUSTSEC-2026-0649, -0650 and -0659).
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -66,3 +69,14 @@ unimplemented = "deny"
 [profile.dev]
 # docs/PLAN.md §3.1: smaller debug info for the 8 GB Mac and faster PC builds.
 debug = "line-tables-only"
+
+# Their tests draw and judge whole pictures and minutes of sound: 11 times faster with the lightest
+# optimisation, and a debug build's overflow checks and assertions stay on.
+[profile.dev.package.kairo-core]
+opt-level = 1
+
+[profile.dev.package.kairo-verify]
+opt-level = 1
+
+[profile.dev.package.kairo-testbed]
+opt-level = 1
