@@ -12,7 +12,9 @@
 # case, and to the command line (C) through a wrapper script that defines the stand-in and then runs
 # encoder-usage.ps1 with &, which runs its command line as -File does. C4 alone reads the real
 # counter set, for one second, and accepts exit 0 or 3 (3 off Windows and where the set is missing).
-# The S cases scan the script's syntax tree for the Never list and its own rules.
+# The S cases scan the script's syntax tree for the Never list and its own rules. The V cases run
+# tools/mac/remote/run.ps1, which samples with it before a run that encodes, with lib.ps1's functions
+# replaced by stubs that record.
 #
 # Fixtures are built in code; process names are synthetic (kairo-loadgen, other). Each stand-in
 # sample has a Path, and each stand-in error a message, that names a made-up computer, secret-pc,
@@ -794,6 +796,79 @@ Test-Case 'C9 an unexpected error prints its type and line, never its message' {
     Assert-Equal 3 $run.ExitCode 'exit code'
     Assert-Equal '' $run.StdOut 'stdout'
     Assert-Match '^encoder-usage: internal error: [A-Za-z]+ at line [0-9]+$' $run.StdErr.TrimEnd() 'stderr'
+}
+
+# --- run.ps1: the sample before a run that encodes -----------------------------------------------
+
+function Invoke-EuTestRun([hashtable] $Prelude) {
+    # run.ps1 as the PC runs it after lib.ps1: what it did, in order, what it said, and its KV lines.
+    # The job starts, and run.ps1 is told not to wait for it.
+    . ([scriptblock]::Create((Get-BenchLibFunction 'Get-LibraryProblem')))
+    $file = [IO.Path]::GetFullPath((Join-Path $BenchDir (Join-Path '..' (Join-Path '..' (Join-Path 'mac' (Join-Path 'remote' 'run.ps1'))))))
+    $Utf8NoBom = [Text.UTF8Encoding]::new($false)
+    $Pc = @{ JobB64 = [Convert]::ToBase64String($Utf8NoBom.GetBytes('the job')); Wait = 0 }
+    foreach ($key in @($Prelude.Keys)) { $Pc[$key] = $Prelude[$key] }
+    $did = [Collections.Generic.List[string]]::new()
+    $said = [Collections.Generic.List[string]]::new()
+    $kv = @{}
+    function Assert-PcIdle([string] $Verb, [bool] $FullscreenRefuses = $false) { $did.Add('idle') }
+    function Start-KairoJob([string] $JobText) {
+        $did.Add('start ' + $JobText)
+        $job = [pscustomobject]@{ Id = 'harness-1'; Program = 'kairo-harness.exe'; Window = 'hidden'; Priority = 'normal'; MaxSeconds = 60; AbortOnInput = $true }
+        return [pscustomobject]@{ Job = $job; Started = [datetime]::UtcNow }
+    }
+    function Say([string] $Text = '') { $said.Add($Text) }
+    function Send-KV([string] $Key, [string] $Value) { $did.Add($Key); $kv[$Key] = $Value }
+    function Exit-Pc([int] $Code) { throw ('exit ' + $Code) }
+    $end = ''
+    try { & ([scriptblock]::Create([IO.File]::ReadAllText($file))) } catch { $end = $_.Exception.Message }
+    Assert-Equal 'exit 0' $end 'the end of run.ps1'
+    $use = $null
+    if ($kv.ContainsKey('encoder_use')) { $use = $Utf8NoBom.GetString([Convert]::FromBase64String($kv['encoder_use'])) }
+    return [pscustomobject]@{ Did = ($did -join ', '); Said = ($said -join ' / '); Use = $use }
+}
+
+function New-EuTestPrelude([string] $After) {
+    # What the Mac sends: encoder-usage.ps1's text, here with a stand-in Get-Counter after it.
+    $text = [IO.File]::ReadAllText($EuScript) + "`n" + $EuPrelude + "`n" + $After
+    return @{ EncoderUsageB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
+}
+
+Test-Case 'V1 run.ps1 samples after the busy check and before the job, and names no program' {
+    $run = Invoke-EuTestRun (New-EuTestPrelude $EuCounterTwoSets)
+    Assert-Equal 'idle, encoder_use, start the job, started' $run.Did 'the order'
+    $use = ConvertFrom-EuLine $run.Use
+    Assert-Equal 1 $use.kairo_encoder_usage 'the version'
+    Assert-Equal 3 $use.seconds 'seconds'
+    Assert-Equal 3 $use.samples 'samples'
+    Assert-Equal $EuSelfName (@($use.video)[0].name) 'this process'
+    foreach ($text in @($EuSelfName, 'exited', 'videocodec')) {
+        Assert-True ($run.Said.IndexOf($text, [StringComparison]::OrdinalIgnoreCase) -lt 0) ('said: ' + $text)
+    }
+    Assert-NoSecret $run.Use 'the record'
+}
+
+Test-Case 'V2 a sample that fails is recorded as such, and the job still starts' {
+    $bug = 'function Measure-EncoderUsage { throw ''cannot read C:\Users\kairotester\x'' }'
+    $missing = 'the GPU Engine counter set can''t be read (missing here, or under a localized name); Get-Counter: CounterApiError'
+    foreach ($case in @(
+            @((New-EuTestPrelude $EuCounterMissing), ('^' + [regex]::Escape($missing) + '$')),
+            @((New-EuTestPrelude ($EuCounterTwoSets + "`n" + $bug)), '^internal error: [A-Za-z]+ at line [0-9]+$'),
+            @((New-EuTestPrelude 'function {'), '^internal error: [A-Za-z]+ at line [0-9]+$'),
+            @(@{ EncoderUsageB64 = 'not Base64' }, '^internal error: FormatException at line [0-9]+$')
+        )) {
+        $run = Invoke-EuTestRun $case[0]
+        Assert-Equal 'idle, encoder_use, start the job, started' $run.Did ('the order for ' + $case[1])
+        $use = ConvertFrom-EuLine $run.Use
+        Assert-Equal 1 $use.kairo_encoder_usage 'the version'
+        Assert-Match $case[1] $use.error 'the error'
+        Assert-NoSecret $run.Use 'the record'
+    }
+}
+
+Test-Case 'V3 a run that sends no encoder-usage.ps1 takes no sample' {
+    $run = Invoke-EuTestRun @{}
+    Assert-Equal 'idle, start the job, started' $run.Did 'the order'
 }
 
 Complete-BenchTests

@@ -31,16 +31,18 @@ probe is the one that takes it. It shows the testbed's motion pattern, silently,
 kairo-wgc-probe trace when Windows.Graphics.Capture delivers the frames, replays that trace and
 compares it with the probe's own summary, and keeps the probe's capability report, all in
 <logs>\\<run id>; with --oled the pattern is gone after 600 s, warm-up included. What follows --
-goes to kairo-wgc-probe. compare measures what recording costs in a game: once NAME.exe's window has
-been in front for 3 s, a beep, then six recordings of its frame times by PresentMon, three of the
-game alone and three while FFmpeg records it on the graphics card, then two beeps, all in
-<logs>\\<run id>. A run that is disturbed is done again, twice at most in all. It refuses games with
-an anti-cheat. --picture test records FFmpeg's own test picture, with h264_mf only: a rehearsal, on
-a PC whose graphics can't record a game.
+goes to kairo-wgc-probe. Without a steady second of the testbed's frames it traces all the same and
+says so.
+compare measures what recording costs in a game: once NAME.exe's window has been in front for 3 s, a
+beep, then six recordings of its frame times by PresentMon, three of the game alone and three while
+FFmpeg records it on the graphics card, then two beeps, all in <logs>\\<run id>. A run that is
+disturbed is done again, twice at most in all. It refuses games with an anti-cheat. --picture test
+records FFmpeg's own test picture, with h264_mf only: a rehearsal, on a PC whose graphics can't record
+a game.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
-3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, unsteady frames,
-a window over the testbed's with ddagrab, a missing program, a game that isn't in front), 4 the
-encoder's read-back failed, or the testbed or the probe used another adapter than the monitor's,
+3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, run's unsteady
+frames, a window over the testbed's with ddagrab, a missing program, compare's game not in front),
+4 the encoder's read-back failed, or the testbed or the probe used another adapter than the monitor's,
 5 internal.";
 
 /// The verify profile the clip is judged by.

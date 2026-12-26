@@ -44,18 +44,6 @@ foreach ($run in $runs) {
     if ($run -cnotmatch '^run[1-6][ab]-[1-3]\z') { Fail 'a run must match ^run[1-6][ab]-[1-3]$' 2 }
 }
 
-function Get-CompareProblem($ErrorRecord) {
-    # A caught error as text: the statistics scripts' own message, or for anything else, whose
-    # message could quote a path, only its type and line.
-    $exception = $ErrorRecord.Exception
-    if ($exception.Data.Contains('KairoExit')) { return $exception.Message }
-    $line = 0
-    if ($null -ne $ErrorRecord.InvocationInfo) { $line = $ErrorRecord.InvocationInfo.ScriptLineNumber }
-    # A .NET method's exception arrives wrapped: name the method's own.
-    while ($exception -is [Management.Automation.MethodInvocationException] -and $null -ne $exception.InnerException) { $exception = $exception.InnerException }
-    return ('not read: ' + $exception.GetType().Name + ' at line ' + $line)
-}
-
 function Read-CompareCsv([string]$Path) {
     # The whole file's bytes, through one checked handle.
     $stream = Open-ReadFile $Path
@@ -80,9 +68,9 @@ try {
     . ([scriptblock]::Create($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['pm-stats']))))
     . ([scriptblock]::Create($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['ab-stats']))))
 } catch {
-    $problem = Get-CompareProblem $_
+    $problem = Get-LibraryProblem $_ 1
 }
-if ($null -ne $problem) { Fail ('the statistics scripts did not load: ' + $problem) }
+if ($null -ne $problem) { Fail ('the statistics scripts did not load: ' + $problem.Message) }
 
 $measured = @{}
 $entries = [Collections.Generic.List[object]]::new()
@@ -95,7 +83,7 @@ foreach ($run in $runs) {
         $entry['warnings'] = @($result.Warnings)
         $measured[$run] = $result.Stats
     } catch {
-        $entry['error'] = Get-CompareProblem $_
+        $entry['error'] = (Get-LibraryProblem $_ 1).Message
     }
     $entries.Add($entry)
 }
@@ -113,7 +101,7 @@ if ($Pc['A'] -and $Pc['B']) {
             $document['ab'] = $result.Stats
             $document['low1_loss_pct'] = $result.Low1LossPct
         } catch {
-            $document['error'] = Get-CompareProblem $_
+            $document['error'] = (Get-LibraryProblem $_ 1).Message
         }
     } else {
         $document['error'] = 'a run of a pair has no statistics'

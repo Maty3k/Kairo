@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "clip.save",
+  "params": {
+    "bindingId": null,
+    "lengthS": 30,
+    "qpc": 1234567890123,
+    "origin": "mouse",
+    "marks": [
+      3,
+      8
+    ]
+  }
+}

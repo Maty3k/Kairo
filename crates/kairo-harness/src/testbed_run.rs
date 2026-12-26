@@ -104,6 +104,14 @@ impl Monitor {
     }
 }
 
+/// How a warm-up ended while the testbed still ran.
+pub(crate) enum WarmedUp {
+    /// With a steady second.
+    Steady(WarmupFacts),
+    /// At its limit, without one: why.
+    Unsteady(Outcome),
+}
+
 /// A testbed the harness started.
 pub(crate) struct Testbed {
     /// The run folder.
@@ -200,7 +208,7 @@ impl Testbed {
     }
 
     /// Phase 2: it settles until a second of its frames, one every `k` vblanks, is steady.
-    pub(crate) fn warm_up(&mut self, k: u32) -> Result<WarmupFacts, Outcome> {
+    pub(crate) fn warm_up(&mut self, k: u32) -> Result<WarmedUp, Outcome> {
         let start = Instant::now();
         let mut warm_up = WarmUp::default();
         loop {
@@ -214,15 +222,16 @@ impl Testbed {
             match warm_up.next(elapsed, judgement) {
                 Next::Wait => std::thread::sleep(Duration::from_millis(100)),
                 Next::Stop(outcome) => return Err(outcome),
+                Next::NeverSteady(why) => return Ok(WarmedUp::Unsteady(why)),
                 Next::Capture(s) => {
-                    return Ok(WarmupFacts {
+                    return Ok(WarmedUp::Steady(WarmupFacts {
                         basis: s.basis.name(),
                         frames: s.frames,
                         display_share: s.display_share,
                         median_step_hns: s.median_step_hns,
                         step_hns: s.step_hns,
                         misses: s.misses,
-                    });
+                    }));
                 }
             }
         }

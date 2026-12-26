@@ -35,8 +35,8 @@ fn harness(verb: &str, run_id: &str, monitor: &str, more: &[&str]) -> Output {
         .unwrap()
 }
 
-/// The real program from start to end. GitHub's machine loses frames, so whether a second of the
-/// testbed's was steady, and with it the trace, is left open: `probe_run`'s own test goes on without.
+/// The real program from start to end. GitHub's machine loses frames, so the report has either a
+/// steady second or why there was none; the trace comes either way.
 #[test]
 fn probe_leaves_its_reports_and_prints_nothing_of_the_pc() {
     let Some((monitor, logs)) = desktop() else {
@@ -53,26 +53,17 @@ fn probe_leaves_its_reports_and_prints_nothing_of_the_pc() {
     };
     let report = read("harness.json");
     eprintln!("{said}\n{report:#}");
-    let code = ended.status.code().unwrap();
-    assert!([0, 3].contains(&code), "exit {code}");
+    assert_eq!(ended.status.code(), Some(0));
     assert_eq!(
         (&report["exit_code"], &report["verb"]),
-        (&code.into(), &"probe".into())
+        (&0.into(), &"probe".into())
     );
-    if code == 0 {
-        assert_eq!(report["check"]["replays"], true);
-        // Only after a second that was steady.
-        assert!(report["warmup"]["misses"].is_u64());
-    } else {
-        let warm_up = &report["phases"][2];
-        assert_eq!(
-            (&warm_up["name"], &warm_up["outcome"]),
-            (&"warmup".into(), &"refused".into())
-        );
-    }
-    // The capability report comes either way.
+    assert_eq!(report["check"]["replays"], true);
+    let steady = report["warmup"]["misses"].is_u64();
+    assert_ne!(steady, report["unsteady"].is_string());
+    assert_ne!(steady, said.contains("frames were not steady"), "{said}");
     assert_eq!(read("caps.json")["kairo_wgc_caps"], 1);
-    assert!(said.starts_with(&format!("{id}: exit {code} (")), "{said}");
+    assert!(said.starts_with(&format!("{id}: exit 0 (")), "{said}");
     let luid = report["adapter"]["luid"].as_str().unwrap();
     let device = report["adapter"]["device"].as_str().unwrap();
     for detail in [&monitor, luid, device, "DISPLAY#", "C:\\"] {

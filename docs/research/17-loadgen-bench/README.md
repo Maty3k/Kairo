@@ -1169,7 +1169,7 @@ R13:840's "3 pairs, expanding to 6 if the result is within 1% of a decision thre
 
 - **Interface.** `encoder-usage.ps1 -Seconds N [-Json]` (M1:86): video-engine use per process, adapter LUID and engine type, with file names only.
   - It only reads. The scripts that call it check the busy state first (§4.6).
-  - `bench-pre` runs it before and after each bench job. From PR 9c, the harness flow runs it before each capture (R16:865); today hn/pc:1120 prints "encoder use: not measured yet (PR 9c)". `harness-pre` runs before `run.ps1`'s busy check (hn/pc:1058, :1066), so PR 9c samples in `run.ps1`, after that check [proposed].
+  - `bench-pre` runs it before and after each bench job. Since research 16's PR 9c (2026-12-26) `pc harness capture` and `corpus` run it before each job, in `run.ps1` and after its busy check (`harness-pre` runs before that check). A sample that fails is recorded as its error, and the job starts all the same.
 - **Sampling** [proposed]. One `Get-Counter -Counter '\GPU Engine(*)\Utilization Percentage' -MaxSamples 1 -ErrorAction SilentlyContinue -ErrorVariable pdhErrors` per second, N times (R13:611, CB:1077), filtered in code:
   - Each call expands the wildcard once, before it samples (PS/GetCounterCommand.cs:444, :478). One call with `-MaxSamples N` would never see a program that starts using an engine during the window; one call per second sees it from the next second.
   - Get-Counter discards its own priming read (:488–511), so each sample it returns is a valid rate over its interval, and none is dropped. Failed reads count toward `-MaxSamples` (:513–524).

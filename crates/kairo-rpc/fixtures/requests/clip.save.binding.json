@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "clip.save",
+  "params": {
+    "bindingId": "short",
+    "qpc": 1234567890123
+  }
+}

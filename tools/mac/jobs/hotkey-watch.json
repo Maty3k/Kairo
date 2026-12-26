@@ -1,0 +1,1 @@
+{"id":"hotkey-watch","cmd":["C:\\kairo\\bin\\current\\kairo-hotkey-probe.exe","watch","--seconds","600"],"cwd":null,"max_seconds":660,"abort_on_input":false,"game_stops_off_owner_present":true,"window":"hidden"}

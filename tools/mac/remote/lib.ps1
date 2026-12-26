@@ -14,8 +14,7 @@
 # 7 a display-driver reset or an unexpected reboot during a harness run (harness-events.ps1).
 #
 # Contract: docs/PLAN.md section 3.1 and M0; crates/kairo-core/src/{layout,watch,job}.rs.
-# TODO(verify): no PowerShell has parsed or run these scripts yet (there is no pwsh on the Mac);
-# the first M0 run on the PC checks them, or CI can parse tools/**/*.ps1 on windows-latest.
+# There is no pwsh on the Mac: CI parses these scripts under 5.1 and 7 and runs them on a fresh Windows.
 # Keep this file ASCII-only (see .editorconfig) and free of PowerShell-7-only syntax, so that the
 # version check below can still explain itself if an older shell runs it.
 
@@ -89,6 +88,21 @@ function Fail([string]$Text, [int]$Code = 1) {
 
 function Send-KV([string]$Key, [string]$Value) {
     Say ('@@KV ' + $Key + '=' + $Value)
+}
+
+function Get-LibraryProblem($ErrorRecord, [int]$Code) {
+    # An error caught from a script of tools/pc/bench that the Mac sent, as a message and exit code:
+    # the script's own message, or for anything else (a bug, whose message could quote a path or a
+    # name) only its type and line, and $Code.
+    $exception = $ErrorRecord.Exception
+    if ($exception.Data.Contains('KairoExit')) {
+        return [pscustomobject]@{ Message = $exception.Message; Code = [int]$exception.Data['KairoExit'] }
+    }
+    $line = 0
+    if ($null -ne $ErrorRecord.InvocationInfo) { $line = $ErrorRecord.InvocationInfo.ScriptLineNumber }
+    # A .NET method's exception arrives wrapped: name the method's own.
+    while ($exception -is [Management.Automation.MethodInvocationException] -and $null -ne $exception.InnerException) { $exception = $exception.InnerException }
+    return [pscustomobject]@{ Message = ('internal error: ' + $exception.GetType().Name + ' at line ' + $line); Code = $Code }
 }
 
 # --- Files ---------------------------------------------------------------------------------
@@ -711,7 +725,7 @@ function Start-KairoJob([string]$JobText) {
     [void](New-Item -ItemType Directory -Force -Path $Kairo.Jobs)
     Write-TextFileAtomic $Kairo.NextJob $JobText
     $run.Started = [DateTime]::UtcNow
-    # TODO(verify): schtasks /run takes the folder form \Kairo\Run (the M0 contract; documented for /create).
+    # schtasks /run takes the folder form \Kairo\Run, though its documentation says so only of /create.
     $trigger = Invoke-Native -Exe $SchtasksExe -Arguments @('/run', '/tn', '\Kairo\Run')
     if ($trigger.Code -ne 0) { Fail ('schtasks /run /tn \Kairo\Run failed: ' + $trigger.Text) }
     return $run
@@ -813,7 +827,6 @@ function Restart-WatchAgent {
         return
     }
     $since = [DateTime]::UtcNow
-    # TODO(verify): schtasks /run takes the folder form \Kairo\Ensure (documented for /create).
     $result = Invoke-Native -Exe $SchtasksExe -Arguments @('/run', '/tn', '\Kairo\Ensure')
     if ($result.Code -ne 0) {
         Say ('  warning: schtasks /run /tn \Kairo\Ensure failed: ' + $result.Text)

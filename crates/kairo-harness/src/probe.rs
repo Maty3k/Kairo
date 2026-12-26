@@ -328,8 +328,11 @@ pub struct ProbeReport {
     pub phases: Vec<PhaseRecord>,
     /// The testbed.
     pub testbed: Option<ChildFacts>,
-    /// The warm-up.
+    /// The warm-up's steady second.
     pub warmup: Option<WarmupFacts>,
+    /// Why no second was steady, if the trace was taken without one: the testbed's own frames were
+    /// late then, not only the capture's.
+    pub unsteady: Option<String>,
     /// `kairo-wgc-probe trace`.
     pub trace: Option<ProbeFacts>,
     /// How long that trace was to be: less than asked where the OLED's limit cuts it.
@@ -343,7 +346,8 @@ pub struct ProbeReport {
     /// The trace, parsed and replayed.
     pub check: Option<TraceCheck>,
     /// Whether the trace is one gate 3 can use: whole, replaying to its summary, and not possibly
-    /// frozen.
+    /// frozen. `unsteady` doesn't change it, but nothing can be said of the capture's own cadence
+    /// then.
     pub pass: bool,
     /// What pruning did.
     pub prune: Pruned,
@@ -370,6 +374,7 @@ impl ProbeReport {
             phases: Vec::new(),
             testbed: None,
             warmup: None,
+            unsteady: None,
             trace: None,
             trace_seconds: None,
             possibly_frozen: None,
@@ -448,6 +453,9 @@ impl ProbeReport {
                 (None, false) => "FAIL: no new frame for 3 s or more".to_owned(),
             };
             let _ = writeln!(text, "trace: {frames} frames in {seconds} s, {verdict}");
+        }
+        if let Some(why) = &self.unsteady {
+            let _ = writeln!(text, "the testbed's own frames were not steady: {why}");
         }
         if let Some(answer) = &self.borderless {
             let _ = writeln!(
@@ -755,6 +763,26 @@ mod tests {
             replays: true,
             problem: None,
         }
+    }
+
+    #[test]
+    fn an_unsteady_testbed_is_said_and_the_trace_still_counts() {
+        let mut report = full();
+        assert!(!report.summary().contains("steady"));
+        report.warmup = None;
+        report.unsteady = Some("the testbed misses frames: 368 frames due, 8 missed".to_owned());
+        assert!(report.pass);
+        let text = report.summary();
+        assert!(text.contains(
+            "PASS: whole, and it replays to its summary\n\
+             the testbed's own frames were not steady: the testbed misses frames: 368 frames due, \
+             8 missed\n"
+        ));
+        assert!(
+            report
+                .json()
+                .contains("\"unsteady\": \"the testbed misses frames: 368")
+        );
     }
 
     #[test]
