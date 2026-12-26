@@ -245,6 +245,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairo-probes"
+version = "0.1.0"
+dependencies = [
+ "kairo-core",
+ "kairo-window",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "kairo-rpc"
 version = "0.1.0"
 dependencies = [

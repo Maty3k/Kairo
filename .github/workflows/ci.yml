@@ -163,7 +163,8 @@ jobs:
         if: matrix.part == 'build, tests'
         run: cargo build --workspace --all-targets --locked
 
-      # The runner has a desktop: kairo-window's cover tests fail here rather than report a skip, and
+      # The runner has a desktop: kairo-window's cover tests and the hotkey probe's registrations
+      # fail here rather than report a skip, and
       # kairo-capture's tests capture real windows.
       - name: Test
         if: matrix.part == 'build, tests'
