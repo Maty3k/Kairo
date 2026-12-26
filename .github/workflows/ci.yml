@@ -27,7 +27,7 @@ env:
 
 jobs:
   linux:
-    name: Linux (fmt, clippy, kairo-core, mock, verify and testbed tests, house rules)
+    name: Linux (fmt, clippy, tests, house rules)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -47,8 +47,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Test kairo-core, the mock engine, kairo-verify, and the pure parts of the testbed, the harness, kairo-window and kairo-capture
-        run: cargo test -p kairo-core -p kairo-mock-engine -p kairo-verify -p kairo-testbed -p kairo-harness -p kairo-window -p kairo-capture --locked
+      # Every crate: what is Windows-only is left out of these builds, so its pure parts are tested here.
+      - name: Test
+        run: cargo test --workspace --locked
 
       # The shipped kairo-verify has no dev-tools: it never spawns FFmpeg (research 16 §2 item 3).
       - name: kairo-verify without dev-tools

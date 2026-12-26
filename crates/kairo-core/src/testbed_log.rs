@@ -208,6 +208,8 @@ pub struct ToneHeader {
 /// Why a log was refused. Line numbers count from 1; the line itself is never quoted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogError {
+    /// Nothing in it: its program makes the file first, and was stopped before it logged anything.
+    Empty,
     /// The first line isn't the version line this parser reads.
     Version,
     /// No `h` line follows the version line.
@@ -221,6 +223,10 @@ pub enum LogError {
 impl fmt::Display for LogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Empty => write!(
+                f,
+                "the log is empty: its program was stopped before it had anything to log"
+            ),
             Self::Version => write!(f, "not a log of a version this parser reads"),
             Self::NoHeader => write!(f, "the log has no header line"),
             Self::Line(line) => write!(f, "line {line} is not a valid record"),
@@ -393,6 +399,9 @@ fn body<'a>(text: &'a str, version: &str) -> Result<(Lines<'a>, bool), LogError>
     } else {
         text
     };
+    if text.is_empty() {
+        return Err(LogError::Empty);
+    }
     let mut lines = complete.lines().enumerate().map(|(i, line)| (i + 1, line));
     match lines.next() {
         Some((_, first)) if first.trim_end_matches('\r') == version => {}
@@ -1019,7 +1028,7 @@ mod tests {
 
     #[test]
     fn bad_testbed_logs_are_refused() {
-        assert_eq!(TestbedLog::parse(""), Err(LogError::Version));
+        assert_eq!(TestbedLog::parse(""), Err(LogError::Empty));
         for version in [
             "# kairo-testbed 2\n",
             "# kairo-testbed 10\n",
@@ -1138,6 +1147,7 @@ mod tests {
             Err(LogError::NoHeader)
         );
         assert_eq!(ToneLog::parse(SAMPLE), Err(LogError::Version));
+        assert_eq!(ToneLog::parse(""), Err(LogError::Empty));
         assert_eq!(
             LogError::Order(4).to_string(),
             "line 4 goes back in numbering"
