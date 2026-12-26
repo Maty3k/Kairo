@@ -7,6 +7,11 @@
 //! packet that comes of it. There are no B-frames, so packets come in the order of the ticks, and
 //! `pts` and `dts` are the same.
 //!
+//! **The encoder never hears of a gap.** On hold there are no ticks, and that is hours when the PC
+//! sleeps. After an hour without pictures, Windows' encoder gave them a twelfth of their bits from
+//! then on [measured on GitHub's machine]. So its own time only counts the pictures, and each packet
+//! gets its tick back here.
+//!
 //! **Threads.** [`open_video`] runs on the encoder's own thread, and [`VideoEncoder`] never leaves
 //! it: starting AMD's encoder takes a while and may hang, and Media Foundation has to be ended on
 //! the thread that started it (`mf_utils.c`). That thread does nothing else with COM, holds no
@@ -81,13 +86,24 @@ pub struct VideoEncoder {
     encoder: ffmpeg::encoder::video::Encoder,
     options: Vec<(String, String)>,
     params: Option<Params>,
-    /// The ticks whose packets aren't out yet, with what has to stay of their pictures.
-    inside: VecDeque<(i64, Option<Frame>)>,
+    /// The pictures whose packets aren't out yet, in their order.
+    inside: VecDeque<Inside>,
+    /// How many pictures went in, and so the encoder's own time of the next one.
+    sent: i64,
     /// The last tick that went in.
     last: Option<i64>,
     left_out: usize,
     state: State,
     its_thread: PhantomData<*const ()>,
+}
+
+/// A picture whose packet isn't out yet.
+struct Inside {
+    /// Its time as the encoder knows it.
+    number: i64,
+    tick: i64,
+    /// What has to stay of it until then, only to be there.
+    _picture: Option<Frame>,
 }
 
 /// How far a session is.
@@ -149,6 +165,7 @@ impl VideoEncoder {
             encoder,
             params: None,
             inside: VecDeque::new(),
+            sent: 0,
             last: None,
             left_out: 0,
             state: State::Running,
@@ -178,7 +195,7 @@ impl VideoEncoder {
         if !frame.is_for(&self.encoder) {
             return Err("a picture of another encoder session".to_owned());
         }
-        let picture = frame.at(tick)?;
+        let picture = frame.at(self.sent)?;
 
         // It stays like that unless all of this goes well.
         self.state = State::Failed;
@@ -186,7 +203,12 @@ impl VideoEncoder {
             self.encoder.send_frame(&picture)
         })?;
         self.last = Some(tick);
-        self.inside.push_back((tick, frame.until_its_packet()));
+        self.inside.push_back(Inside {
+            number: self.sent,
+            tick,
+            _picture: frame.until_its_packet(),
+        });
+        self.sent += 1;
         self.receive(out)?;
         self.state = State::Running;
         Ok(())
@@ -254,24 +276,25 @@ impl VideoEncoder {
         }
     }
 
-    /// `packet` as the ring keeps it, and the pictures before it back to the pool.
-    fn keep(&mut self, packet: ffmpeg::Packet) -> Result<Pkt, String> {
+    /// `packet` as the ring keeps it, at its tick, and the pictures up to it back to the pool.
+    fn keep(&mut self, mut packet: ffmpeg::Packet) -> Result<Pkt, String> {
         if self.params.is_none() {
             self.params = Some(self.read_params(&packet)?);
         }
-        let pkt = kept(packet, 1)?;
-        let (pts, dts) = (pkt.pts, pkt.dts);
-        match self.inside.iter().position(|&(tick, _)| tick == pts) {
-            Some(at) if pts == dts => {
-                // Packets come in the order of the ticks, so the ones before it never will.
-                self.left_out += at;
-                self.inside.drain(..=at);
-                Ok(pkt)
-            }
+        let pts = packet.pts().ok_or("FFmpeg gave a packet without a time")?;
+        let dts = packet.dts().unwrap_or(pts);
+        let at = self.inside.iter().position(|one| one.number == pts);
+        let Some(at) = at.filter(|_| pts == dts) else {
             // FFmpeg takes AMF's `dts` from the oldest picture that has no packet (`amfenc.c`), so
             // this is also what one looks like that AMD's encoder left out.
-            _ => Err(format!("a packet out of order, for tick {pts} at {dts}")),
-        }
+            return Err(format!("a packet out of order, for picture {pts} at {dts}"));
+        };
+        // Packets come in the order of the pictures, so the ones before it never will.
+        self.left_out += at;
+        let tick = self.inside.drain(..=at).next_back().map(|one| one.tick);
+        packet.set_pts(tick);
+        packet.set_dts(tick);
+        kept(packet, 1)
     }
 
     /// How the stream is encoded, at its `first` packet.
@@ -975,16 +998,63 @@ mod tests {
         record(SMALL, 0, 5, 5, Load::None).check();
     }
 
+    /// On hold nothing is encoded, and that is hours when the PC sleeps. Then come as many bits as
+    /// before.
+    #[test]
+    fn after_a_night_without_pictures_they_look_as_good_as_before() {
+        const NIGHT: i64 = 8 * 3_600;
+        let _alone = alone();
+        let s = VideoSettings {
+            bit_rate: 25_000_000,
+            peak: 40_000_000,
+            ..SMALL
+        };
+        let hz = s.rate.hz();
+        let (pool, mut encoder) = open(&s).unwrap();
+        let pictures: Vec<Frame> = (0..10)
+            .map(|number| {
+                let mut picture = pool.take().unwrap();
+                draw(&mut picture, &s, number, Load::Scroll);
+                picture
+            })
+            .collect();
+        let ticks = || (0..4 * hz).chain((NIGHT + 4) * hz..(NIGHT + 8) * hz);
+        let mut out = Vec::new();
+        for (tick, picture) in ticks().zip(pictures.iter().cycle()) {
+            encoder.encode(picture.again(), tick, &mut out).unwrap();
+        }
+        encoder.finish(&mut out).unwrap();
+        assert!(out.iter().map(|pkt| pkt.pts).eq(ticks()));
+
+        let seconds: Vec<usize> = out
+            .chunks(hz as usize)
+            .map(|pkts| pkts.iter().map(|pkt| pkt.bytes * 8).sum())
+            .collect();
+        eprintln!("bits a second, with a night after the fourth: {seconds:?}");
+        let (before, after) = seconds.split_at(4);
+        for bits in after {
+            assert!(before.iter().all(|had| bits * 4 > had * 3));
+        }
+    }
+
     /// As if FFmpeg had taken pictures of which no packet ever comes.
     #[test]
     fn a_picture_that_the_encoder_leaves_out_is_counted_and_an_error_if_it_was_the_last() {
         let _alone = alone();
         for last_too in [false, true] {
+            let swallow = |encoder: &mut VideoEncoder, tick| {
+                encoder.inside.push_back(Inside {
+                    number: encoder.sent,
+                    tick,
+                    _picture: None,
+                });
+                encoder.sent += 1;
+            };
             let (pool, mut encoder) = open(&SMALL).unwrap();
             let mut out = Vec::new();
             for tick in 0..20 {
                 if tick == 5 || tick == 6 {
-                    encoder.inside.push_back((tick, None));
+                    swallow(&mut encoder, tick);
                 } else {
                     encoder
                         .encode(pool.take().unwrap(), tick, &mut out)
@@ -993,7 +1063,7 @@ mod tests {
             }
             assert_eq!(encoder.left_out(), 2);
             if last_too {
-                encoder.inside.push_back((20, None));
+                swallow(&mut encoder, 20);
             }
             assert_eq!(encoder.finish(&mut out).is_err(), last_too);
             assert_eq!(encoder.left_out(), if last_too { 3 } else { 2 });
