@@ -444,6 +444,8 @@ mod tests {
     use super::*;
     use crate::hw::MOST_PICTURES;
 
+    mod stand_in;
+
     /// Windows' encoder in software, which needs no graphics card.
     const SOFTWARE: VideoSettings = VideoSettings {
         encoder: Encoder::MediaFoundation,
@@ -487,23 +489,35 @@ mod tests {
         };
         let size = Size::new(s.size.0, s.size.1).unwrap();
         let picture = synthetic::render(&Scene::new(size, number, &options).unwrap()).unwrap();
-        let Ok(Nv12::Memory {
-            y,
-            y_stride,
-            uv,
-            uv_stride,
-        }) = frame.nv12()
-        else {
-            panic!("no memory to draw into");
-        };
-        let (width, half) = (picture.width, picture.width / 2);
-        for (to, from) in y.chunks_mut(y_stride).zip(picture.y.chunks(width)) {
-            to[..width].copy_from_slice(from);
-        }
-        let colours = picture.cb.chunks(half).zip(picture.cr.chunks(half));
-        for (to, (cb, cr)) in uv.chunks_mut(uv_stride).zip(colours) {
-            for (to, (&cb, &cr)) in to.chunks_mut(2).zip(cb.iter().zip(cr)) {
-                to.copy_from_slice(&[cb, cr]);
+        let colours = picture.cb.iter().zip(&picture.cr);
+        let colours = colours.flat_map(|(&cb, &cr)| [cb, cr]).collect();
+        fill(frame, picture.width, picture.y, colours);
+    }
+
+    /// Fills `frame` with these planes, which have `width` bytes a row: Y, then U and V in turns.
+    fn fill(frame: &mut Frame, width: usize, y: Vec<u8>, uv: Vec<u8>) {
+        match frame.nv12().unwrap() {
+            Nv12::Memory {
+                y: to_y,
+                y_stride,
+                uv: to_uv,
+                uv_stride,
+            } => {
+                for (to, stride, from) in [(to_y, y_stride, y), (to_uv, uv_stride, uv)] {
+                    for (to, from) in to.chunks_mut(stride).zip(from.chunks(width)) {
+                        to[..width].copy_from_slice(from);
+                    }
+                }
+            }
+            Nv12::Texture { texture, slice } => {
+                let both = [y, uv].concat();
+                // SAFETY: the planes have the texture's size, with `width` bytes a row, and the
+                // device protects each call by itself (`Gpu`).
+                unsafe {
+                    let context = texture.GetDevice().unwrap().GetImmediateContext().unwrap();
+                    let (from, row) = (both.as_ptr().cast(), width as u32);
+                    context.UpdateSubresource(texture, slice, None, from, row, 0);
+                }
             }
         }
     }
@@ -844,19 +858,23 @@ mod tests {
         assert_eq!(all.len(), MOST_PICTURES);
     }
 
+    #[test]
+    fn what_one_thread_draws_while_another_one_encodes_comes_out_right() {
+        let _alone = alone();
+        check_two_threads(SMALL, 360);
+    }
+
     /// The recorder's two threads (docs/milestones/M3.md): one draws and never waits for the other,
     /// which encodes, and shows the last picture again for each tick that found no place. Each
     /// picture is one grey all over, so whatever is drawn into one that is still in use shows.
-    #[test]
-    fn what_one_thread_draws_while_another_one_encodes_comes_out_right() {
+    fn check_two_threads(s: VideoSettings, last_tick: i64) {
         fn grey(number: u64) -> u8 {
             16 + (number * 29 % 220) as u8
         }
-        let _alone = alone();
         let (send, frames) = mpsc::sync_channel::<(i64, Frame)>(3);
         let (give, take) = mpsc::channel();
         let encoder = thread::spawn(move || {
-            let (pool, mut encoder) = open(&SMALL).unwrap();
+            let (pool, mut encoder) = open(&s).unwrap();
             give.send(pool).unwrap();
             let (mut pkts, mut last) = (Vec::new(), None::<Frame>);
             let mut next = 0;
@@ -874,13 +892,11 @@ mod tests {
 
         let pool: FramePool = take.recv().unwrap();
         let (mut shown, mut last) = (Vec::new(), 0);
-        for tick in 0..=360 {
+        let (width, pixels) = (s.size.0 as usize, (s.size.0 * s.size.1) as usize);
+        for tick in 0..=last_tick {
             let mut frame = pool.take().unwrap();
-            let Ok(Nv12::Memory { y, uv, .. }) = frame.nv12() else {
-                panic!("no memory to draw into");
-            };
-            y.fill(grey(tick as u64));
-            uv.fill(128);
+            let y = vec![grey(tick as u64); pixels];
+            fill(&mut frame, width, y, vec![128; pixels / 2]);
             // Drawing is much quicker than encoding. So half of the pictures wait for their place
             // here, or hardly any would get one.
             let went_in = match tick % 4 {
@@ -902,7 +918,7 @@ mod tests {
         );
         assert!(again > 0);
         let recording = Recording {
-            s: SMALL,
+            s,
             first: 0,
             shown,
             pkts,
