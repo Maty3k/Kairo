@@ -35,7 +35,7 @@
 - **`testbed.exe`** and the **voice-tone process** (M1:11).
 - **Gate 1's good and bad clips** (M1:26).
 - **The `pc harness` flow behind gate 2**: testbed, FFmpeg CLI capture, then `kairo-verify`, with a report in under 5 minutes (M1:18, M1:27).
-- The testbed is also gate 3's moving content, started together with `wgc-probe` by `kairo-harness probe` (M1:28), and the target of M0's carried-over fullscreen test (M1:159).
+- The testbed is also gate 3's moving content, started together with `wgc-probe` by `kairo-harness probe` (M1:28), SP2's in `kairo-harness sweep` (§8.7), and the target of M0's carried-over fullscreen test (M1:159).
 - All of this is instrument work, outside the exit-rule clock (M1:7, M1:104). §10 lists the two edges the owner can veto.
 
 **Later milestones reuse it unchanged.**
@@ -43,7 +43,7 @@
 | When | Reuse |
 |---|---|
 | Every media PR | The harness smoke (CL:34, M1:194; §8.7) |
-| M2 | SP2 cadence at 360 fps on both monitors (PLAN:428): barcodes on the 180 Hz monitor; on the OLED only the motion pattern runs, so its cadence comes from `wgc-probe` traces and pacer stats. SP3 curve levels ±2 codes (PLAN:430); SP8 labels its edit-list clip (PLAN:434) |
+| M2 | SP2 cadence at 360 fps on both monitors (PLAN:428): barcodes on the 180 Hz monitor; on the OLED only the motion pattern runs, so its cadence comes from `wgc-probe` traces and pacer stats. Those traces are `pc harness sweep`'s, on both monitors at each one's own rate (§8.7). SP3 curve levels ±2 codes (PLAN:430); SP8 labels its edit-list clip (PLAN:434) |
 | M3 | Task 4 (testbed at 360 fps, 10 min; on the OLED, motion pattern and pacer stats), task 8 (include-tree on the testbed's PID), task 9 (flash vs beep), and the timed gate's "20/20 pass `kairo-verify`" through `--gate m3` (CB:1188–1194, PLAN:446) |
 | M4 | "Valid files" checks on real game clips, structure only (PLAN:461) |
 | M5 | Harness 500/500, voices absent while voice chat is off, forced DDA (PLAN:473–477) |
@@ -77,7 +77,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
    - **`kairo-verify`**: a library plus a CLI, `#![forbid(unsafe_code)]`.
    - **`kairo-testbed`**: `testbed.exe` and `kairo-tone.exe`.
    - **`kairo-display`**: a Windows library for "monitor by device path, adapter by LUID", shared by the testbed, the harness, loadgen and `wgc-probe` (M1:54, M1:63).
-   - **`kairo-harness`**: `kairo-harness.exe`, the PC-side orchestrator (verbs `run`, `corpus`, `probe`, `displays`).
+   - **`kairo-harness`**: `kairo-harness.exe`, the PC-side orchestrator (verbs `run`, `corpus`, `probe`, `sweep`, `displays`).
    - **Conflict:** requirements put the harness inside `kairo-testbed`. It gets its own crate because it grows an engine mode in M3 and must not depend on testbed internals.
    - Each new name goes into M1's contract tables, and into PLAN:296–297, in the PR that adds it (M1:50).
 2. **The voice-tone process is `kairo-tone.exe`, a second binary of `kairo-testbed`.** It shares the testbed's audio module.
@@ -224,7 +224,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
 | `kairo-verify` | lib + bin | forbidden | `serde`, `serde_json`, `kairo-core`; Windows only: `ffmpeg-next` =9.0.0 (`default-features = false`, `codec`, `format`) and `ffmpeg-sys-next` =9.0.1 (`default-features = false`, `avcodec`, `avformat`, as the M0 `ffcheck` prototype does: its defaults would add avdevice, avfilter, swresample and swscale through feature unification). Feature `dev-tools` (default) | `mp4/`, `h264.rs`, `aac.rs`, `decode/{linked,cli,synthetic}.rs`, `analyze/{barcode,flash,cadence,bars,levels,hdr,tones,av,routing,cue}.rs`, `checks/`, `profile.rs`, `report.rs`, `synth.rs` (incl. I_PCM), `mutate.rs`, `corpus.rs` |
 | `kairo-testbed` | bins `testbed`, `kairo-tone` | only in `gpu`, `audio`, `platform`, with `// SAFETY:` (CL:32) | `windows` =0.62.2, `wasapi` =0.26.0, `kairo-core`, `kairo-display`, `serde_json` | window, swap chain, pacing, renderer, beeps, logs |
 | `kairo-display` | lib | only in `platform` | `windows` =0.62.2 | QueryDisplayConfig: device path → GDI name → HMONITOR → rect, refresh, HDR state → adapter LUID → DXGI index and vendor:device (R08 §7.2–7.3) |
-| `kairo-harness` | bin | only in `platform`, with `// SAFETY:`: `GetDiskFreeSpaceExW`, `SetThreadExecutionState`, and a Toolhelp `TH32CS_SNAPPROCESS` snapshot matched by image name (allowed, ci:58). It opens no other process. For `ddagrab`, the place of the windows above the testbed's (§8.4) | `kairo-core`, `kairo-display`, `serde_json`, `windows` =0.62.2 | verbs `run`, `corpus`, `probe`, `displays` |
+| `kairo-harness` | bin | only in `platform`, with `// SAFETY:`: `GetDiskFreeSpaceExW`, `SetThreadExecutionState`, and a Toolhelp `TH32CS_SNAPPROCESS` snapshot matched by image name (allowed, ci:58). It opens no other process. For `ddagrab`, the place of the windows above the testbed's (§8.4) | `kairo-core`, `kairo-display`, `serde_json`, `windows` =0.62.2 | verbs `run`, `corpus`, `probe`, `sweep`, `displays` |
 
 - **Windows-only crates** build a stub `main` elsewhere, as devrun does.
 - **Linux CI** adds `-p kairo-verify` to its test step (ci:50).
@@ -419,7 +419,7 @@ testbed.exe --monitor <monitorDevicePath> [--mode borderless|windowed|exclusive]
 ### 4.11 Screens, OLED and the 180 Hz monitor
 
 - Patterns and harness runs go on the 180 Hz monitor (CL:26, M1:93).
-- **The full pattern never runs on the OLED**, in M1 or later. Its barcodes and flash sit at fixed places, so they would wear rectangles into the panel even though every cell flips. `pc harness` refuses `capture` and `corpus` there, under any alias that names the OLED's display, and passes `--oled` to `kairo-harness`, which checks the same. `probe` runs there: it takes at most 600 s, never asks for another pattern than `--pattern motion`, and with `--oled` the testbed ends after 600 s whatever else hangs, so a trace of 600 s comes out about 10 s shorter. OLED runs happen only on agreed days (M1:39, M1:193).
+- **The full pattern never runs on the OLED**, in M1 or later. Its barcodes and flash sit at fixed places, so they would wear rectangles into the panel even though every cell flips. `pc harness` refuses `capture` and `corpus` there, under any alias that names the OLED's display, and passes `--oled` to `kairo-harness`, which checks the same. `probe` and `sweep` run there: they never ask for another pattern than `--pattern motion`, and with `--oled` the testbed ends after 600 s whatever else hangs, so a trace of 600 s comes out about 10 s shorter, and a sweep's traces share the 600 s (§8.7). OLED runs happen only on agreed days (M1:39, M1:193).
 - The 180 Hz monitor must be in SDR for `capture` runs in M1, because the expected codes are SDR: the harness exits 3 if it's in HDR.
 
 ### 4.12 PC acceptance (M1:131)
@@ -905,6 +905,7 @@ B-frame capability warnings are recorded but never fatal at `bf=0` (§7.2).
 - `ffmpeg.log` (debug level) names the GPU model, a PC detail, and may carry paths, so it stays on the PC and in `.dogfood/`.
 - The gate report gets one line with the hardware class only (M1:209, PLAN:377), plus the read-back table.
 - A probe run's folder is `C:\kairo\logs\probe-<stamp>\`: `harness.json`, `probe.trace`, `probe.json` (the probe's summary), `caps.json` (its capability report), `ready.json`, `testbed.log`, `testbed.err`, `probe.err` and `caps.err`.
+- A sweep's folder is `C:\kairo\logs\sweep-<stamp>\`: `harness.json` (each capture's verdict and numbers, with what `kairo-wgc-probe` printed), a trace for each capture, `01.trace` on, with its `.json` and `.err`, and `ready.json`, `testbed.log` and `testbed.err`.
 
 ### 8.7 `tools/mac/pc harness`
 
@@ -915,17 +916,34 @@ pc harness capture [--monitor 180hz] [--seconds 30 | --smoke] [--testbed-fps N] 
 pc harness events
 pc harness corpus  [--presets 1080p60,1440p60] [--monitor 180hz] [--finishing] [--force]
 pc harness probe   --monitor 180hz|oled --seconds N [--force] [-- <probe args>]    (gate 3)
+pc harness sweep   --monitor 180hz|oled [--seconds 60] [--force]                   (SP2)
 pc harness displays
 ```
 
-- It maps aliases to device paths through `.dogfood/pc/monitors.json`, which `displays` fills (M1:38). It refuses `oled` for `capture` and `corpus`; for `probe` on `oled` it passes `--oled` and covers nothing (§4.11).
+- It maps aliases to device paths through `.dogfood/pc/monitors.json`, which `displays` fills (M1:38). It refuses `oled` for `capture` and `corpus`; for `probe` and `sweep` on `oled` it passes `--oled` and covers nothing (§4.11).
 - **`probe`** writes one job of `kairo-harness probe --run-id probe-<stamp> --monitor <path> --seconds N [--oled] [-- <probe args>]` (M1:28; a job holds one program, M0:72). Launcher work then never falls on counted `wgc-probe` days (M1:104).
   - The harness starts the testbed with `--pattern motion` and no beep, at the monitor's rate, waits for `ready.json` and up to 10 s for a steady second as `run` does, runs `kairo-wgc-probe trace` from its own folder, stops the testbed and runs `kairo-wgc-probe caps`, also when the trace failed. A monitor in HDR is fine: a trace has no pixels. Without a steady second it traces all the same and says so (`unsteady` in `harness.json`, and a line in the summary): the testbed's own frames were late then, so the trace says nothing of the capture's cadence.
   - Then it replays the trace through `kairo-core`'s pacer at the summary's phase and rate. `harness.json` says whether that gives the summary's `ticks`; the run passes if it does, the trace has its end line and the probe never waited 3 s for a frame.
   - N is 1 to 600 on any monitor. After `--`, only `--fps`, `--interval` and `--device` pass; `--device software` is for GitHub's runner.
   - The whole trace comes back (up to about 9 MB), sent as the clip is and checked by its SHA-256. The reset check, the refusals, the logs of a run that didn't pass and `pc logs probe-<stamp>` are `capture`'s.
   - **Windows' prompt.** Both of the probe's commands ask once per run whether they may capture without the yellow border, and wait up to 30 s for the answer. On GitHub's machines Windows never showed a prompt: it answered at once from its setting for desktop programs (cookbook §2.4). In case the owner's PC does ask, a click would end a job that stops on input, so the first run is the preset `pc run wgc-caps`, which doesn't, and prints only the answer.
-- It writes the job into `.dogfood/jobs/harness-<stamp>.json` (`corpus-<stamp>.json`, `probe-<stamp>.json`) and reuses `run`'s refusals and wait, plus one more: a fullscreen window in front refuses even with `--force`. The reports come back into `.dogfood/harness/<stamp>/`.
+- **`sweep`** is SP2 (PLAN §4, M2) in one job per monitor. `kairo-harness sweep` starts the testbed as `probe` does, once, and beside it one `kairo-wgc-probe trace` after the other, each for an output of 60 fps and at another `MinUpdateInterval`.
+  - **The list.** Of the monitor: at the rule (cookbook P7), at Windows' default, and at those of 16.67, 13.89, 11.11, 8.33, 6.94, 5.56 and 2.78 ms (research 08 and 13) that ask for something else there. Last, the testbed's window at the rule. Windows delivers at a refresh, so an interval between two refreshes only says how many to wait for, and one interval for each number is enough. One of a whole number of refreshes always stays: whether jitter makes it wait for one more is what research 08 and 13 disagree about. That makes 10 captures at 360 Hz, and 8 at 180 Hz, where 8.33 ms is the rule's and 6.94 ms waits for the same refresh.
+  - **The time.** Each trace takes `--seconds`, 60 at most. The testbed runs for 600 s at most, the OLED's limit, on either monitor. So each capture gets what was asked or its equal share of what is left: 60 s at 180 Hz, about 58 s at 360 Hz, whose ten took 584 s on GitHub's machine [CI, 2026-12-26].
+  - **The verdict** is PLAN's gate, on the live numbers: ≥99.5% fresh ticks; p99 of the cadence ≤ one refresh period, at the rate Windows gives for the monitor; ≤0.5% repeated or skipped; <1% of a core in the callback; Windows' answer to hiding the border is `allowed`. A third verdict, beside pass and fail, is "can't be judged": a trace that is cut, frozen for 3 s or replays to other numbers, another adapter, or a testbed that missed over 0.1% of its own frames meanwhile (§4.12). Where the ticks fall between two refreshes is chance and a recorder meets every case, so `harness.json` also has the worst numbers over 8 phases of the ticks, at 60 and at 120 fps. They change no verdict.
+  - **The p99's tolerance** is less than 100 ns. Timestamps are whole counts of 100 ns, so a cadence exactly on the limit measures up to that much above it, and nothing else is forgiven. 90 frames a second at 180 Hz are such a cadence (M1:189): they pass on a panel at exactly 180 Hz and fail on one a hundredth of a Hz off, or once timestamps jitter by a microsecond. For SP2's ADR, Claude recommends a p99 of at most ¼ tick instead, the limit of `kairo-verify`'s judder step (§2 item 12): it fails 90 a second at 180 Hz on any panel (5.56 ms off, over 4.17 ms) and still forgives one refresh at 360 Hz (2.78 ms).
+  - **What comes back.** The job prints a row for each capture as it goes, and last the interval that passes with the fewest frames a second, at how many of the 8 phases it does so, or that none passes; `pc` repeats that line at the end. `harness.json` is written after each capture, so a sweep that was stopped keeps what it has. A capture that fails costs its own row; input, a game, a fullscreen window or the testbed's end cost the rest. `pc` exits 0 if every capture could be judged, whatever the verdicts.
+  - **Open in SP2 after both sweeps: a window that moves to the other monitor, and content at 360 fps on the 180 Hz one** (the sweep's testbed runs at the monitor's own rate). A sweep can't show a move: its window fills the monitor, and the job ends at the first touch. `kairo-wgc-probe trace --window` can: it follows a window anywhere, but keeps the interval, picture format and graphics card of the monitor where the window was at the start. So one attended minute shows both, with programs that exist: `pc run .dogfood/jobs/moves.json`, a job with `"max_seconds": 120`, `"abort_on_input": false` and as its `cmd` PowerShell 7 with `-NoProfile`, `-Command` and these commands, on one line:
+
+    ```powershell
+    $d = "C:\kairo\logs\moves"; $b = "C:\kairo\bin\current"; [void](New-Item -ItemType Directory $d);
+    Start-Process "$b\testbed.exe" "--monitor <the 180 Hz monitor's path> --mode windowed --pace timer --fps 360 --pattern motion --beep off --seconds 75 --ready $d\ready.json --log $d\testbed.log" -NoNewWindow;
+    while (-not (Test-Path "$d\ready.json")) { Start-Sleep -Milliseconds 200 };
+    & "$b\kairo-wgc-probe.exe" trace --window (Get-Content "$d\ready.json" | ConvertFrom-Json).hwnd --seconds 60 --trace "$d\moves.trace" | Write-Output; Get-Content "$d\moves.trace"
+    ```
+
+    PowerShell waits for the probe, which has no console, only because its output goes into a pipe. You click the window, and press Win+Shift+→ or ← after about 20 s and again after 40 s. (Dragging it by its title bar moves it too, but stops its picture for as long as you hold it, and the trace would show that as well.) `pc logs moves --tail 20000` then prints the probe's summary and the trace: what a move costs, and what the first monitor's interval gives on the second. The recorder's new interval after a move (PLAN §2.2) has to improve on that. The job was practised on GitHub's machine, for 20 s and without the move, because it has one screen [CI, 2026-12-26].
+- It writes the job into `.dogfood/jobs/harness-<stamp>.json` (`corpus-<stamp>.json`, `probe-<stamp>.json`, `sweep-<stamp>.json`) and reuses `run`'s refusals and wait, plus one more: a fullscreen window in front refuses even with `--force`. The reports come back into `.dogfood/harness/<stamp>/`.
 - It fetches reports with a new read-only `remote/harness-fetch.ps1` (Base64 between markers); the clip only with `--fetch-clip`.
 - When a run didn't pass, or devrun stopped it, it then fetches the programs' logs into the same folder: `testbed.log`, `ffmpeg.log`, `tone.log` and the `.err` files, with any report there is; for a corpus run, `build.out`, `build.err`, `check.out`, `check.err` and, from its `corpus\logs`, the good clips' AMF sessions (`good-h264_amf.log`, `high-h264_amf.log`) and, as `ffmpeg.log`, the log that says why: after a build that stopped the newest, which is the failed step's; after a judged corpus the encoder session's of the first clip that misbehaved. That comes after the start → report time and changes no exit code.
   - One over 1 MiB keeps its first 256 KiB and its last 768 KiB and says so in its first line. `ffmpeg.log` needs both: §8.5's lines come at the start and an error at the end, and between them the `fps` filter prints each frame at `debug` (vf_fps.c), about 0.8 MiB in 30 s [Estimate], with AMF's trace on top.
@@ -963,7 +981,7 @@ pc harness displays
 | A corpus step hangs | Killed after 5 minutes without a line from `kairo-verify`, or at its phase's limit; exit 1. FFmpeg reads its frames from `kairo-verify`, so a healthy one ends when that does. One that hangs in AMF ends with the job, about 10 s after the harness: `kairo-devrun` ends what a job leaves behind. The TDR check runs as after any job |
 | Adapter mismatch, missing log line, unused option | Exit 4; nothing is verified |
 | Displays off (no display times) | Exit 3 "display off"; nothing wakes the screen |
-| No steady second within 10 s, or, with `ddagrab`, a window over the testbed's | Exit 3 with the counts behind it; no `ddagrab` clip is kept (§8.4). `probe` goes on without one and says so |
+| No steady second within 10 s, or, with `ddagrab`, a window over the testbed's | Exit 3 with the counts behind it; no `ddagrab` clip is kept (§8.4). `probe` and `sweep` go on without one and say so |
 | Focus refused (exclusive rows) | Testbed exit 5, reported as "not obtained"; then the one-click fallback (§4.1) |
 | Testbed missed >0.1% of vblanks | `source.stability` fails: rerun, and the capture isn't blamed |
 
