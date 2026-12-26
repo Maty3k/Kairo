@@ -103,6 +103,7 @@ fn changes() -> Vec<(Op, Edit, &'static [&'static str])> {
             },
             &["video.cfr"],
         ),
+        (Op::Rotate, |s| s.rotated = true, &["tracks.layout"]),
     ]
 }
 
@@ -267,6 +268,7 @@ fn a_change_that_does_not_apply_is_refused() {
     })
     .build();
     refused(&two_games, Op::SetDefault("Game".to_owned()));
+    refused(&Spec::with(|s| s.rotated = true).build(), Op::Rotate);
     for (sample, ticks) in [(0, 1), (120, 1), (100, 0), (100, 256)] {
         refused(&good, Op::PerturbStts { sample, ticks });
     }
@@ -335,7 +337,8 @@ fn operations_print_as_the_command_line_writes_them() {
             "set-colr 1 1 1 1",
             "remove-colr",
             "set-default \"Game\"",
-            "perturb-stts 100 128"
+            "perturb-stts 100 128",
+            "rotate"
         ]
     );
 }

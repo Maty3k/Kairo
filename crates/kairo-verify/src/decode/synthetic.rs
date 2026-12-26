@@ -109,6 +109,8 @@ pub struct Damage {
     pub gridline_frames: Vec<usize>,
     /// Cb this many codes off grey inside the ramp band, as a low bitrate can leave it.
     pub ramp_chroma: i16,
+    /// The last this many rows never written: zeros, which show as green.
+    pub unwritten: usize,
 }
 
 /// A decoder that renders pattern v1: output frame `i` shows testbed frame `content[i]`.
@@ -319,6 +321,11 @@ impl Synthetic {
                 *v = (i64::from(*v) + offset).clamp(0, 255) as u8;
             }
         }
+        let kept = picture.height.saturating_sub(self.damage.unwritten);
+        let (w, cw) = (picture.width, picture.width.div_ceil(2));
+        picture.y[kept * w..].fill(0);
+        picture.cb[kept.div_ceil(2) * cw..].fill(0);
+        picture.cr[kept.div_ceil(2) * cw..].fill(0);
         Ok(picture)
     }
 }

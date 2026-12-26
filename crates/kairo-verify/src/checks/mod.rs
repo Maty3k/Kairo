@@ -8,9 +8,11 @@ mod audio;
 mod container;
 mod content;
 mod export;
+mod look;
 mod source;
 mod tracks;
 mod video;
+mod window;
 
 pub(crate) use video::level_needed;
 
@@ -416,6 +418,14 @@ pub(crate) fn run(
         plan,
         decoded,
     ));
+    // Nothing on a gate's list may go unjudged.
+    if plan.gate_m3 {
+        for finding in &mut findings {
+            if finding.required && finding.status == Status::Skip {
+                finding.status = Status::Error;
+            }
+        }
+    }
     findings
 }
 
@@ -490,9 +500,7 @@ fn content_findings(plan: &Plan) -> Vec<Finding> {
             }
             match mode {
                 Mode::Off => skipped(id, false, format!("not in the {} profile", plan.profile)),
-                // Under --gate m3, A/V is on the gate's own list: without a decoder the gate
-                // can't be judged, whatever the clip holds.
-                Mode::Required if plan.content == Content::Required || plan.gate_m3 => Finding {
+                Mode::Required if plan.content == Content::Required => Finding {
                     status: Status::Error,
                     detail: "needs decoded frames or audio, and no decoder ran".to_owned(),
                     ..skipped(id, true, String::new())

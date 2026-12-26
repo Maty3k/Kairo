@@ -4,6 +4,8 @@
 //! clip files: everything is built in memory. The bit writer is the I_PCM writer's.
 
 pub use crate::ipcm::{BitWriter, nal};
+use crate::mp4::tracks::UPRIGHT;
+use crate::mutate::QUARTER_TURN;
 
 /// The VUI fields the builder writes.
 #[derive(Clone, Debug)]
@@ -537,6 +539,8 @@ pub struct Spec {
     pub moof: bool,
     pub video_enabled: bool,
     pub tkhd_size: Option<(u32, u32)>,
+    /// The video track's matrix turns the picture.
+    pub rotated: bool,
     pub mdhd_extra: u64,
     pub tkhd_extra: u64,
     pub mvhd_extra: u64,
@@ -614,6 +618,7 @@ impl Spec {
             moof: false,
             video_enabled: true,
             tkhd_size: None,
+            rotated: false,
             mdhd_extra: 0,
             tkhd_extra: 0,
             mvhd_extra: 0,
@@ -806,7 +811,9 @@ impl Spec {
         b.extend_from_slice(&0_u16.to_be_bytes());
         b.extend_from_slice(&group.to_be_bytes());
         b.extend_from_slice(&[0; 4]);
-        b.extend_from_slice(&[0; 36]);
+        let turned = self.rotated && size.0 > 0;
+        let matrix = if turned { QUARTER_TURN } else { UPRIGHT };
+        b.extend(matrix.iter().flat_map(|v| v.to_be_bytes()));
         b.extend_from_slice(&size.0.to_be_bytes());
         b.extend_from_slice(&size.1.to_be_bytes());
         full(b"tkhd", u8::from(self.version1), flags, &b)

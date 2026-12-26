@@ -97,8 +97,8 @@ impl Phase {
 }
 
 /// What one preset makes and checks, as kairo-verify's recipes have it (README §7.1–7.3):
-/// 1080p60's eleven pictures, each one AMF session, and Media Foundation's for `bframes` should
-/// AMF make no B-frames; its 22 clips, all but `good-1440p60`, two of them good; and 1440p60's
+/// 1080p60's twelve pictures, each one AMF session, and Media Foundation's for `bframes` should
+/// AMF make no B-frames; its 27 clips, all but `good-1440p60`, two of them good; and 1440p60's
 /// one session and good clip.
 struct Budget {
     sessions: u32,
@@ -110,9 +110,9 @@ struct Budget {
 fn budget(preset: Output) -> Budget {
     match preset {
         Output::P1080 => Budget {
-            sessions: 12,
+            sessions: 13,
             session_s: 60,
-            clips: 22,
+            clips: 27,
             good: 2,
         },
         Output::P1440 => Budget {
@@ -695,8 +695,8 @@ mod tests {
     #[test]
     fn the_limits_fit_the_job() {
         // tools/mac/pc writes these max_seconds; change both together.
-        assert_eq!(max_seconds(&BOTH), 2_040);
-        assert_eq!(max_seconds(&[Output::P1080]), 1_850);
+        assert_eq!(max_seconds(&BOTH), 2_300);
+        assert_eq!(max_seconds(&[Output::P1080]), 2_110);
         assert_eq!(max_seconds(&[Output::P1440]), 380);
         // pc's own table holds the same numbers, so a limit changed here alone fails this test
         // instead of a job that kairo-devrun stops before the harness's own limits.
@@ -716,7 +716,7 @@ mod tests {
             assert!(STALL_S < build_limit_s(presets) / 3);
             assert!(STALL_S < check_limit_s(presets) / 2);
         }
-        assert_eq!((build_limit_s(&BOTH), check_limit_s(&BOTH)), (1_130, 840));
+        assert_eq!((build_limit_s(&BOTH), check_limit_s(&BOTH)), (1_240, 990));
         assert_eq!(Phase::Setup.limit_s(&BOTH), 5);
         assert_eq!(Phase::ALL.map(Phase::name), ["setup", "build", "check"]);
     }
@@ -1049,7 +1049,7 @@ Output #0, mp4, to 'v-good.mp4':
             (value["kairo_harness"].clone(), value["verb"].clone()),
             (json!(1), json!("corpus"))
         );
-        assert_eq!(value["phases"][1]["limit_s"], 1_130);
+        assert_eq!(value["phases"][1]["limit_s"], 1_240);
         assert_eq!(value["request"]["presets"], json!(["1080p60", "1440p60"]));
         assert_eq!(value["ffmpeg"]["licence"], "LGPL");
         assert_eq!(value["corpus"]["misbehaving"], json!(["bars.mp4"]));

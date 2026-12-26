@@ -21,7 +21,8 @@ pub enum Verdict {
     Pass,
     /// A required check failed.
     Fail,
-    /// The clip couldn't be evaluated, or a required check couldn't run.
+    /// The clip couldn't be evaluated, a required check couldn't run, or a person must look at
+    /// it before it counts as good (`content.look`).
     Error,
 }
 
@@ -173,7 +174,13 @@ impl Report {
             );
         }
         let mut lines = |status: Status, label: &str| {
-            let picked: Vec<&Finding> = self.checks.iter().filter(|f| f.status == status).collect();
+            // content.look ran, and found something for a person: it gets a line of its own.
+            let own = |f: &Finding| (f.id == "content.look") == (label == "LOOK");
+            let picked: Vec<&Finding> = self
+                .checks
+                .iter()
+                .filter(|f| f.status == status && own(f))
+                .collect();
             match picked.as_slice() {
                 [] => {}
                 // Required checks that couldn't run all say the same thing: list them once.
@@ -194,6 +201,7 @@ impl Report {
             }
         };
         lines(Status::Fail, "FAILED");
+        lines(Status::Error, "LOOK");
         lines(Status::Error, "NOT RUN");
         lines(Status::Warn, "warning");
         out

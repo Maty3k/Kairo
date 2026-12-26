@@ -28,7 +28,7 @@ a window over the testbed's with ddagrab, a missing program), 4 the encoder's re
 pub enum Profile {
     /// Gate 2's: research 16 §6.5's `capture`.
     Capture,
-    /// The 10 s smoke (§8.7): cadence only warns.
+    /// The 10 s smoke (§8.7): small stalls only warn.
     Smoke,
 }
 

@@ -59,6 +59,15 @@ pub fn downmix(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) {
     );
 }
 
+/// Appends (L−R)/2 of each frame of stereo `interleaved` to `out`, and nothing for other layouts:
+/// with the [`downmix`], the left channel is their sum and the right their difference.
+pub fn side(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) {
+    if channels == 2 {
+        let (frames, _) = interleaved.as_chunks();
+        out.extend(frames.iter().map(|[left, right]| (left - right) / 2.0));
+    }
+}
+
 /// dBFS of an amplitude, with silence at −240.
 pub fn db(amplitude: f64) -> f64 {
     20.0 * amplitude.max(1e-12).log10()
@@ -1000,5 +1009,10 @@ mod tests {
         assert_eq!(out, [0.5, 0.5]);
         downmix(&[0.1, 0.2], 1, &mut out);
         assert_eq!(out, [0.5, 0.5, 0.1, 0.2]);
+        // Left is the sum of the two, right the difference; mono has no side.
+        let mut out = Vec::new();
+        side(&[1.0, 0.0, 0.5, 0.5, 0.25], 2, &mut out);
+        side(&[0.1, 0.2], 1, &mut out);
+        assert_eq!(out, [0.5, 0.0]);
     }
 }

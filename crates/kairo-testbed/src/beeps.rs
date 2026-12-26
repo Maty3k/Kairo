@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Beeps on the QPC timeline (docs/research/16-verify-testbed/README.md §4.7, §5): the
 //! testbed's 1 kHz "game" beep, aimed at a flash frame's display, and `kairo-tone.exe`'s 2 kHz
-//! "voice" beep at every whole QPC second + 500 ms.
+//! "voice" beep at every whole QPC second + 500 ms, each but one in ten (`testsig::Tone::plays`).
 //!
 //! The render stream is 48 kHz stereo f32. Its frame f plays when the audio clock's position
 //! reaches f; `IAudioClock::GetPosition` pairs a position with the QPC time it was read at, so

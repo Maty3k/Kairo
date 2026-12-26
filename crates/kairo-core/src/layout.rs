@@ -6,7 +6,7 @@
 //! - `src\`: a non-bare clone (`receive.denyCurrentBranch=updateInstead`, branch `snapshot`);
 //! - `bin\<build-id>\`: builds, with `bin\current` a junction to the active one (3 are kept);
 //! - `jobs\`, `logs\`, `tools\` (FFmpeg, PresentMon);
-//! - `state\`: `watch.json` and `bootstrap-report.json`;
+//! - `state\`: `watch.json`, `bootstrap-report.json` and, if they want one, the owner's `games.txt`;
 //! - `build\target\`: the output of `pc build`, which runs as the owner (M1).
 //!
 //! Paths are Windows paths built as strings, so this module behaves the same in tests on any OS.
@@ -90,6 +90,11 @@ impl Layout {
         self.join(r"state\watch.json")
     }
 
+    /// `state\games.txt`: the owner's own list of games, if there is one ([`crate::stops`]).
+    pub fn own_games_file(&self) -> String {
+        self.join(r"state\games.txt")
+    }
+
     /// `state\bootstrap-report.json`: written by `tools\pc\bootstrap.ps1`.
     pub fn bootstrap_report_file(&self) -> String {
         self.join(r"state\bootstrap-report.json")
@@ -138,6 +143,7 @@ mod tests {
         assert_eq!(layout.state_dir(), r"C:\kairo\state");
         assert_eq!(layout.next_job_file(), r"C:\kairo\jobs\next.json");
         assert_eq!(layout.watch_file(), r"C:\kairo\state\watch.json");
+        assert_eq!(layout.own_games_file(), r"C:\kairo\state\games.txt");
         assert_eq!(
             layout.bootstrap_report_file(),
             r"C:\kairo\state\bootstrap-report.json"
