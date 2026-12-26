@@ -403,9 +403,10 @@ fn supervise(
             }
             // A stop only cuts the grace short.
             if stop.is_some() || since.elapsed() >= GRACE {
+                let ids = processes.process_ids().unwrap_or_default();
                 let _ = processes.terminate(ABORT_EXIT_CODE);
                 drop(stage);
-                wait_until_gone(&processes);
+                wait_until_gone(&processes, &ids);
                 extras.leftovers_ended = Some(left);
                 return Ok((EndReason::Exited, Some(code)));
             }
@@ -422,11 +423,16 @@ fn supervise(
     }
 }
 
-/// Waits a moment until ended processes are gone, so that they hold no file that whoever reads the
-/// result needs next.
-fn wait_until_gone(processes: &Job) {
+/// Waits a moment until the job's ended processes, `ids`, are gone, so that they hold no file that
+/// whoever reads the result needs next. The job stops counting a process a little before Windows has
+/// taken it apart and off its list.
+fn wait_until_gone(processes: &Job, ids: &[u32]) {
     let until = Instant::now() + GONE;
-    while processes.active_processes().unwrap_or(0) > 0 && Instant::now() < until {
+    let listed = || {
+        platform::running_programs()
+            .is_ok_and(|running| running.iter().any(|program| ids.contains(&program.pid)))
+    };
+    while (processes.active_processes().unwrap_or(0) > 0 || listed()) && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
     }
 }
