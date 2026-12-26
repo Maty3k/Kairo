@@ -229,7 +229,7 @@ pub(crate) fn desktop() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kairo_window::platform::{CaptureExclusion, Cover, Frame, Window};
+    use kairo_window::platform::{CaptureExclusion, Cover};
 
     #[test]
     fn only_shown_windows_above_and_over_it_count() {
@@ -250,23 +250,32 @@ mod tests {
             right: d.left + x + 200,
             bottom: d.top + 200,
         };
-        let (class, title) = ("KairoHarnessTest", "Kairo harness test");
-        let window = Window::create(class, title, Frame::Popup, d.left, d.top, 200, 200).unwrap();
-        window.show(false);
-        assert!(window.keep_on_top());
-        let before = windows_over(window.hwnd()).unwrap();
-        // A topmost cover shown later lies over it only where they share pixels.
-        let beside = Cover::show(square(200), CaptureExclusion::Off).unwrap();
-        assert_eq!(windows_over(window.hwnd()), Some(before));
-        let over = Cover::show(square(199), CaptureExclusion::Off).unwrap();
-        assert_eq!(windows_over(window.hwnd()), Some(before + 1));
-        // Back above the cover, nothing lies over it.
-        assert!(window.keep_on_top());
-        assert_eq!(windows_over(window.hwnd()), Some(before));
-        drop((beside, over));
-        let hwnd = window.hwnd();
-        drop(window);
-        assert_eq!(windows_over(hwnd), None, "gone");
+        // Covers, since Windows puts each new one on top. It doesn't always lift a window that is there
+        // already: not while another program's is in front, unless this one may take the front.
+        let show = |x: i32| Cover::show(square(x), CaptureExclusion::Off).unwrap();
+        let look = || {
+            let window = show(0);
+            let alone = windows_over(window.hwnd());
+            // A later one lies over it only where they share pixels.
+            let _beside = show(200);
+            let one_beside = windows_over(window.hwnd());
+            let _over = show(199);
+            let one_over = windows_over(window.hwnd());
+            // The last, in the first one's place, has them all below it.
+            let last = show(0);
+            [alone, one_beside, one_over, windows_over(last.hwnd())]
+        };
+        // Another program's window may come or go between two counts: then all of it once more.
+        let mut seen = Vec::new();
+        let right = (0..5).any(|_| {
+            let counts = look();
+            seen.push(counts);
+            let n = counts[0];
+            n.is_some() && counts == [n, n, n.map(|n| n + 1), n]
+        });
+        assert!(right, "{seen:?}");
+        let gone = show(0).hwnd();
+        assert_eq!(windows_over(gone), None, "gone");
     }
 
     #[test]
