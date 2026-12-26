@@ -370,7 +370,11 @@ fn go(config: &Config, log: &mut Log) -> Result<(), Stop> {
         if !ok {
             return Err(Stop(
                 exit::FOCUS,
-                "the window didn't get the foreground".to_owned(),
+                format!(
+                    "the window didn't get the foreground (last input {} s ago, foreground lock {} s)",
+                    platform::idle_ms() / 1_000,
+                    platform::foreground_lock_timeout_ms() / 1_000
+                ),
             ));
         }
     } else {
