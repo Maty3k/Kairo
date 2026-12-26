@@ -206,7 +206,7 @@ Trade-off: window capture keeps notifications and DMs out of clips but needs a f
 |---|---|---|
 | DD0 (M4) | Alt+F8 → 30 s | `RegisterHotKey`, `MOD_NOREPEAT`; conflicts → "key in use" + alternatives; AMD's keys read from its registry (`HKLM\SOFTWARE\AMD\DVR\*Hotkey` values [Uncertain], P18), since its in-game `amdihk64.dll` means `RegisterHotKey` success proves nothing |
 | Beta (M5) | Alt+Shift+F8 → 2 min [proposed]; ≤4 bindings of 5 s to 5 min; Alt+F6 screenshot; mouse side buttons (opt-in) | Mouse polled every 8 ms only while bound and no Kairo window is in front; no low-level hooks; elevated games explained [Uncertain: SP5] |
-| Dev/beta | **Flag key Alt+F11** [proposed]; **press detector** | `GetAsyncKeyState` polled every 8 ms for the bound chords, logging QPC time and foreground elevation. Gates need detector presses = hotkey presses = verified files; a mismatch is P0; elevated-foreground time is "unmeasured", never a pass. Not in stable builds (Q17) |
+| Dev/beta | **Flag key Alt+F11** [proposed; AMD's Chill toggle may be on it, `kairo-hotkey-probe check` shows]; **press detector** | `GetAsyncKeyState` polled every 8 ms for the bound chords, logging QPC time and foreground elevation. Gates need detector presses = hotkey presses = verified files; a mismatch is P0; elevated-foreground time is "unmeasured", never a pass. Not in stable builds (Q17) |
 | v1.1 | Raw Input; controller; optional elevated input helper (M13) | GameInput 4.0.302 background Share, 500–800 ms holds; Xbox rumble if background haptics work [Uncertain]; **PlayStation pads read-only** |
 | v2 | "Clip that" | sherpa-onnx (Vosk fallback); local, opt-in, games only |
 

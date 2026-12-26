@@ -3,8 +3,9 @@
 # contract), the PC-side dev-loop tools, the Mac's mock engine, and M1's kairo-verify (the clip
 # checker, research 16), kairo-display (monitor by device path, adapter by LUID), kairo-window (the
 # Windows code M1's instruments share, research 17 §3.1), kairo-harness, kairo-testbed
-# (testbed.exe) and kairo-capture (the engine's Windows.Graphics.Capture module and
-# kairo-wgc-probe.exe).
+# (testbed.exe), kairo-capture (the engine's Windows.Graphics.Capture module and
+# kairo-wgc-probe.exe) and kairo-probes (M1's other probes:
+# kairo-hotkey-probe.exe today).
 # The research prototypes under docs/research/prototypes/ are standalone and not members.
 
 [workspace]
@@ -22,6 +23,7 @@ members = [
     "crates/kairo-harness",
     "crates/kairo-testbed",
     "crates/kairo-capture",
+    "crates/kairo-probes",
 ]
 
 [workspace.package]
