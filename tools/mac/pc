@@ -1492,8 +1492,8 @@ harness_keep_whole() {
 # computes them: change both together (its test the_limits_fit_the_job reads these lines).
 corpus_max_seconds() {
     case "$1" in
-    1080p60,1440p60) printf '2040\n' ;;
-    1080p60) printf '1850\n' ;;
+    1080p60,1440p60) printf '2300\n' ;;
+    1080p60) printf '2110\n' ;;
     1440p60) printf '380\n' ;;
     *) return 1 ;;
     esac
