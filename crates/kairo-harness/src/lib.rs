@@ -11,12 +11,13 @@
 //! reads the AMF sessions back and writes `harness.json`, in a folder of its own. `probe` (gate 3)
 //! and `sweep` (SP2) have `kairo-wgc-probe` trace the testbed's motion pattern on either monitor,
 //! once or at one delivery interval after the other. `compare` is SP1's quick look: what recording
-//! costs in a game that the owner has in front. The command lines, the FFmpeg arguments, the checks
-//! of FFmpeg's log and the testbed's ready file and warm-up, the expect file, the read-back tables,
-//! the reports and verdicts, the phases' limits and pruning are pure and tested everywhere; the
-//! Windows calls are in the `platform` module, the only one allowed `unsafe` (CLAUDE.md), and `run`
-//! and the `*_run` modules tie them together. It never opens another process, sends input or touches
-//! a game (CLAUDE.md, M1:15).
+//! costs in a game that the owner has in front. `engine` is M3's gate: it has `kairo-engine`
+//! record the testbed, saves clips with `kairo-cli`, and has `kairo-verify` judge them. The
+//! command lines, the FFmpeg arguments, the checks of FFmpeg's log and the testbed's ready file
+//! and warm-up, the expect file, the read-back tables, the reports and verdicts, the phases'
+//! limits and pruning are pure and tested everywhere; the Windows calls are in the `platform`
+//! module, the only one allowed `unsafe` (CLAUDE.md), and `run` and the `*_run` modules tie them
+//! together. It never opens another process, sends input or touches a game (CLAUDE.md, M1:15).
 
 #![deny(unsafe_code)]
 
@@ -28,6 +29,9 @@ pub mod compare_run;
 pub mod corpus;
 #[cfg(windows)]
 pub mod corpus_run;
+pub mod engine;
+#[cfg(windows)]
+pub mod engine_run;
 pub mod expect;
 pub mod ffmpeg_log;
 pub mod outcome;

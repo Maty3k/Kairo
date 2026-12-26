@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # tools/pc/bench/tests/harness-fetch.tests.ps1 - which FFmpeg logs tools/mac/remote/harness-fetch.ps1
-# brings back from a corpus run, and which traces from a probe run or a sweep (research 16 README
-# sections 7.5, 8.5 and 8.7).
+# brings back from a corpus run, which traces from a probe run or a sweep, and which files from an
+# engine run (research 16 README sections 7.5, 8.5 and 8.7). Also whose runs harness-events.ps1 checks.
 # Project: https://github.com/Maty3k/Kairo
 #
 # Run: pwsh -NoProfile -File tools/pc/bench/tests/harness-fetch.tests.ps1. It exits 1 if a case fails.
@@ -17,6 +17,7 @@
 
 $script:MacDir = [IO.Path]::GetFullPath((Join-Path $BenchDir (Join-Path '..' (Join-Path '..' 'mac'))))
 $script:FetchPath = Join-Path $script:MacDir (Join-Path 'remote' 'harness-fetch.ps1')
+$script:EventsPath = Join-Path $script:MacDir (Join-Path 'remote' 'harness-events.ps1')
 $script:CorpusId = 'corpus-20261201-120000'
 
 $fetchLib = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:MacDir (Join-Path 'remote' 'lib.ps1')), [ref]$null, [ref]$null)
@@ -29,10 +30,10 @@ function Invoke-FetchTestLogs([string] $Id, $Files) {
     return Invoke-FetchTest $Id $Files @{ Logs = $true }
 }
 
-function Invoke-FetchTest([string] $Id, $Files, $Ask) {
-    # Runs harness-fetch.ps1 in the mode $Ask names, for the run $Id, whose folder holds $Files (name
-    # -> text), each written a minute after the one before it. Returns its exit code, lines and texts
-    # by key, and the sizes and hashes that come with a file sent whole.
+function Invoke-FetchTest([string] $Id, $Files, $Ask, [string] $Remote = $script:FetchPath) {
+    # Runs harness-fetch.ps1, or the script $Remote, in the mode $Ask names, for the run $Id, whose
+    # folder holds $Files (name -> text), each written a minute after the one before it. Returns its
+    # exit code, lines and texts by key, and the sizes and hashes that come with a file sent whole.
     $root = New-BenchTempDir
     $time = [DateTime]::new(2026, 12, 1, 12, 0, 0, [DateTimeKind]::Utc)
     foreach ($name in $Files.Keys) {
@@ -46,7 +47,7 @@ function Invoke-FetchTest([string] $Id, $Files, $Ask) {
         [IO.File]::WriteAllText((Join-Path $root ($Id + '.result.json')), '{"exit_code": 0, "reason": "exited", "started_utc": "2026-12-01T12:00:00.000Z"}')
     }
     $Pc = @{ Id = $Id; Force = $false } + $Ask
-    $Kairo = @{ Logs = $root }
+    $Kairo = @{ Logs = $root; NextJob = (Join-Path $root 'next.json') }
     $JobIdRegex = '^[A-Za-z0-9_-]{1,64}\z'
     $Utf8NoBom = [Text.UTF8Encoding]::new($false)
     $said = [Collections.Generic.List[string]]::new()
@@ -69,7 +70,7 @@ function Invoke-FetchTest([string] $Id, $Files, $Ask) {
     function Open-ReadFile([string] $Path) { return [IO.File]::OpenRead($Path) }
     $code = -1
     try {
-        & ([scriptblock]::Create([IO.File]::ReadAllText($script:FetchPath)))
+        & ([scriptblock]::Create([IO.File]::ReadAllText($Remote)))
     } catch {
         if (-not $_.Exception.Data.Contains('FetchExit')) { throw }
         $code = [int]$_.Exception.Data['FetchExit']
@@ -195,6 +196,39 @@ Test-Case 'a probe run''s trace comes whole too, and is named' {
     Assert-Equal 'harness_json,probe_json,probe_trace' (@($run.Texts.Keys | Sort-Object) -join ',') 'the files'
     Assert-FetchTestWhole $run 'probe_trace' $files['probe.trace']
     Assert-Equal 'fetched probe.trace (108000 bytes) / missing: caps.json / fetched 3 of 4 files from probe-20261226-201500' ($run.Lines -join ' / ') 'what it says'
+}
+
+Test-Case 'an engine run: its report, its logs, and never a clip' {
+    $id = 'engine-20261226-201500'
+    $files = [ordered]@{}
+    foreach ($name in @('harness.json', 'engine.err', 'testbed.log', 'testbed.err', 'ready.json', 'verify-01.json', 'verify-01.err', 'verify-20.json', 'verify-1.json', 'clips/a.mp4', 'capture.mp4')) {
+        $files[$name] = 'the text of ' + $name
+    }
+    $run = Invoke-FetchTest $id $files @{ Files = @('harness.json') }
+    Assert-Equal 0 $run.Code ('exit code; said: ' + ($run.Lines -join ' / '))
+    Assert-Equal 'harness_json' (@($run.Texts.Keys) -join ',') 'the report'
+    $run = Invoke-FetchTestLogs $id $files
+    Assert-Equal 0 $run.Code ('exit code; said: ' + ($run.Lines -join ' / '))
+    Assert-Equal 'engine_err,harness_json,testbed_err,testbed_log,verify-01_err,verify-01_json,verify-20_json' (@($run.Texts.Keys | Sort-Object) -join ',') 'the logs'
+    foreach ($ask in @(@{ Clip = $true }, @{ Files = @('clips/a.mp4') }, @{ Files = @('clips\a.mp4') }, @{ Files = @('capture.mp4') }, @{ Files = @('verify-01.json') })) {
+        $run = Invoke-FetchTest $id $files $ask
+        $what = @($ask.Values) -join ','
+        Assert-Equal 2 $run.Code ($what + ': exit code')
+        Assert-Equal 0 $run.Texts.Count ($what + ': files sent')
+    }
+}
+
+Test-Case 'the check for a reset of the display driver takes every kind of run, and no other id' {
+    $ask = @{ Since = '2026-12-26T20:15:00.000Z' }
+    foreach ($kind in @('harness', 'corpus', 'probe', 'sweep', 'compare', 'engine')) {
+        $id = $kind + '-20261226-201500'
+        $run = Invoke-FetchTest $id @{} $ask $script:EventsPath
+        Assert-Equal ('the job ' + $id + ' never ran (\Kairo\Run did not start it): nothing to check') ($run.Lines -join ' / ') $kind
+        Assert-Equal 0 $run.Code ($kind + ': exit code')
+    }
+    foreach ($id in @('cli-20261226-201500', 'engine-20261226', 'engine-20261226-2015000')) {
+        Assert-Equal 2 (Invoke-FetchTest $id @{} $ask $script:EventsPath).Code $id
+    }
 }
 
 Test-Case 'pc keeps every file the script sends for a corpus run' {

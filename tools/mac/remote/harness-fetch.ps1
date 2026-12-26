@@ -11,7 +11,8 @@
 #    as a clip is. A sweep's sweep-<stamp> folder holds harness.json and its captures' traces,
 #    01.trace on, which are sent that way too: '*.trace' names them all. A comparison's
 #    compare-<stamp> folder holds harness.json; its recordings of frame times stay on the PC
-#    (harness-compare.ps1).
+#    (harness-compare.ps1). An engine run's engine-<stamp> folder holds harness.json; its clips, with
+#    the owner's microphone in them, stay on the PC until the harness deletes them there.
 #  - Clip: a capture's capture.mp4 in 48 KiB blocks, with its size and SHA-256.
 # A copy older than the job's start (from C:\kairo\logs\<Id>.result.json) is refused, so a failed
 # job never passes off an earlier run's file. Nothing in the logs folder is created, renamed or
@@ -62,11 +63,12 @@ if ($Pc.ContainsKey('File')) {
 }
 
 # A run folder: the job's own id names it.
-if ($id -cnotmatch '^(harness|corpus|probe|sweep|compare)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus|probe|sweep|compare)-<yyyyMMdd>-<HHmmss>$' 2 }
+if ($id -cnotmatch '^(harness|corpus|probe|sweep|compare|engine)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus|probe|sweep|compare|engine)-<yyyyMMdd>-<HHmmss>$' 2 }
 $corpusRun = $id -cmatch '^corpus-'
 $probeRun = $id -cmatch '^probe-'
 $sweepRun = $id -cmatch '^sweep-'
 $compareRun = $id -cmatch '^compare-'
+$engineRun = $id -cmatch '^engine-'
 $folder = Join-Path $Kairo.Logs $id
 Send-KV 'result_exit' ([string](Get-Field $result 'exit_code'))
 Send-KV 'result_reason' ([string](Get-Field $result 'reason'))
@@ -108,7 +110,7 @@ function Send-Whole([string]$Path, [string]$Name, [string]$Key, [long]$Limit) {
 }
 
 if ($Pc['Clip']) {
-    if ($corpusRun -or $probeRun -or $sweepRun -or $compareRun) { Fail 'only a capture has a clip to fetch' 2 }
+    if ($id -cnotmatch '^harness-') { Fail 'only a capture has a clip to fetch' 2 }
     $path = Join-Path $folder 'capture.mp4'
     if (-not (Assert-Fresh $path 'capture.mp4')) { Fail 'the run wrote no capture.mp4' }
     try {
@@ -187,6 +189,12 @@ if ($Pc['Logs']) {
         # FFmpeg's log of each run that records the game, repeats included.
         $names = @('harness.json') + @(foreach ($run in '2b', '3b', '6b') { foreach ($try in 1..3) { 'run' + $run + '-' + $try + '.ffmpeg.log' } })
     }
+    if ($engineRun) {
+        # kairo-verify's report on each clip, and what it wrote to stderr.
+        $verified = @(Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Name } | Where-Object { $_ -cmatch '^verify-[0-9]{2}\.(json|err)\z' } | Sort-Object)
+        $names = @('harness.json', 'engine.err', 'testbed.log', 'testbed.err') + $verified
+    }
     foreach ($name in $names) {
         $path = Join-Path $folder $name
         $step = ''
@@ -241,7 +249,7 @@ if ($sweepRun) {
     $allowed = @('harness.json') + $sweepTraces
     $wanted = @($wanted | ForEach-Object { if ($_ -ceq '*.trace') { $sweepTraces } else { $_ } })
 }
-if ($compareRun) { $allowed = @('harness.json') }
+if ($compareRun -or $engineRun) { $allowed = @('harness.json') }
 $fetched = 0
 foreach ($name in $wanted) {
     if ($allowed -cnotcontains [string]$name) { Fail ('not a file this run folder holds: ' + $name) 2 }

@@ -8,7 +8,7 @@
 
 Assert-PcIdle 'run' ([bool]$Pc['FullscreenRefuses'])
 
-# For a run that encodes (pc harness capture, corpus and compare): which programs already use a video engine,
+# For a run that encodes (pc harness capture, corpus, compare and engine): which programs already use a video engine,
 # such as AMD's Instant Replay, sampled for 3 s now that the PC is free (research 17 section 5.3).
 # The Mac sends the text of tools/pc/bench/encoder-usage.ps1 in the prelude; it is dot-sourced from
 # memory, so its command line stays off. Its JSON names programs, so it goes to the Mac's .dogfood/

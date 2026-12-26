@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::compare::{self, Asked, Encoder, Picture, Target};
-use crate::{probe, sweep};
+use crate::{engine, probe, sweep};
 
 /// The usage text.
 pub const USAGE: &str =
@@ -22,6 +22,9 @@ pub const USAGE: &str =
        kairo-harness compare --run-id compare-<yyyyMMdd-HHmmss> --game NAME.exe
            [--target window|monitor] [--encoder h264_amf|h264_mf] [--seconds 5..60]
            [--picture game|test]
+       kairo-harness engine --run-id engine-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
+           --microphone-agreed [--saves 1..20] [--every 5..60]
+           [-- [--encoder amf|mf] [--frames textures|memory] [--device monitor|software]]
        kairo-harness displays --out FILE
        kairo-harness --version | --help
 run starts the testbed on the monitor, records it with FFmpeg into AMF and has kairo-verify judge
@@ -44,9 +47,17 @@ FFmpeg records it on the graphics card, then two beeps, all in <logs>\\<run id>.
 disturbed is done again, twice at most in all. It refuses games with an anti-cheat. --picture test
 records FFmpeg's own test picture, with h264_mf only: a rehearsal, on a PC whose graphics can't record
 a game.
+engine is M3's gate: it starts the testbed and, once that has run evenly for 30 s, has kairo-engine
+record its window, with its sound and the microphone. Once 30 s are there, kairo-cli saves the last
+30 s, --saves times (1 unless given), one every --every seconds (20 unless given). Then both programs
+end, and kairo-verify --gate m3 judges each clip, all in <logs>\\<run id>. --microphone-agreed says that
+the owner has agreed: every clip has the microphone, none leaves the PC, and each is deleted once it is
+judged. The gate takes 20 saves at most 29 s apart, and no arguments after --, which go to kairo-engine.
+It refuses while another kairo-engine runs.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
-3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, run's unsteady
-frames, a window over the testbed's with ddagrab, a missing program, compare's game not in front),
+3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg or engine, display off, unsteady frames
+in run or engine, a window over the testbed's with ddagrab, a missing program, compare's game not in
+front, the PC locked at the end of engine's saves),
 4 the encoder's read-back failed, or the testbed or the probe used another adapter than the monitor's,
 5 internal.";
 
@@ -249,6 +260,33 @@ impl CompareRequest {
     }
 }
 
+/// What `engine` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineRequest {
+    /// `engine-<yyyyMMdd-HHmmss>`: the job's id and the run folder's name.
+    pub run_id: String,
+    /// The monitor's `monitorDevicePath`.
+    pub monitor: String,
+    /// How many saves.
+    pub saves: u32,
+    /// The seconds from one press to the next.
+    pub every: u32,
+    /// kairo-engine's own arguments, checked here.
+    pub engine_args: Vec<String>,
+}
+
+impl EngineRequest {
+    /// What the report keeps of it.
+    pub fn asked(&self) -> engine::Asked {
+        engine::Asked {
+            saves: self.saves,
+            every_s: self.every,
+            length_s: engine::LENGTH_S,
+            engine_args: self.engine_args.clone(),
+        }
+    }
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -262,6 +300,8 @@ pub enum Command {
     Sweep(ProbeRequest),
     /// What recording costs in a game.
     Compare(CompareRequest),
+    /// M3's gate.
+    Engine(EngineRequest),
     /// The displays and adapters, written to a file.
     Displays {
         /// Where.
@@ -312,6 +352,11 @@ pub fn valid_compare_id(id: &str) -> bool {
     stamped(id, "compare-")
 }
 
+/// The engine run id's shape: `engine-` and a UTC stamp, `yyyyMMdd-HHmmss`.
+pub fn valid_engine_id(id: &str) -> bool {
+    stamped(id, "engine-")
+}
+
 /// Whether `name` is a program's file name, as Task Manager shows it: no folder, `.exe` at its end,
 /// and only characters that PresentMon's CSV and a script can hold as they are.
 fn valid_game(name: &str) -> bool {
@@ -346,6 +391,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("probe") => parse_traces(&args[1..], "probe-", probe::SECONDS_MAX).map(Command::Probe),
         Some("sweep") => parse_sweep(&args[1..]).map(Command::Sweep),
         Some("compare") => parse_compare(&args[1..]).map(Command::Compare),
+        Some("engine") => parse_engine(&args[1..]).map(Command::Engine),
         Some("displays") => match &args[1..] {
             [flag, out] if flag == "--out" && !out.is_empty() => Ok(Command::Displays {
                 out: PathBuf::from(out),
@@ -579,28 +625,91 @@ fn parse_traces(args: &[String], prefix: &str, longest: u32) -> Result<ProbeRequ
 /// kairo-wgc-probe's arguments that both verbs pass on, each with a value it takes. The monitor, the
 /// length and the trace's file are the harness's own to give.
 fn parse_probe_args(words: &[String]) -> Result<Vec<String>, String> {
+    let ms = |v: &str| v.parse().is_ok_and(|ms| (0.0..=1_000.0).contains(&ms));
+    let flags = ["--fps", "--interval", "--device"];
+    parse_passed_on(words, flags, |flag, v| match flag {
+        "--fps" => ["30", "60", "120"].contains(&v),
+        "--interval" => ["rule", "default"].contains(&v) || ms(v),
+        _ => ["monitor", "software"].contains(&v),
+    })
+}
+
+/// The `words` after `--`, for the program that a verb starts: these flags only, each at most once,
+/// and with a value that it `takes`.
+fn parse_passed_on(
+    words: &[String],
+    flags: [&str; 3],
+    takes: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<String>, String> {
     for (i, pair) in words.chunks(2).enumerate() {
         let flag = pair[0].as_str();
-        let given = value(pair, 0, flag);
-        let takes = |values: &[&str]| given.as_ref().is_ok_and(|v| values.contains(v));
-        let ms = |v: &str| v.parse().is_ok_and(|ms| (0.0..=1_000.0).contains(&ms));
-        let ok = match flag {
-            "--fps" => takes(&["30", "60", "120"]),
-            "--interval" => takes(&["rule", "default"]) || given.as_ref().is_ok_and(|v| ms(v)),
-            "--device" => takes(&["monitor", "software"]),
-            _ => return Err("only --fps, --interval and --device go after --".to_owned()),
-        };
-        given?;
-        if !ok {
-            return Err(format!(
-                "kairo-wgc-probe's {flag} doesn't take that\n{USAGE}"
-            ));
+        if !flags.contains(&flag) {
+            return Err(format!("only {} go after --", flags.join(", ")));
+        }
+        if !takes(flag, value(pair, 0, flag)?) {
+            return Err(format!("{flag} doesn't take that\n{USAGE}"));
         }
         if words.chunks(2).take(i).any(|before| before[0] == flag) {
             return Err(format!("{flag} given twice"));
         }
     }
     Ok(words.to_vec())
+}
+
+/// What `engine` says without the owner's yes.
+const NOT_AGREED: &str = "--microphone-agreed is required, and only the owner can say it: every clip has the microphone, \
+     none leaves the PC, and each is deleted once it is judged";
+
+fn parse_engine(args: &[String]) -> Result<EngineRequest, String> {
+    let own = args.split(|a| a == "--").next().unwrap_or_default();
+    // The window and the clips' folder are the harness's to give, and how much is kept the engine's.
+    let flags = ["--encoder", "--frames", "--device"];
+    let engine_args = args.get(own.len() + 1..).unwrap_or_default();
+    let engine_args = parse_passed_on(engine_args, flags, |flag, v| match flag {
+        "--encoder" => ["amf", "mf"].contains(&v),
+        "--frames" => ["textures", "memory"].contains(&v),
+        _ => ["monitor", "software"].contains(&v),
+    })?;
+    let (mut run_id, mut monitor, mut saves, mut every) = (None, None, None, None);
+    let mut agreed = false;
+    let mut i = 0;
+    while i < own.len() {
+        let flag = own[i].as_str();
+        let number = |least: u32, most: u32| {
+            let given = value(own, i, flag)?.parse().ok();
+            let given = given.filter(|n| (least..=most).contains(n));
+            given.ok_or_else(|| format!("{flag} takes {least} to {most}"))
+        };
+        match flag {
+            "--run-id" => once(&mut run_id, value(own, i, flag)?.to_owned(), flag)?,
+            "--monitor" => once(&mut monitor, value(own, i, flag)?.to_owned(), flag)?,
+            "--saves" => once(&mut saves, number(1, engine::GATE_SAVES)?, flag)?,
+            "--every" => once(&mut every, number(5, 60)?, flag)?,
+            "--microphone-agreed" => {
+                if std::mem::replace(&mut agreed, true) {
+                    return Err(format!("{flag} given twice"));
+                }
+                i += 1;
+                continue;
+            }
+            _ => return Err(format!("unknown argument: {flag}\n{USAGE}")),
+        }
+        i += 2;
+    }
+    let run_id = run_id.ok_or("--run-id is required")?;
+    if !valid_engine_id(&run_id) {
+        return Err("--run-id takes engine-<yyyyMMdd-HHmmss>, the job's id".to_owned());
+    }
+    if !agreed {
+        return Err(NOT_AGREED.to_owned());
+    }
+    Ok(EngineRequest {
+        run_id,
+        monitor: monitor.ok_or("--monitor is required")?,
+        saves: saves.unwrap_or(1),
+        every: every.unwrap_or(engine::EVERY_S),
+        engine_args,
+    })
 }
 
 fn parse_compare(args: &[String]) -> Result<CompareRequest, String> {
@@ -1055,6 +1164,64 @@ mod tests {
             format!("{SWEEP} -- --device warp"),
         ] {
             assert!(parse(&args(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_engine_run_with_its_defaults_and_with_everything() {
+        const ENGINE: &str = "engine --run-id engine-20270105-201500 --microphone-agreed \
+                              --monitor \\\\?\\DISPLAY#X";
+        let engine = |line: &str| match parse(&args(line)) {
+            Ok(Command::Engine(r)) => r,
+            other => panic!("{line}: {other:?}"),
+        };
+        let r = engine(ENGINE);
+        assert_eq!(r.run_id, "engine-20270105-201500");
+        assert_eq!(r.monitor, "\\\\?\\DISPLAY#X");
+        assert_eq!((r.saves, r.every), (1, 20));
+        assert_eq!(engine(&format!("{ENGINE} --")), r, "nothing after --");
+        let own = "--encoder mf --frames memory --device software";
+        let r = engine(&format!("{ENGINE} --saves 20 --every 30 -- {own}"));
+        assert_eq!((r.saves, r.every, &r.engine_args), (20, 30, &args(own)));
+        assert_eq!(r.asked().length_s, 30);
+        // The owner's microphone is in the clips: nothing runs without their yes, and it says why.
+        let without = parse(&args(&ENGINE.replace("--microphone-agreed", ""))).unwrap_err();
+        for part in ["only the owner", "every clip", "leaves the PC", "deleted"] {
+            assert!(without.contains(part), "{without}");
+        }
+        let mut bad = vec!["engine".to_owned(), ENGINE.replace("engine-2", "probe-2")];
+        for flag in [
+            "--run-id engine-20270105-201500",
+            "--monitor \\\\?\\DISPLAY#X",
+        ] {
+            bad.push(ENGINE.replace(flag, ""));
+        }
+        for extra in [
+            "--saves 0",
+            "--saves 21",
+            "--saves x",
+            "--saves",
+            "--every 4",
+            "--every 61",
+            "--every 20 --every 20",
+            "--microphone-agreed",
+            // Its pattern is never for the OLED, and the gate's clips are 30 s long.
+            "--oled",
+            "--length 60",
+            // What the harness gives the engine itself.
+            "-- --window 1234",
+            "-- --out C:\\x",
+            "-- --keep 300",
+            "-- --front",
+            "-- --encoder x264",
+            "-- --encoder",
+            "-- --encoder mf --encoder amf",
+            "-- --device warp",
+        ] {
+            bad.push(format!("{ENGINE} {extra}"));
+        }
+        for line in bad {
+            assert!(parse(&args(&line)).is_err(), "{line}");
         }
     }
 

@@ -12,7 +12,8 @@
 //! corpus, started by `pc harness corpus` (`kairo_harness::corpus_run`); `probe` is gate 3's
 //! trace, started by `pc harness probe` (`kairo_harness::probe_run`); `sweep` is SP2's traces,
 //! started by `pc harness sweep` (`kairo_harness::sweep_run`); `compare` is SP1's quick look,
-//! started by `pc harness compare` (`kairo_harness::compare_run`).
+//! started by `pc harness compare` (`kairo_harness::compare_run`); `engine` is M3's gate, started by
+//! `pc harness engine` (`kairo_harness::engine_run`).
 //!
 //! Exit codes: `displays` 0 ok, 1 failed, 2 usage; the others as `kairo_harness::phases::exit`. On
 //! other systems all of them fail.
@@ -139,6 +140,21 @@ fn compare(_: &cli::CompareRequest) -> u8 {
     kairo_harness::phases::exit::FAILED
 }
 
+#[cfg(windows)]
+fn engine(request: &cli::EngineRequest) -> u8 {
+    kairo_harness::engine_run::run(request)
+}
+
+#[cfg(not(windows))]
+fn engine(_: &cli::EngineRequest) -> u8 {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "kairo-harness: engine runs on the Windows PC"
+    );
+    kairo_harness::phases::exit::FAILED
+}
+
 fn main() -> ExitCode {
     use std::io::Write;
 
@@ -149,6 +165,7 @@ fn main() -> ExitCode {
         Ok(Command::Probe(request)) => ExitCode::from(probe(&request)),
         Ok(Command::Sweep(request)) => ExitCode::from(sweep(&request)),
         Ok(Command::Compare(request)) => ExitCode::from(compare(&request)),
+        Ok(Command::Engine(request)) => ExitCode::from(engine(&request)),
         Ok(Command::Displays { out }) => {
             match displays().and_then(|doc| write_displays(&doc, &out)) {
                 Ok(line) => {

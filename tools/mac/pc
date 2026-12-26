@@ -352,9 +352,9 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            unless it has its own cover_displays.
   logs [ID] [--tail N] [--force]
                            List the newest job and build results, or show one id's result and logs.
-                           For a capture, corpus, probe, sweep or comparison it also fetches the run's
-                           reports and logs into .dogfood/harness/, for when the run itself
-                           couldn't.
+                           For a capture, corpus, probe, sweep, comparison or engine run it also
+                           fetches the run's reports and logs into .dogfood/harness/, for when the run
+                           itself couldn't.
   harness displays [--alias NAME=DISPLAYn]... [--force]
                            Run "kairo-harness displays" as a hidden job and keep its displays.json
                            (every display's device path, GDI and model names, size, refresh, HDR
@@ -434,13 +434,31 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            it and --picture test (FFmpeg's own picture, with h264_mf) are rehearsals,
                            never a verdict. The last line is the verdict; without one, something
                            failed before it.
+  harness engine --microphone-agreed [--monitor ALIAS] [--saves N] [--every S] [--force]
+                 [-- [--encoder amf|mf] [--frames textures|memory] [--device monitor|software]]
+                           M3's gate: one hidden job shows the testbed on monitor ALIAS (default 180hz;
+                           never the OLED) with its quiet beeps while kairo-engine records it, and has
+                           kairo-cli save the last 30 s N times (1 to 20, default 1), one every S s (5
+                           to 60, default 20). Then kairo-verify --gate m3 judges each clip. The gate is
+                           --saves 20: all 20 clips pass, 19 are ready less than 1 s after the press,
+                           and kairo-engine ends well. Each clip has to cover the save before it, so
+                           --every is 29 at most, and nothing goes after --, which is for kairo-engine.
+                           It isn't judged where the testbed missed frames, the PC was locked or the
+                           microphone was muted. --microphone-agreed is required, and only the owner
+                           can say it: every clip has the microphone, none leaves the PC, and each is
+                           deleted once it is judged. Refused while a kairo-engine runs. Refuses and
+                           checks as capture does, and keeps the job and harness.json in .dogfood/. The
+                           last line is the verdict. Exits 1 unless the run passed.
   harness events [--ack STAMP]
                            Run the reset checks that harness runs left pending. Never refuses. A reset
                            found blocks all of them until the owner has seen it and said so; then
                            --ack STAMP (the run's yyyyMMdd-HHmmss) clears it.
   cli ping|keys [--pipe NAME] [--force]
-                           Run kairo-cli on the PC as a short \Kairo\Run job. It reaches a named-pipe
-                           server running outside \Kairo\Run: refused while a pc run job holds it.
+  cli status|save --length S|shutdown [--force]
+                           Run kairo-cli on the PC as a short \Kairo\Run job. ping and keys ask
+                           kairo-hello. The others ask kairo-engine: how it is, for a clip of the last
+                           S s (1 to 300), or to end. Both have to run outside \Kairo\Run: refused while
+                           a pc run job holds it.
   amd-diff before|after [--label NAME] [--driver] [--force]
                            The AMD settings diff, read-only (research 17 section 5.5). "before"
                            takes a snapshot of AMD's registry settings: the owner's Software\AMD,
@@ -1064,12 +1082,11 @@ JQ_HARNESS_SUMMARY='
 # kairo-verify's failing checks, one line each.
 JQ_VERIFY_FAILING='.checks[] | select(.status == "fail" or .status == "error") | "\(.id): \(.detail)" | gsub("[[:cntrl:]]"; " ")'
 
-# The job id of run $1 (yyyyMMdd-HHmmss): a corpus run's, a probe run's, a sweep's or a comparison's
-# when pc wrote such a job for that stamp, else a capture's. All keep their reports and reset-check
-# markers in .dogfood/harness/<stamp>/.
+# The job id of run $1 (yyyyMMdd-HHmmss): that of the verb pc wrote a job for at that stamp, a
+# capture's if none. All keep their reports and reset-check markers in .dogfood/harness/<stamp>/.
 harness_job_id() {
     local kind=harness other
-    for other in corpus probe sweep compare; do
+    for other in corpus probe sweep compare engine; do
         [ ! -f "$REPO_ROOT/.dogfood/jobs/$other-$1.json" ] || kind=$other
     done
     printf '%s-%s\n' "$kind" "$1"
@@ -1490,7 +1507,8 @@ harness_keep_logs() { # <dir> <id> <force>
     }
     for name in harness.json verify.json verify.txt testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err \
         corpus-report.json build.out build.err check.out check.err good-h264_amf.log high-h264_amf.log \
-        probe.json caps.json probe.err caps.err run{2,3,6}b-{1,2,3}.ffmpeg.log; do
+        probe.json caps.json probe.err caps.err run{2,3,6}b-{1,2,3}.ffmpeg.log \
+        engine.err verify-{0,1,2}{0..9}.{json,err}; do
         value=$(kv_get "${name//./_}")
         [ -n "$value" ] || continue
         { printf '%s' "$value" | /usr/bin/base64 -D >"$dir/.$name" && mv -f "$dir/.$name" "$dir/$name"; } ||
@@ -1702,11 +1720,12 @@ harness_probe_args() {
     done
 }
 
-# The job of harness verb $1, probe or sweep: kairo-harness shows the testbed's motion pattern on
-# monitor alias $2 and is given --seconds $3; it may take $4 s. What follows goes to
-# kairo-wgc-probe. Sets the caller's stamp, id and dir, and encoded to the job in Base64.
-harness_motion_job() {
-    local verb=$1 alias=$2 seconds=$3 max=$4 path oled job_tmp
+# The job of harness verb $1, probe, sweep or engine: kairo-harness shows the testbed on monitor
+# alias $2 and is given the options $3, words with a space between; it may take $4 s. What follows
+# goes to kairo-wgc-probe or kairo-engine. Sets the caller's stamp, id and dir, and encoded to the
+# job in Base64.
+harness_testbed_job() {
+    local verb=$1 alias=$2 options=$3 max=$4 path oled job_tmp
     shift 4
     harness_pending_checks
 
@@ -1717,11 +1736,11 @@ harness_motion_job() {
     harness_new_run "$verb" "$verb"
     job_tmp=$(mktemp "$REPO_ROOT/.dogfood/jobs/.$id.json.XXXXXX") || die "mktemp failed"
     register_temp "$job_tmp"
-    /usr/bin/jq -n --arg verb "$verb" --arg id "$id" --arg path "$path" --arg s "$seconds" --arg extra "$*" \
+    /usr/bin/jq -n --arg verb "$verb" --arg id "$id" --arg path "$path" --arg options "$options" --arg extra "$*" \
         --argjson max "$max" --argjson oled "$oled" \
         '{id: $id,
-          cmd: (["C:\\kairo\\bin\\current\\kairo-harness.exe", $verb, "--run-id", $id, "--monitor", $path,
-                 "--seconds", $s]
+          cmd: (["C:\\kairo\\bin\\current\\kairo-harness.exe", $verb, "--run-id", $id, "--monitor", $path]
+                + ($options | split(" "))
                 + (if $oled then ["--oled"] else [] end)
                 + (if $extra == "" then [] else ["--"] + ($extra | split(" ")) end)),
           cwd: "C:\\kairo\\logs", max_seconds: $max, abort_on_input: true, window: "hidden",
@@ -1767,7 +1786,7 @@ harness_probe() {
     # crates/kairo-harness/src/probe.rs's max_seconds(), whose test reads this line.
     max=$((seconds + 200))
 
-    harness_motion_job probe "$alias" "$seconds" "$max" "$@"
+    harness_testbed_job probe "$alias" "--seconds $seconds" "$max" "$@"
     say "job $id (kairo-wgc-probe, $seconds s, monitor $alias, max_seconds $max)"
     harness_job probe "$id" "$encoded" "$force" "$((max + 30))" harness.json probe.trace probe.json caps.json || return
     harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "probe"'
@@ -1834,7 +1853,7 @@ harness_sweep() {
     # crates/kairo-harness/src/sweep.rs's MAX_SECONDS, whose test reads this line.
     max=700
 
-    harness_motion_job sweep "$alias" "$seconds" "$max" "$@"
+    harness_testbed_job sweep "$alias" "--seconds $seconds" "$max" "$@"
     say "job $id (kairo-wgc-probe, at most $seconds s at each interval, monitor $alias, max_seconds $max)"
     harness_job sweep "$id" "$encoded" "$force" "$((max + 30))" harness.json '*.trace' || return
     harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "sweep"'
@@ -2087,8 +2106,99 @@ harness_compare_judge() {
     case "$code" in 0 | 1) return "$code" ;; *) return 3 ;; esac
 }
 
+# --- harness engine ------------------------------------------------------------------------
+# M3's gate (docs/milestones/M3.md, PR 13): one hidden job runs "kairo-harness engine". The testbed
+# shows its whole pattern, so never on the OLED, and beeps at -30 dBFS. The owner's microphone is in
+# every clip: kairo-harness deletes each one once it is judged, and kairo-devrun those of a run that
+# it stopped. Only harness.json comes back, and the programs' logs after a run that didn't pass.
+
+# Checks what follows --: kairo-engine's arguments that kairo-harness passes on (parse_engine in
+# crates/kairo-harness/src/cli.rs).
+harness_engine_args() {
+    local given=' '
+    while [ $# -gt 0 ]; do
+        need_value "$1" $#
+        case "$1 $2" in
+        '--encoder amf' | '--encoder mf' | '--frames textures' | '--frames memory' | '--device monitor' | '--device software') ;;
+        *) usage_error "harness engine: only --encoder amf|mf, --frames textures|memory and --device monitor|software go after --: $1 $2" ;;
+        esac
+        case "$given" in *" $1 "*) usage_error "harness engine: $1 given twice" ;; esac
+        given="$given$1 "
+        shift 2
+    done
+}
+
+harness_engine() {
+    local force=0 agreed=0 alias=180hz saves=1 every=20 stamp id dir slot max encoded final events_rc
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --force) force=1 ;;
+        --microphone-agreed) agreed=1 ;;
+        --monitor)
+            need_value "$1" $#
+            is_alias "$2" || usage_error "harness engine: --monitor takes an alias from monitors.json"
+            alias=$2
+            shift
+            ;;
+        --saves)
+            need_value "$1" $#
+            if ! is_uint "$2" || [ "${2#0}" != "$2" ] || [ "$2" -gt 20 ]; then
+                usage_error "harness engine: --saves takes 1 to 20"
+            fi
+            saves=$2
+            shift
+            ;;
+        --every)
+            need_value "$1" $#
+            if ! is_uint "$2" || [ "${2#0}" != "$2" ] || [ "$2" -lt 5 ] || [ "$2" -gt 60 ]; then
+                usage_error "harness engine: --every takes 5 to 60 seconds"
+            fi
+            every=$2
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *) usage_error "harness engine: unknown argument $1 (kairo-engine's own go after --)" ;;
+        esac
+        shift
+    done
+    harness_engine_args "$@"
+    [ "$agreed" = 1 ] || usage_error "harness engine: --microphone-agreed is required, and only the owner can say it: every clip has the microphone, none leaves the PC, and each is deleted once it is judged"
+    [ -x /usr/bin/jq ] || die "harness engine needs /usr/bin/jq"
+    # crates/kairo-harness/src/engine.rs's max_seconds(), whose test reads this line.
+    slot=$((every > 30 ? every : 30))
+    max=$((saves * (slot + 127) + 210))
+
+    harness_testbed_job engine "$alias" "--saves $saves --every $every --microphone-agreed" "$max" "$@"
+    harness_note_pc "$dir"
+    say "job $id (kairo-engine on the testbed, --saves $saves --every $every, monitor $alias, max_seconds $max)"
+    if [ "$saves" != 20 ] || [ "$every" -gt 29 ] || [ $# -gt 0 ]; then
+        say "this is not the gate, which takes --saves 20, --every 29 at most and nothing after --"
+    fi
+    say "the owner's microphone is recorded with every clip; the clips stay on the PC, and each is deleted once it is judged"
+    harness_job engine "$id" "$encoded" "$force" "$((max + 30))" harness.json || return
+    harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "engine"'
+
+    if [ -f "$dir/harness.json" ]; then
+        /usr/bin/jq -e '.exit_code == 0 and .verdict == "pass"' "$dir/harness.json" >/dev/null || final=1
+    else
+        say "no harness.json: the harness didn't finish (job exit $(kv_get result_exit), $(kv_get result_reason))"
+        final=1
+    fi
+    [ "$final" = 0 ] || harness_keep_logs "$dir" "$id" "$force"
+    harness_say_recorders "$dir"
+    [ "$events_rc" != 0 ] || say "System events 4101 and 41 since the job started: none"
+    say "kept in .dogfood/harness/$stamp/"
+    # Last, the verdict, and before it whatever else went wrong.
+    [ ! -f "$dir/harness.json" ] || /usr/bin/jq -r '(if .exit_code != 0 then "harness: \(.reason)" else empty end), (.result // empty)
+        | gsub("[[:cntrl:]]"; " ")' "$dir/harness.json"
+    return "$final"
+}
+
 cmd_harness() {
-    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, probe, sweep, compare, events)"
+    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, probe, sweep, compare, engine, events)"
     local verb=$1
     shift
     case "$verb" in
@@ -2098,8 +2208,9 @@ cmd_harness() {
     probe) harness_probe "$@" ;;
     sweep) harness_sweep "$@" ;;
     compare) harness_compare "$@" ;;
+    engine) harness_engine "$@" ;;
     events) harness_events "$@" ;;
-    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, probe, sweep, compare, events)" ;;
+    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, probe, sweep, compare, engine, events)" ;;
     esac
 }
 
@@ -2130,7 +2241,7 @@ cmd_logs() {
     [ -z "$tail" ] || pre_int Tail "$tail"
     run_ps logs || return
     # A harness run this Mac started: its folder is there.
-    case "$id" in harness-[0-9]* | corpus-[0-9]* | probe-[0-9]* | sweep-[0-9]* | compare-[0-9]*) ;; *) return 0 ;; esac
+    case "$id" in harness-[0-9]* | corpus-[0-9]* | probe-[0-9]* | sweep-[0-9]* | compare-[0-9]* | engine-[0-9]*) ;; *) return 0 ;; esac
     dir="$REPO_ROOT/.dogfood/harness/${id#*-}"
     [ -d "$dir" ] || return 0
     [ ! -f "$dir/tdr-pending" ] || say "the reset check of $id is still pending: pc harness events"
@@ -2138,7 +2249,7 @@ cmd_logs() {
 }
 
 cmd_cli() {
-    local force=0 sub='' pipe=''
+    local force=0 sub='' pipe='' length=''
     while [ $# -gt 0 ]; do
         case "$1" in
         --force) force=1 ;;
@@ -2148,22 +2259,33 @@ cmd_cli() {
             pipe=$2
             shift
             ;;
-        ping | keys)
+        --length)
+            need_value "$1" $#
+            if ! is_uint "$2" || [ "${2#0}" != "$2" ] || [ "$2" -gt 300 ]; then
+                usage_error "cli: --length takes 1 to 300 seconds"
+            fi
+            length=$2
+            shift
+            ;;
+        ping | keys | status | save | shutdown)
             [ -z "$sub" ] || usage_error "cli: name one command"
             sub=$1
             ;;
-        *) usage_error "cli: unknown argument $1 (use ping or keys)" ;;
+        *) usage_error "cli: unknown argument $1 (use ping, keys, status, save or shutdown)" ;;
         esac
         shift
     done
-    [ -n "$sub" ] || usage_error "cli: name a command: ping or keys"
+    case "$sub:$pipe:$length" in
+    :*) usage_error "cli: name a command: ping, keys, status, save or shutdown" ;;
+    save::) usage_error "cli: save needs --length SECONDS" ;;
+    save::*) set -- --length "$length" ;;
+    ping:*: | keys:*:) [ -z "$pipe" ] || set -- --pipe "$pipe" ;;
+    status:: | shutdown::) ;;
+    *) usage_error "cli: --pipe goes with ping and keys, and --length with save" ;;
+    esac
     pre_reset
     pre_bool Force "$force"
-    if [ -n "$pipe" ]; then
-        pre_list CliArgs "$sub" --pipe "$pipe"
-    else
-        pre_list CliArgs "$sub"
-    fi
+    pre_list CliArgs "$sub" "$@"
     run_ps cli
 }
 

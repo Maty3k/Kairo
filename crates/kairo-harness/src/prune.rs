@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pruning old run folders (docs/research/16-verify-testbed/README.md §7.5, §8.3 phase 0): of
-//! `run`'s `harness-<stamp>`, `probe`'s `probe-<stamp>`, `sweep`'s `sweep-<stamp>` and `compare`'s
-//! `compare-<stamp>` folders in the logs folder the newest 5 of each stay, the current run's among
-//! them, and the older ones go. Of `corpus`'s `corpus-<stamp>` folders, a corpus's clips and all, the
-//! newest 2 that hold a whole corpus stay, whatever became of the runs since. Of those without one,
-//! left by runs that were refused, stopped or failed, the newest 2 stay too, the current run's among
-//! them. Only real folders named like a run of that kind count; a link (a junction reads as one) is
-//! never followed or removed, and nothing else in the logs folder is touched. `kairo-devrun` prunes
-//! its own job logs.
+//! `run`'s `harness-<stamp>`, `probe`'s `probe-<stamp>`, `sweep`'s `sweep-<stamp>`, `compare`'s
+//! `compare-<stamp>` and `engine`'s `engine-<stamp>` folders in the logs folder the newest 5 of
+//! each stay, the current run's among them, and the older ones go. Of `corpus`'s `corpus-<stamp>`
+//! folders, a corpus's clips and all, the newest 2 that hold a whole corpus stay, whatever became
+//! of the runs since. Of those without one, left by runs that were refused, stopped or failed, the
+//! newest 2 stay too, the current run's among them. Only real folders named like a run of that
+//! kind count; a link (a junction reads as one) is never followed or removed, and nothing else in
+//! the logs folder is touched. `kairo-devrun` prunes its own job logs.
 
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::cli::{valid_compare_id, valid_corpus_id, valid_probe_id, valid_run_id, valid_sweep_id};
+use crate::cli::{
+    valid_compare_id, valid_corpus_id, valid_engine_id, valid_probe_id, valid_run_id,
+    valid_sweep_id,
+};
 use crate::corpus::{CORPUS, MANIFEST};
+use crate::engine::CLIPS;
 
 /// How many `run` folders stay.
 pub const KEEP: usize = 5;
@@ -32,6 +36,9 @@ pub const KEEP_SWEEP: usize = 5;
 /// How many `compare` folders stay: about 5 MB for each 100 fps of the game's.
 pub const KEEP_COMPARE: usize = 5;
 
+/// How many `engine` folders stay: about 5 MB each, without the clips.
+pub const KEEP_ENGINE: usize = 5;
+
 /// Which verb's run folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -45,6 +52,8 @@ pub enum Kind {
     Sweep,
     /// `compare-<stamp>`.
     Compare,
+    /// `engine-<stamp>`.
+    Engine,
 }
 
 impl Kind {
@@ -56,6 +65,7 @@ impl Kind {
             Self::Probe => valid_probe_id(name),
             Self::Sweep => valid_sweep_id(name),
             Self::Compare => valid_compare_id(name),
+            Self::Engine => valid_engine_id(name),
         }
     }
 }
@@ -82,21 +92,12 @@ pub fn select(names: &[String], keep: usize, kind: Kind) -> Vec<String> {
 /// Prunes `logs`, keeping `keep` run folders of `kind`; of corpora, `keep` that hold a whole one
 /// and `keep` that don't.
 pub fn prune(logs: &Path, keep: usize, kind: Kind) -> Pruned {
-    let Ok(entries) = fs::read_dir(logs) else {
-        return Pruned::default();
-    };
-    let names: Vec<String> = entries
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let kind = e.file_type().ok()?;
-            (kind.is_dir() && !kind.is_symlink())
-                .then(|| e.file_name().into_string().ok())
-                .flatten()
-        })
-        .collect();
+    let names = folders(logs);
     let runs = names.iter().filter(|n| kind.matches(n)).count();
     let old = match kind {
-        Kind::Run | Kind::Probe | Kind::Sweep | Kind::Compare => select(&names, keep, kind),
+        Kind::Run | Kind::Probe | Kind::Sweep | Kind::Compare | Kind::Engine => {
+            select(&names, keep, kind)
+        }
         Kind::Corpus => {
             let (whole, rest): (Vec<String>, Vec<String>) = names
                 .into_iter()
@@ -122,6 +123,43 @@ pub fn prune(logs: &Path, keep: usize, kind: Kind) -> Pruned {
         }
     }
     pruned
+}
+
+/// The real folders in `logs`, by name.
+fn folders(logs: &Path) -> Vec<String> {
+    let entries = fs::read_dir(logs).into_iter().flatten();
+    let names = entries.filter_map(|e| {
+        let e = e.ok()?;
+        let kind = e.file_type().ok()?;
+        (kind.is_dir() && !kind.is_symlink())
+            .then(|| e.file_name().into_string().ok())
+            .flatten()
+    });
+    names.collect()
+}
+
+/// Deletes `folder` and all that is in it, first each of its files on its own: one that another
+/// program holds open then keeps no other. What a link leads to stays.
+pub fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(folder)?.is_dir() {
+        for file in fs::read_dir(folder)?.flatten() {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+    fs::remove_dir_all(folder)
+}
+
+/// Deletes the clips that earlier `engine` runs left, since the owner's microphone is in them, and
+/// says how many runs still have some. A run deletes its own, and `kairo-devrun` those of one that
+/// it stopped, or that a crash or a sign-out ended: here nothing may be left.
+pub fn delete_clips(logs: &Path) -> usize {
+    let runs = folders(logs)
+        .into_iter()
+        .filter(|n| Kind::Engine.matches(n));
+    let clips = runs
+        .map(|n| logs.join(n).join(CLIPS))
+        .filter(|clips| clips.exists());
+    clips.filter(|clips| remove_folder(clips).is_err()).count()
 }
 
 #[cfg(test)]
@@ -163,6 +201,7 @@ mod tests {
         list.extend((0..7).map(|n| format!("probe-2026122{n}-120000")));
         list.extend((0..6).map(|n| format!("sweep-2026122{n}-120000")));
         list.extend((0..6).map(|n| format!("compare-2026122{n}-120000")));
+        list.extend((0..6).map(|n| format!("engine-2027010{n}-120000")));
         list.extend(names(&["corpus-displays", "corpus-20261120-12000x"]));
         assert_eq!(
             select(&list, KEEP_CORPUS, Kind::Corpus),
@@ -180,6 +219,10 @@ mod tests {
             select(&list, KEEP_COMPARE, Kind::Compare),
             names(&["compare-20261220-120000"])
         );
+        assert_eq!(
+            select(&list, KEEP_ENGINE, Kind::Engine),
+            names(&["engine-20270100-120000"])
+        );
         // run's pruning never counts or removes a corpus or a probe's run, nor theirs another's.
         assert_eq!(
             select(&list, KEEP, Kind::Run),
@@ -194,6 +237,7 @@ mod tests {
         assert!(!Kind::Sweep.matches("probe-20261226-201500"));
         assert!(Kind::Compare.matches("compare-20261227-201500"));
         assert!(!Kind::Compare.matches("harness-20261227-201500"));
+        assert!(!Kind::Engine.matches("compare-20261227-201500"));
     }
 
     #[test]
@@ -247,6 +291,57 @@ mod tests {
         assert!(!dir.join("corpus-20261120-120000").exists());
         assert!(dir.join("corpus-20261122-120000").exists());
         assert!(dir.join("harness-20261112-120000").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn earlier_clips_go_and_the_reports_beside_them_stay() {
+        let dir = std::env::temp_dir().join(format!("kairo-harness-clips-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for run in ["engine-20270105-201500", "engine-20270105-20150x"] {
+            fs::create_dir_all(dir.join(run).join(CLIPS)).unwrap();
+            fs::write(dir.join(run).join(CLIPS).join("a.mp4"), "clip").unwrap();
+            fs::write(dir.join(run).join("harness.json"), "{}").unwrap();
+        }
+        assert_eq!(delete_clips(&dir), 0);
+        let [run, other] =
+            ["engine-20270105-201500", "engine-20270105-20150x"].map(|n| dir.join(n));
+        assert!(!run.join(CLIPS).exists() && run.join("harness.json").exists());
+        assert!(other.join(CLIPS).join("a.mp4").exists(), "no run of ours");
+        assert_eq!(delete_clips(&dir.join("nowhere")), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Windows can't delete a file that a program holds open. Here it is a folder that nobody may
+    /// change; `engine_run`'s tests have the real thing.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_deleted_keeps_nothing_else() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("kairo-harness-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let clips = dir.join("engine-20270105-201500").join(CLIPS);
+        fs::create_dir_all(clips.join("held")).unwrap();
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("keep.txt"), "x").unwrap();
+        symlink(&elsewhere, clips.join("link")).unwrap();
+        for file in ["a.mp4", "held/b.mp4", "i.mp4", "z.mp4"] {
+            fs::write(clips.join(file), "clip").unwrap();
+        }
+        let allow = |mode| fs::set_permissions(clips.join("held"), PermissionsExt::from_mode(mode));
+        allow(0o500).unwrap();
+        assert_eq!(delete_clips(&dir), 1);
+        let left = fs::read_dir(&clips).unwrap();
+        let left: Vec<_> = left.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(left, ["held"]);
+        allow(0o700).unwrap();
+        assert_eq!(delete_clips(&dir), 0);
+        assert!(!clips.exists());
+        // The folder itself is a link.
+        symlink(&elsewhere, &clips).unwrap();
+        assert_eq!(delete_clips(&dir), 0);
+        assert!(!clips.exists() && elsewhere.join("keep.txt").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
