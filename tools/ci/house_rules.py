@@ -181,7 +181,8 @@ RULES = {
         'Never 4: elevation, or another account',
         r'(?i:runas|requireAdministrator|highestAvailable) AdjustTokenPrivileges LogonUser'
         r' ImpersonateLoggedOnUser SetThreadToken CreateProcessAsUser CreateProcessWithLogon'
-        r' CreateProcessWithToken CoGetObject',
+        r' CreateProcessWithToken CoGetObject'
+        r' MkParseDisplayName BindMoniker CoGetInstanceFrom(?:File|IStorage)',  # its relatives
         [r'(?i:(?:/rl|run_?level)[\W_]+highest)',  # a scheduled task with the highest privileges
          r'(?i:ui_?access)\W+true']),               # input to and from elevated programs
 
