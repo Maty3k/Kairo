@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "method": "buffer.status",
+  "params": {
+    "bufferedMs": 183400,
+    "capacityMs": 300000,
+    "bytes": 583212000
+  }
+}

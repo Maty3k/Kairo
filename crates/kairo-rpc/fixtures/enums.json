@@ -1,0 +1,32 @@
+{
+  "EngineState": [
+    "idle",
+    "recording",
+    "paused",
+    "failed"
+  ],
+  "FailedReason": [
+    "noFootage",
+    "diskFull",
+    "cannotWrite",
+    "badFile",
+    "internal"
+  ],
+  "ShortenedReason": [
+    "justStarted",
+    "paused",
+    "restarted",
+    "memoryLimit",
+    "stopped"
+  ],
+  "Topic": [
+    "buffer.status"
+  ],
+  "Track": [
+    "mix",
+    "game",
+    "mic",
+    "voiceChat",
+    "everythingElse"
+  ]
+}

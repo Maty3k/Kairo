@@ -1,6 +1,6 @@
 [package]
 name = "kairo-mock-engine"
-description = "A stand-in for Kairo's engine on the Mac: the engine's protocol over a Unix socket (M1 skeleton)."
+description = "A stand-in for Kairo's engine on the Mac: the engine's contract over a Unix socket."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 kairo-core = { workspace = true }
+kairo-rpc = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

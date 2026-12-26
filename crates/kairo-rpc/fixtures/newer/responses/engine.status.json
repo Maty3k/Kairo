@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "state": "warmingUp",
+    "buffer": {
+      "bufferedMs": 183400,
+      "capacityMs": 300000,
+      "bytes": 583212000,
+      "segments": 2
+    },
+    "game": {
+      "name": "Example Game",
+      "elevated": false
+    },
+    "savesInFlight": 0,
+    "sessionLocked": false,
+    "displayOn": true,
+    "encoder": {
+      "name": "h264_amf"
+    }
+  }
+}
