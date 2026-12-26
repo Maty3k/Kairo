@@ -374,8 +374,10 @@ pub fn foreground_window() -> io::Result<Option<ForegroundWindow>> {
 }
 
 /// `Ok(None)` for a window that is on no monitor.
-// TODO(verify) on the PC (M0/M2): the fullscreen test against a borderless game, an exclusive-
-// fullscreen game, a fullscreen video, the desktop and a maximized window (auto-hide taskbar).
+// On GitHub's Windows Server 2025 the fullscreen test was right (2026-12-26) for the testbed in
+// borderless and exclusive fullscreen, for Edge, Chrome and Firefox in full screen, also from a
+// maximized window, and for windowed and maximized ones.
+// TODO(verify) on the PC: a real game, and a maximized window with a taskbar that hides itself.
 fn window_facts(window: HWND) -> io::Result<Option<WindowFacts>> {
     let mut rect = RECT::default();
     // SAFETY: `rect` is a valid place for the window rectangle.

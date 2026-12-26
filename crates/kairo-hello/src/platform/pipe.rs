@@ -6,8 +6,8 @@
 //! clients, and the first instance uses `FILE_FLAG_FIRST_PIPE_INSTANCE`, so the server fails
 //! rather than join a pipe another process created first. The user SID (not the logon SID) is
 //! deliberate: the same user's SSH session runs `kairo-cli`.
-// TODO(verify) on the PC (M0): `kairo-cli ping` from the owner's elevated SSH session (session 0)
-// opens this pipe in the interactive session (cookbook §12, item 17).
+//! `kairo-cli ping` from the owner's elevated SSH session (session 0) opened this pipe in the
+//! interactive session on the PC on 2026-10-23 (cookbook §12, item 17).
 
 use std::fs::File;
 use std::io;

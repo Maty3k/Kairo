@@ -438,7 +438,7 @@ function Get-SmartAppControl {
 function Test-PresentMonUnelevated {
     # Proves that PresentMon can start its ETW session with your limited token, as PLAN M0 exit 4 asks. An S4U task
     # gets a fresh token from the account database (so it already reflects Performance Log Users) and runs without a
-    # window on your desktop. TODO(verify) on the PC: S4U with a Microsoft-account-linked user.
+    # window on your desktop. It worked on the PC on 2026-10-23.
     $res = [ordered]@{ status = 'not-run'; detail = ''; exit_code = $null; output = $null }
     if (-not $IsElevated) {
         $res.status = 'skipped'
