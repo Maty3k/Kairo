@@ -7,14 +7,14 @@
 //! - [`packet`] (Windows): encoded packets and a track's parameters, as the rest of the engine
 //!   passes them on without looking inside.
 //! - `error` (Windows): what FFmpeg says about an error.
-//! - `video`, `hw`, `options` (Windows, PR 4): the encoder, its frames on the card or in memory,
-//!   and its options, each set and read back.
-//! - `aac`, `mux` (Windows, PR 5): the sound's encoder, and the file.
+//! - [`video`], [`hw`] (Windows): the encoder, and its frames on the card or in memory.
+//! - [`options`]: the encoder's options, each set and read back.
+//! - [`aac`], [`mux`] (Windows): the sound's encoder, and the file.
 //!
 //! FFmpeg is the LGPL build that `tools/pc/bootstrap.ps1` pins, as DLLs (ADR-0002). Each module
 //! says at its top whether it is for Windows only and whether it may use `unsafe`, with a
-//! `// SAFETY:` comment on every block. Off Windows only [`settings`] is left, so that the
-//! workspace builds, lints and tests on the Mac and Linux.
+//! `// SAFETY:` comment on every block. Off Windows only [`settings`] and the list of
+//! [`options`] are left, so that the workspace builds, lints and tests on the Mac and Linux.
 
 #![deny(unsafe_code)]
 
