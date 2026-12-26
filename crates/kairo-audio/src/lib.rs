@@ -10,6 +10,10 @@
 #![deny(unsafe_code)]
 
 pub mod capture;
+#[cfg(any(windows, test))]
+mod keeper;
+#[cfg(any(windows, test))]
+mod outbox;
 
 /// What to record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +23,7 @@ pub enum Source {
         /// Its process id.
         pid: u32,
     },
-    /// Windows' default microphone.
+    /// Windows' default microphone, unless it is a Bluetooth headset's.
     Microphone,
 }
 
@@ -34,11 +38,14 @@ pub enum Event {
     },
     /// Sound, as WASAPI gave it.
     Packet {
-        /// When its first sample was recorded: QPC time in 100 ns.
+        /// When its first sample was recorded: QPC time in 100 ns. From a microphone whose times
+        /// are wrong, when it arrived, less its length.
         ts_hns: i64,
         /// Its samples at 48 kHz, the channels in turns.
         data: Vec<f32>,
-        /// WASAPI's flag: something is missing before it.
+        /// Something is missing before it: WASAPI's flag, a hole in the times of a game's sound,
+        /// which WASAPI doesn't flag, or what opening the recording anew costs: 1 to 3 ms, more if
+        /// the PC is busy.
         discontinuity: bool,
         /// WASAPI's flag: `ts_hns` can't be trusted.
         timestamp_error: bool,
