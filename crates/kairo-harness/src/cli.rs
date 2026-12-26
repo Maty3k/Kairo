@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use crate::compare::{self, Asked, Encoder, Picture, Target};
 use crate::{probe, sweep};
 
 /// The usage text.
@@ -18,6 +19,9 @@ pub const USAGE: &str =
            [--device monitor|software]]
        kairo-harness sweep --run-id sweep-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
            --seconds 1..60 [--oled] [-- --device monitor|software]
+       kairo-harness compare --run-id compare-<yyyyMMdd-HHmmss> --game NAME.exe
+           [--target window|monitor] [--encoder h264_amf|h264_mf] [--seconds 5..60]
+           [--picture game|test]
        kairo-harness displays --out FILE
        kairo-harness --version | --help
 run starts the testbed on the monitor, records it with FFmpeg into AMF and has kairo-verify judge
@@ -34,10 +38,17 @@ says so. sweep has it take one trace after the other of the same pattern, each a
 long and all of them within the 600 s, on any monitor: at Kairo's interval rule, at Windows'
 default, at the intervals research 08 and 13 name, and of the testbed's window. It judges each by
 the plan's gate for SP2 and prints a table and the cheapest interval that passes.
+compare measures what recording costs in a game: once NAME.exe's window has been in front for 3 s, a
+beep, then six recordings of its frame times by PresentMon, three of the game alone and three while
+FFmpeg records it on the graphics card, then two beeps, all in <logs>\\<run id>. A run that is
+disturbed is done again, twice at most in all. It refuses games with an anti-cheat. --picture test
+records FFmpeg's own test picture, with h264_mf only: a rehearsal, on a PC whose graphics can't record
+a game.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
 3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, run's unsteady
-frames, a window over the testbed's with ddagrab, a missing program), 4 the encoder's read-back failed,
-or the testbed or the probe used another adapter than the monitor's, 5 internal.";
+frames, a window over the testbed's with ddagrab, a missing program, compare's game not in front),
+4 the encoder's read-back failed, or the testbed or the probe used another adapter than the monitor's,
+5 internal.";
 
 /// The verify profile the clip is judged by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +219,36 @@ impl ProbeRequest {
     }
 }
 
+/// What `compare` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareRequest {
+    /// `compare-<yyyyMMdd-HHmmss>`: the job's id and the run folder's name.
+    pub run_id: String,
+    /// The game's file name, such as `game.exe`.
+    pub game: String,
+    /// The part of the screen that FFmpeg records.
+    pub target: Target,
+    /// What encodes the recording.
+    pub encoder: Encoder,
+    /// What FFmpeg records.
+    pub picture: Picture,
+    /// How long each recording of frame times is.
+    pub seconds: u32,
+}
+
+impl CompareRequest {
+    /// What the report keeps of it.
+    pub fn asked(&self) -> Asked {
+        Asked {
+            game: self.game.clone(),
+            target: self.target.name(),
+            encoder: self.encoder.name(),
+            picture: self.picture.name(),
+            seconds: self.seconds,
+        }
+    }
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -219,6 +260,8 @@ pub enum Command {
     Probe(ProbeRequest),
     /// SP2's traces, one interval after the other.
     Sweep(ProbeRequest),
+    /// What recording costs in a game.
+    Compare(CompareRequest),
     /// The displays and adapters, written to a file.
     Displays {
         /// Where.
@@ -264,6 +307,21 @@ pub fn valid_sweep_id(id: &str) -> bool {
     stamped(id, "sweep-")
 }
 
+/// The compare run id's shape: `compare-` and a UTC stamp, `yyyyMMdd-HHmmss`.
+pub fn valid_compare_id(id: &str) -> bool {
+    stamped(id, "compare-")
+}
+
+/// Whether `name` is a program's file name, as Task Manager shows it: no folder, `.exe` at its end,
+/// and only characters that PresentMon's CSV and a script can hold as they are.
+fn valid_game(name: &str) -> bool {
+    let plain = |c: char| (c == ' ' || c.is_ascii_graphic()) && !r#"\/:*?"<>|,'"#.contains(c);
+    (5..=100).contains(&name.len())
+        && name.trim() == name
+        && name.chars().all(plain)
+        && name.to_ascii_lowercase().ends_with(".exe")
+}
+
 /// The value after flag `name` at `i`: a missing, empty or `--` value is an error.
 fn value<'a>(args: &'a [String], i: usize, name: &str) -> Result<&'a str, String> {
     match args.get(i + 1) {
@@ -287,6 +345,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("corpus") => parse_corpus(&args[1..]).map(Command::Corpus),
         Some("probe") => parse_traces(&args[1..], "probe-", probe::SECONDS_MAX).map(Command::Probe),
         Some("sweep") => parse_sweep(&args[1..]).map(Command::Sweep),
+        Some("compare") => parse_compare(&args[1..]).map(Command::Compare),
         Some("displays") => match &args[1..] {
             [flag, out] if flag == "--out" && !out.is_empty() => Ok(Command::Displays {
                 out: PathBuf::from(out),
@@ -542,6 +601,77 @@ fn parse_probe_args(words: &[String]) -> Result<Vec<String>, String> {
         }
     }
     Ok(words.to_vec())
+}
+
+fn parse_compare(args: &[String]) -> Result<CompareRequest, String> {
+    let (mut run_id, mut game, mut seconds) = (None, None, None);
+    let (mut target, mut encoder, mut picture) = (None, None, None);
+    for i in (0..args.len()).step_by(2) {
+        let flag = args[i].as_str();
+        match flag {
+            "--run-id" => once(&mut run_id, value(args, i, flag)?.to_owned(), flag)?,
+            "--game" => once(&mut game, value(args, i, flag)?.to_owned(), flag)?,
+            "--target" => {
+                let t = match value(args, i, flag)? {
+                    "window" => Target::Window,
+                    "monitor" => Target::Monitor,
+                    _ => return Err("--target takes window or monitor".to_owned()),
+                };
+                once(&mut target, t, flag)?;
+            }
+            "--encoder" => {
+                let e = match value(args, i, flag)? {
+                    "h264_amf" => Encoder::Amf,
+                    "h264_mf" => Encoder::Mf,
+                    _ => return Err("--encoder takes h264_amf or h264_mf".to_owned()),
+                };
+                once(&mut encoder, e, flag)?;
+            }
+            "--picture" => {
+                let p = match value(args, i, flag)? {
+                    "game" => Picture::Game,
+                    "test" => Picture::Test,
+                    _ => return Err("--picture takes game or test".to_owned()),
+                };
+                once(&mut picture, p, flag)?;
+            }
+            "--seconds" => {
+                let given = value(args, i, flag)?.parse().ok();
+                let takes = compare::SECONDS_MIN..=compare::SECONDS;
+                let s = given.filter(|s| takes.contains(s));
+                once(&mut seconds, s.ok_or("--seconds takes 5 to 60")?, flag)?;
+            }
+            _ => return Err(format!("unknown argument: {flag}\n{USAGE}")),
+        }
+    }
+    let run_id = run_id.ok_or("--run-id is required")?;
+    if !valid_compare_id(&run_id) {
+        return Err("--run-id takes compare-<yyyyMMdd-HHmmss>, the job's id".to_owned());
+    }
+    let game = game.ok_or("--game is required: the game's file name, such as game.exe")?;
+    if !valid_game(&game) {
+        return Err("--game takes a program's file name, without a folder: game.exe".to_owned());
+    }
+    if kairo_core::stops::has_anti_cheat(&game) {
+        return Err(format!(
+            "{game} runs with an anti-cheat, and a comparison is no first run for one: use a single-player game"
+        ));
+    }
+    let encoder = encoder.unwrap_or(Encoder::Amf);
+    let picture = picture.unwrap_or(Picture::Game);
+    if picture == Picture::Test && encoder != Encoder::Mf {
+        return Err(
+            "--picture test goes with --encoder h264_mf: a rehearsal needs no AMD card".to_owned(),
+        );
+    }
+    Ok(CompareRequest {
+        run_id,
+        game,
+        target: target.unwrap_or(Target::Window),
+        encoder,
+        picture,
+        seconds: seconds.unwrap_or(compare::SECONDS),
+    })
 }
 
 #[cfg(test)]
@@ -813,6 +943,98 @@ mod tests {
         }
     }
 
+    const COMPARE: &str = "compare --run-id compare-20261227-201500 --game MyGame.exe";
+
+    fn compared(line: &str) -> CompareRequest {
+        match parse(&args(line)) {
+            Ok(Command::Compare(r)) => r,
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_comparison_with_its_defaults_and_with_everything() {
+        let r = compared(COMPARE);
+        assert_eq!(r.run_id, "compare-20261227-201500");
+        assert_eq!((r.game.as_str(), r.seconds), ("MyGame.exe", 60));
+        // The plan's default target and encoder (PLAN §2.2), and the game itself.
+        assert_eq!((r.target, r.encoder), (Target::Window, Encoder::Amf));
+        assert_eq!(r.picture, Picture::Game);
+        let r = compared(&format!(
+            "{COMPARE} --target monitor --encoder h264_mf --picture test --seconds 10"
+        ));
+        assert_eq!((r.target, r.encoder), (Target::Monitor, Encoder::Mf));
+        assert_eq!((r.picture, r.seconds), (Picture::Test, 10));
+        // The card's own encoder through Windows records the game too.
+        assert_eq!(
+            compared(&format!("{COMPARE} --encoder h264_mf")).picture,
+            Picture::Game
+        );
+        // A file name may hold a space.
+        let mut words = args(COMPARE);
+        *words.last_mut().unwrap() = "Some Game (x64)!.EXE".to_owned();
+        assert!(parse(&words).is_ok());
+    }
+
+    #[test]
+    fn a_game_with_an_anti_cheat_is_refused_whatever_its_case() {
+        for game in ["VALORANT-Win64-Shipping.exe", "CS2.exe", "r5apex_DX12.EXE"] {
+            let message = parse(&args(&COMPARE.replace("MyGame.exe", game))).unwrap_err();
+            assert!(message.contains("single-player"), "{message}");
+        }
+    }
+
+    #[test]
+    fn comparison_refusals() {
+        let mut bad: Vec<String> = [
+            "compare",
+            "compare --game MyGame.exe",
+            "compare --run-id compare-20261227-201500",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for extra in [
+            "--target",
+            "--target desktop",
+            "--target window --target window",
+            "--encoder libx264",
+            "--picture desktop",
+            // A rehearsal's picture says nothing about AMF.
+            "--picture test",
+            "--picture test --encoder h264_amf",
+            "--seconds 4",
+            "--seconds 61",
+            "--seconds x",
+            "--game Other.exe",
+            "--monitor x",
+            "--oled",
+        ] {
+            bad.push(format!("{COMPARE} {extra}"));
+        }
+        for game in [
+            "MyGame",
+            ".exe",
+            "C:\\Games\\MyGame.exe",
+            "Games/MyGame.exe",
+            "My,Game.exe",
+            "My'Game.exe",
+            "J\u{e9}u.exe",
+            "%a|b.exe",
+        ] {
+            bad.push(COMPARE.replace("MyGame.exe", game));
+        }
+        for id in [
+            "harness-20261227-201500",
+            "compare-2026122-201500",
+            "compare-x",
+        ] {
+            bad.push(COMPARE.replace("compare-20261227-201500", id));
+        }
+        for line in bad {
+            assert!(parse(&args(&line)).is_err(), "{line}");
+        }
+    }
+
     #[test]
     fn a_sweep_takes_what_a_probe_does_and_picks_the_rest() {
         const SWEEP: &str =
@@ -838,6 +1060,9 @@ mod tests {
 
     #[test]
     fn run_ids_are_stamps() {
+        assert!(valid_compare_id("compare-20261227-201500"));
+        assert!(!valid_compare_id("probe-20261227-201500"));
+        assert!(!valid_run_id("compare-20261227-201500"));
         assert!(valid_probe_id("probe-20261226-201500"));
         assert!(!valid_probe_id("harness-20261226-201500"));
         assert!(!valid_run_id("probe-20261226-201500"));

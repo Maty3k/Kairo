@@ -1,0 +1,449 @@
+{
+  "kairo_harness": 1,
+  "verb": "compare",
+  "tool": "0.1.0",
+  "run_id": "compare-20261227-201500",
+  "started_utc": "2026-12-27T20:15:00.000Z",
+  "ended_utc": "",
+  "exit_code": 0,
+  "reason": "six runs were measured",
+  "request": {
+    "game": "MyGame-Win64-Shipping.exe",
+    "target": "window",
+    "encoder": "h264_amf",
+    "picture": "game",
+    "seconds": 60
+  },
+  "plan": {
+    "order": "abbaab",
+    "pairs": [
+      [
+        1,
+        2
+      ],
+      [
+        4,
+        3
+      ],
+      [
+        5,
+        6
+      ]
+    ],
+    "gap_s": 8,
+    "delay_s": 5,
+    "repeats_max": 2,
+    "output": "1920x1080@60",
+    "rate": "25M",
+    "peak": "40M"
+  },
+  "scene": {
+    "window": [
+      2560,
+      1440
+    ],
+    "refresh_mhz": 179960,
+    "hdr": true,
+    "interval_hns": 83333
+  },
+  "ffmpeg": {
+    "asset": null,
+    "sha256": null,
+    "installed_utc": null,
+    "licence": ""
+  },
+  "leftover_session": false,
+  "tones": [
+    0,
+    0
+  ],
+  "phases": [
+    {
+      "name": "setup",
+      "limit_s": 15,
+      "seconds": 1.25,
+      "outcome": "ok"
+    },
+    {
+      "name": "game",
+      "limit_s": 120,
+      "seconds": 1.25,
+      "outcome": "ok"
+    },
+    {
+      "name": "tone",
+      "limit_s": 8,
+      "seconds": 1.25,
+      "outcome": "ok"
+    },
+    {
+      "name": "runs",
+      "limit_s": 1004,
+      "seconds": 1.25,
+      "outcome": "ok"
+    },
+    {
+      "name": "done",
+      "limit_s": 8,
+      "seconds": 1.25,
+      "outcome": "ok"
+    }
+  ],
+  "runs": [
+    {
+      "n": 1,
+      "condition": "a",
+      "attempt": 1,
+      "outcome": "ok",
+      "seconds": 68.4,
+      "files": "run1a-1",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": null
+    },
+    {
+      "n": 2,
+      "condition": "b",
+      "attempt": 1,
+      "outcome": "not_in_front",
+      "seconds": 68.4,
+      "files": "run2b-1",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": {
+        "exit_code": 0,
+        "killed": false,
+        "problems": [],
+        "encoded_per_second": 60.0,
+        "delivery": {
+          "delivered": 9120,
+          "encoded": 4560,
+          "dropped": 4560,
+          "duplicated": 0,
+          "new_per_second": 60.0
+        },
+        "border": false,
+        "message": "a detail of the PC"
+      }
+    },
+    {
+      "n": 2,
+      "condition": "b",
+      "attempt": 2,
+      "outcome": "ok",
+      "seconds": 68.4,
+      "files": "run2b-2",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": {
+        "exit_code": 0,
+        "killed": false,
+        "problems": [],
+        "encoded_per_second": 60.0,
+        "delivery": {
+          "delivered": 9120,
+          "encoded": 4560,
+          "dropped": 4560,
+          "duplicated": 0,
+          "new_per_second": 60.0
+        },
+        "border": false,
+        "message": "a detail of the PC"
+      }
+    },
+    {
+      "n": 3,
+      "condition": "b",
+      "attempt": 1,
+      "outcome": "ok",
+      "seconds": 68.4,
+      "files": "run3b-1",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": {
+        "exit_code": 0,
+        "killed": false,
+        "problems": [],
+        "encoded_per_second": 60.0,
+        "delivery": {
+          "delivered": 9120,
+          "encoded": 4560,
+          "dropped": 4560,
+          "duplicated": 0,
+          "new_per_second": 60.0
+        },
+        "border": false,
+        "message": "a detail of the PC"
+      }
+    },
+    {
+      "n": 4,
+      "condition": "a",
+      "attempt": 1,
+      "outcome": "ok",
+      "seconds": 68.4,
+      "files": "run4a-1",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": null
+    },
+    {
+      "n": 5,
+      "condition": "a",
+      "attempt": 1,
+      "outcome": "ok",
+      "seconds": 68.4,
+      "files": "run5a-1",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": null
+    },
+    {
+      "n": 6,
+      "condition": "b",
+      "attempt": 1,
+      "outcome": "ok",
+      "seconds": 68.4,
+      "files": "run6b-1",
+      "recording": {
+        "exit_code": 0,
+        "killed": false,
+        "said_both": true,
+        "events_lost": false,
+        "csv_bytes": 2000000,
+        "csv_whole": true,
+        "message": "a detail of the PC"
+      },
+      "capture": {
+        "exit_code": 0,
+        "killed": false,
+        "problems": [],
+        "encoded_per_second": 60.0,
+        "delivery": {
+          "delivered": 9120,
+          "encoded": 4560,
+          "dropped": 4560,
+          "duplicated": 0,
+          "new_per_second": 60.0
+        },
+        "border": false,
+        "message": "a detail of the PC"
+      }
+    }
+  ],
+  "repeats": 1,
+  "readback": [
+    {
+      "option": "-c:v h264_amf",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "-pix_fmt d3d11",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "1920x1080",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "no option unused",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "-init_hw_device d3d11va",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "-filter_hw_device kd",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "AMF on the capture's device",
+      "status": "verified",
+      "source": "log",
+      "evidence": "the log's lines are there"
+    },
+    {
+      "option": "-usage transcoding",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-quality balanced",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-rc vbr_peak",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-b:v 25M",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-maxrate 40M",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-bufsize 40M",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-g 60",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-vbaq 1",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-preanalysis 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-high_motion_quality_boost_enable 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-preencode 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-bf 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-max_b_frames 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-frame_skipping 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-filler_data 0",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-coder cabac",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-profile:v high",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-header_spacing 60",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    },
+    {
+      "option": "-async_depth 4",
+      "status": "not_read_back",
+      "source": "none",
+      "evidence": "no clip is kept to read it from"
+    }
+  ],
+  "readback_counts": {
+    "verified": 7,
+    "failed": 0,
+    "unknown": 0,
+    "not_read_back": 19
+  },
+  "prune": {
+    "removed": 0,
+    "kept": 0,
+    "failed": 0
+  },
+  "files": [
+    "run1a-1.csv"
+  ]
+}

@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pruning old run folders (docs/research/16-verify-testbed/README.md §7.5, §8.3 phase 0): of
-//! `run`'s `harness-<stamp>`, `probe`'s `probe-<stamp>` and `sweep`'s `sweep-<stamp>` folders in
-//! the logs folder the newest 5 of each stay, the current run's among them, and the older ones go. Of
-//! `corpus`'s `corpus-<stamp>` folders, a corpus's clips and all, the newest 2 that hold a whole
-//! corpus stay, whatever became of the runs since. Of those without one, left by runs that were
-//! refused, stopped or failed, the newest 2 stay too, the current run's among them. Only real folders
-//! named like a run of that kind count; a link (a junction reads as one) is never followed or
-//! removed, and nothing else in the logs folder is touched. `kairo-devrun` prunes its own job logs.
+//! `run`'s `harness-<stamp>`, `probe`'s `probe-<stamp>`, `sweep`'s `sweep-<stamp>` and `compare`'s
+//! `compare-<stamp>` folders in the logs folder the newest 5 of each stay, the current run's among
+//! them, and the older ones go. Of `corpus`'s `corpus-<stamp>` folders, a corpus's clips and all, the
+//! newest 2 that hold a whole corpus stay, whatever became of the runs since. Of those without one,
+//! left by runs that were refused, stopped or failed, the newest 2 stay too, the current run's among
+//! them. Only real folders named like a run of that kind count; a link (a junction reads as one) is
+//! never followed or removed, and nothing else in the logs folder is touched. `kairo-devrun` prunes
+//! its own job logs.
 
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::cli::{valid_corpus_id, valid_probe_id, valid_run_id, valid_sweep_id};
+use crate::cli::{valid_compare_id, valid_corpus_id, valid_probe_id, valid_run_id, valid_sweep_id};
 use crate::corpus::{CORPUS, MANIFEST};
 
 /// How many `run` folders stay.
@@ -28,6 +29,9 @@ pub const KEEP_PROBE: usize = 5;
 /// How many `sweep` folders stay: about 10 MB each.
 pub const KEEP_SWEEP: usize = 5;
 
+/// How many `compare` folders stay: about 5 MB for each 100 fps of the game's.
+pub const KEEP_COMPARE: usize = 5;
+
 /// Which verb's run folders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -39,6 +43,8 @@ pub enum Kind {
     Probe,
     /// `sweep-<stamp>`.
     Sweep,
+    /// `compare-<stamp>`.
+    Compare,
 }
 
 impl Kind {
@@ -49,6 +55,7 @@ impl Kind {
             Self::Corpus => valid_corpus_id(name),
             Self::Probe => valid_probe_id(name),
             Self::Sweep => valid_sweep_id(name),
+            Self::Compare => valid_compare_id(name),
         }
     }
 }
@@ -89,7 +96,7 @@ pub fn prune(logs: &Path, keep: usize, kind: Kind) -> Pruned {
         .collect();
     let runs = names.iter().filter(|n| kind.matches(n)).count();
     let old = match kind {
-        Kind::Run | Kind::Probe | Kind::Sweep => select(&names, keep, kind),
+        Kind::Run | Kind::Probe | Kind::Sweep | Kind::Compare => select(&names, keep, kind),
         Kind::Corpus => {
             let (whole, rest): (Vec<String>, Vec<String>) = names
                 .into_iter()
@@ -155,6 +162,7 @@ mod tests {
         list.extend((0..6).map(|n| format!("harness-2026112{n}-120000")));
         list.extend((0..7).map(|n| format!("probe-2026122{n}-120000")));
         list.extend((0..6).map(|n| format!("sweep-2026122{n}-120000")));
+        list.extend((0..6).map(|n| format!("compare-2026122{n}-120000")));
         list.extend(names(&["corpus-displays", "corpus-20261120-12000x"]));
         assert_eq!(
             select(&list, KEEP_CORPUS, Kind::Corpus),
@@ -168,6 +176,10 @@ mod tests {
             select(&list, KEEP_SWEEP, Kind::Sweep),
             names(&["sweep-20261220-120000"])
         );
+        assert_eq!(
+            select(&list, KEEP_COMPARE, Kind::Compare),
+            names(&["compare-20261220-120000"])
+        );
         // run's pruning never counts or removes a corpus or a probe's run, nor theirs another's.
         assert_eq!(
             select(&list, KEEP, Kind::Run),
@@ -180,6 +192,8 @@ mod tests {
         assert!(!Kind::Run.matches("corpus-20261124-101500"));
         assert!(Kind::Sweep.matches("sweep-20261226-201500"));
         assert!(!Kind::Sweep.matches("probe-20261226-201500"));
+        assert!(Kind::Compare.matches("compare-20261227-201500"));
+        assert!(!Kind::Compare.matches("harness-20261227-201500"));
     }
 
     #[test]

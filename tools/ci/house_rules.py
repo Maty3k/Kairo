@@ -109,6 +109,7 @@ RULES = {
             'crates/kairo-devrun/src/run.rs',           # the job
             'crates/kairo-devrun/src/spawn.rs',         # kairo-hello and the watcher
             'crates/kairo-devrun/tests/desktop/main.rs',  # kairo-devrun, itself and powercfg
+            'crates/kairo-harness/src/compare_run.rs',  # PresentMon, FFmpeg, the beeps
             'crates/kairo-harness/src/corpus_run.rs',   # kairo-verify, and PowerShell in a test
             'crates/kairo-harness/src/probe_run.rs',    # kairo-wgc-probe, and taskkill in a test
             'crates/kairo-harness/src/run.rs',          # the tone, FFmpeg, kairo-verify

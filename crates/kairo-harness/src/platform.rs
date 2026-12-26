@@ -4,8 +4,9 @@
 //! count of running processes by image name, to refuse a second FFmpeg (one hardware encoder
 //! session at a time, M1:94). The snapshot lists processes only and reads their image names; no
 //! other process is ever opened (CLAUDE.md). For `ddagrab`, a count of the windows that lie over
-//! the testbed's (§8.4), by place alone. The displays stay on through `kairo-window`'s
-//! `KeepDisplayOn`, which the testbed uses too (research 17 §3.1).
+//! the testbed's (§8.4), by place alone. For `compare`, the window in front: whose it is and what
+//! it covers, never its title. The displays stay on through `kairo-window`'s `KeepDisplayOn`,
+//! which the testbed uses too (research 17 §3.1).
 
 use std::io;
 use std::path::Path;
@@ -23,7 +24,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDPREV, GetWindow, GetWindowRect, IsWindow, IsWindowVisible,
+    GW_HWNDPREV, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible,
 };
 use windows::core::HSTRING;
 
@@ -62,9 +64,8 @@ impl Drop for Snapshot {
     }
 }
 
-/// How many running processes have the image name `image` (any case). Only the names are read,
-/// and none is kept or logged.
-pub fn count_processes_named(image: &str) -> io::Result<usize> {
+/// Calls `each` with the id and the image name of every running process, out of one snapshot.
+fn each_process(mut each: impl FnMut(u32, &str)) -> io::Result<()> {
     // SAFETY: a process snapshot of the whole system; the handle is closed by `Snapshot`.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
         .map(Snapshot)
@@ -73,7 +74,6 @@ pub fn count_processes_named(image: &str) -> io::Result<usize> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..PROCESSENTRY32W::default()
     };
-    let mut count = 0;
     // SAFETY: `entry` is a PROCESSENTRY32W with dwSize set, as the call requires.
     let mut more = unsafe { Process32FirstW(snapshot.0, &raw mut entry) }.is_ok();
     while more {
@@ -83,13 +83,57 @@ pub fn count_processes_named(image: &str) -> io::Result<usize> {
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        if name.eq_ignore_ascii_case(image) {
-            count += 1;
-        }
+        each(entry.th32ProcessID, &name);
         // SAFETY: as above, the same entry.
         more = unsafe { Process32NextW(snapshot.0, &raw mut entry) }.is_ok();
     }
+    Ok(())
+}
+
+/// How many running processes have the image name `image` (any case). Only the names are read,
+/// and none is kept or logged.
+pub fn count_processes_named(image: &str) -> io::Result<usize> {
+    let mut count = 0;
+    each_process(|_, name| count += usize::from(name.eq_ignore_ascii_case(image)))?;
     Ok(count)
+}
+
+/// Whether the process `pid` runs and has the image name `image` (any case).
+pub fn is_named(pid: u32, image: &str) -> bool {
+    let mut found = false;
+    let listed = each_process(|id, name| found |= id == pid && name.eq_ignore_ascii_case(image));
+    listed.is_ok() && found
+}
+
+/// The window in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Front {
+    /// Its handle.
+    pub window: isize,
+    /// The process it belongs to.
+    pub pid: u32,
+}
+
+/// The window in front, if there is one: Windows names none for a moment while the front changes,
+/// and on the sign-in screen.
+pub fn front() -> Option<Front> {
+    // SAFETY: no preconditions; the result may be null.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: `pid` is ours; for a window that has gone meanwhile the call writes nothing.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
+    (pid != 0).then_some(Front {
+        window: window.0 as isize,
+        pid,
+    })
+}
+
+/// What `window` covers, in desktop pixels; `None` once it has gone.
+pub fn place_of(window: isize) -> Option<Rect> {
+    place(HWND(window as *mut _))
 }
 
 /// The most windows a look goes through. The z-order can change under it, so it needs an end.
@@ -167,6 +211,13 @@ fn shown(window: HWND) -> bool {
     read.is_err() || cloaked == 0
 }
 
+/// The window behind all others, which covers the first screen.
+#[cfg(test)]
+pub(crate) fn whole_screen() -> isize {
+    // SAFETY: no preconditions.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() }.0 as isize
+}
+
 /// The desktop, for one test at a time: one test's windows would lie over another's.
 #[cfg(test)]
 pub(crate) fn desktop() -> std::sync::MutexGuard<'static, ()> {
@@ -178,7 +229,7 @@ pub(crate) fn desktop() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kairo_window::platform::{CaptureExclusion, Cover, Frame, Window};
+    use kairo_window::platform::{CaptureExclusion, Cover};
 
     #[test]
     fn only_shown_windows_above_and_over_it_count() {
@@ -199,23 +250,33 @@ mod tests {
             right: d.left + x + 200,
             bottom: d.top + 200,
         };
-        let (class, title) = ("KairoHarnessTest", "Kairo harness test");
-        let window = Window::create(class, title, Frame::Popup, d.left, d.top, 200, 200).unwrap();
-        window.show(false);
-        assert!(window.keep_on_top());
-        let before = windows_over(window.hwnd()).unwrap();
-        // A topmost cover shown later lies over it only where they share pixels.
-        let beside = Cover::show(square(200), CaptureExclusion::Off).unwrap();
-        assert_eq!(windows_over(window.hwnd()), Some(before));
-        let over = Cover::show(square(199), CaptureExclusion::Off).unwrap();
-        assert_eq!(windows_over(window.hwnd()), Some(before + 1));
-        // Back above the cover, nothing lies over it.
-        assert!(window.keep_on_top());
-        assert_eq!(windows_over(window.hwnd()), Some(before));
-        drop((beside, over));
-        let hwnd = window.hwnd();
-        drop(window);
-        assert_eq!(windows_over(hwnd), None, "gone");
+        // Covers, which are topmost from the start. While another program's window is in front, Windows
+        // lets a program make a window topmost only in its first half minute; later `Window::keep_on_top`
+        // still says yes, and the window stays where it is (GitHub's Windows machine, 2026-12-26).
+        let show = |x: i32| Cover::show(square(x), CaptureExclusion::Off).unwrap();
+        let look = || {
+            let window = show(0);
+            let alone = windows_over(window.hwnd());
+            // A later one lies over it only where they share pixels.
+            let _beside = show(200);
+            let one_beside = windows_over(window.hwnd());
+            let _over = show(199);
+            let one_over = windows_over(window.hwnd());
+            // The last, in the first one's place, has them all below it.
+            let last = show(0);
+            [alone, one_beside, one_over, windows_over(last.hwnd())]
+        };
+        // Another program's window may come or go between two counts: then all of it once more.
+        let mut seen = Vec::new();
+        let right = (0..5).any(|_| {
+            let counts = look();
+            seen.push(counts);
+            let n = counts[0];
+            n.is_some() && counts == [n, n, n.map(|n| n + 1), n]
+        });
+        assert!(right, "{seen:?}");
+        let gone = show(0).hwnd();
+        assert_eq!(windows_over(gone), None, "gone");
     }
 
     #[test]
@@ -230,6 +291,21 @@ mod tests {
         assert!(count_processes_named(&name).unwrap() >= 1);
         assert!(count_processes_named(&name.to_ascii_uppercase()).unwrap() >= 1);
         assert_eq!(count_processes_named("no-such-image-kairo.exe").unwrap(), 0);
+        let own = std::process::id();
+        assert!(is_named(own, &name) && is_named(own, &name.to_ascii_uppercase()));
+        assert!(!is_named(own, "no-such-image-kairo.exe"));
+        assert!(!is_named(0, &name), "another process");
+    }
+
+    /// Whatever window is in front here, if any: it has a process, and that process runs.
+    #[test]
+    fn the_window_in_front_belongs_to_a_running_process() {
+        let Some(front) = front() else {
+            return eprintln!("no window is in front here: reported, not failed");
+        };
+        let mut runs = false;
+        each_process(|pid, _| runs |= pid == front.pid).unwrap();
+        assert!(runs, "{front:?}");
     }
 
     // KeepDisplayOn's half of this test moved to kairo-window with the code.

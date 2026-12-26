@@ -17,7 +17,7 @@
 # log can't be read (check it by hand first).
 
 $id = [string]$Pc['Id']
-if ($id -cnotmatch '^(harness|corpus|probe|sweep)-[0-9]{8}-[0-9]{6}\z') { Fail 'the id must match ^(harness|corpus|probe|sweep)-<yyyyMMdd>-<HHmmss>$' 2 }
+if ($id -cnotmatch '^(harness|corpus|probe|sweep|compare)-[0-9]{8}-[0-9]{6}\z') { Fail 'the id must match ^(harness|corpus|probe|sweep|compare)-<yyyyMMdd>-<HHmmss>$' 2 }
 $sinceText = [string]$Pc['Since']
 if ($sinceText -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z') { Fail 'Since must be a UTC time like 2026-11-11T20:30:00.000Z' 2 }
 $since = [DateTime]::MinValue
