@@ -108,15 +108,23 @@ fn median(mut values: Vec<f64>) -> f64 {
 
 /// Judges the last second of `log`, a testbed drawing one frame every `k` vblanks.
 pub fn judge(log: &TestbedLog, k: u32) -> Judgement {
-    judge_last(log, k, 1, MISSED_MAX)
+    judge_last(log, k, log.header.fps.max(1) as usize, MISSED_MAX)
 }
 
-/// Judges the last `seconds` of `log`, a capture that has just ended.
+/// Judges the last `seconds` of `log`, a capture that has just ended. Frames are numbered by time,
+/// so it goes back that many numbers, however many of those frames the testbed missed.
 pub fn judge_capture(log: &TestbedLog, k: u32, seconds: u32) -> Judgement {
-    judge_last(log, k, seconds, CAPTURE_MISSED_MAX)
+    let due = u64::from(log.header.fps.max(1)) * u64::from(seconds);
+    let last = log.frames().last().map_or(0, |f| f.frame);
+    let count = match last.checked_sub(due) {
+        Some(before) => log.frames().filter(|f| f.frame > before).count(),
+        None => due as usize,
+    };
+    judge_last(log, k, count, CAPTURE_MISSED_MAX)
 }
 
-fn judge_last(log: &TestbedLog, k: u32, seconds: u32, missed_max: f64) -> Judgement {
+/// Judges the last `due` frames that `log` has.
+fn judge_last(log: &TestbedLog, k: u32, due: usize, missed_max: f64) -> Judgement {
     let mut no_statistics = false;
     for record in &log.records {
         if let TestbedRecord::Event(e) = record {
@@ -135,7 +143,6 @@ fn judge_last(log: &TestbedLog, k: u32, seconds: u32, missed_max: f64) -> Judgem
             }
         }
     }
-    let due = log.header.fps.max(1) as usize * seconds as usize;
     let frames: Vec<_> = log.frames().filter(|f| f.frame >= 1).collect();
     if frames.len() < due {
         return Judgement::Unsteady(Unsteady {
@@ -400,16 +407,24 @@ mod tests {
             })
         };
         let judged = steady(&judge_capture(&missing(3), 1, 20));
-        assert_eq!((judged.frames, judged.misses), (3_600, 3));
+        assert_eq!((judged.frames, judged.misses), (3_597, 3));
         assert_eq!(
             judge_capture(&missing(4), 1, 20),
-            unsteady("the testbed misses frames", 3_604, 4, 3_600)
+            unsteady("the testbed misses frames", 3_600, 4, 3_596)
         );
-        // Longer than it ran, and the lost second counts.
-        let longer = judge_capture(&missing(0), 1, 21);
+        // A second more, and the one that lost 40 counts.
         assert_eq!(
-            longer,
-            unsteady("the testbed misses frames", 3_820, 40, 3_780)
+            judge_capture(&missing(0), 1, 21),
+            unsteady("the testbed misses frames", 3_780, 40, 3_740)
+        );
+        // A third missed from the start on, in a capture nearly as long as the log.
+        let thirds = log(180, 3_841, "", |n, line| match n % 3 {
+            2 => Some(format!("m {n} vblank\n")),
+            _ => Some(line),
+        });
+        assert_eq!(
+            judge_capture(&thirds, 1, 21),
+            unsteady("the testbed misses frames", 3_780, 1_260, 2_520)
         );
         let Judgement::Unsteady(too_long) = judge_capture(&missing(0), 1, 22) else {
             panic!("it only ran for 21 s");
