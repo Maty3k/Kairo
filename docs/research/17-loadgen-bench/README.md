@@ -1031,6 +1031,24 @@ An update between sessions is fine: `env.json` keeps the data from before and af
 - **The off-list.** PLAN:353's list of AMD features and R13:823–828's differ. Their union, plus Anti-Lag, goes into SP1's checklist (M1:201).
 - **Questions the bench answers later**: whether capture demotes a game from independent flip (R13:784); window versus monitor capture cost (R13:785); `SetGPUThreadPriority(-2)` under HAGS (R13:790); whether AFMF frames are visible (R13:783).
 
+### 4.13 The quick look before M3: `pc harness compare`
+
+*Written 2026-12-26, with the tool.* SP1's first half (PLAN, M2) asks one question before the recorder is written: how much frame rate does recording cost in one of your games? It is a harness job, not a bench session: no loadgen, no warm-up, no A/A floor. It takes about 9 minutes, and you stand still in the game meanwhile.
+
+- **The order.** A B B A A B, paired as (1,2), (4,3) and (5,6), so a slow drift costs both sides the same. In A nothing of ours runs but PresentMon. In B, FFmpeg also records the game.
+- **What B is.** The engine's way, in FFmpeg's words: `gfxcapture` of the game's window (or of its screen, with `--target monitor`), 60 fps, `scale_d3d11` to 1920×1080 NV12, `h264_amf` with the capture's options and rates, and a muxer that writes nothing. Every picture stays on the graphics card. `pc harness capture`'s chain takes them through the PC's memory, which would cost the game more than Kairo will. Each encoder option is read back from FFmpeg's log, as in a capture.
+- **One run.** The game has been in front for 8 s. In B, FFmpeg has delivered a second of pictures. Then PresentMon records for 60 s after a 5 s delay, with §4.4's flags and the game's PID. Four times a second the harness looks whether the game is still in front and FFmpeg still delivers. A run that was disturbed is void and is done again in its place, twice at most in all.
+- **The game** is whoever owns the window in front: its PID, and that PID's file name in a Toolhelp snapshot. Kairo opens no process of the game and reads no window title; PresentMon opens it with `PROCESS_QUERY_LIMITED_INFORMATION` (§4.5). The stops for games are off in this job (M1, `game_stops_off_owner_present`), so it needs `--owner-present`. A game with an anti-cheat is refused by name (`crates/kairo-core/src/anti-cheat-games.txt`): its first run is a practice match, never a benchmark.
+- **The numbers** are pm-stats' and ab-stats' alone. As with `pc amd-diff`, the Mac sends the scripts' text and the SSH session runs them from memory, on CSVs that stay on the PC. `tools/mac/compare.jq` compares them with the limits. Exit 0: the mean loss is at most 5% (PLAN's limit for the quick look). 1: it is more. 3: it can't be judged.
+- **It can't be judged**, and says why, when
+  - a pair is missing, a recording is broken, or frames in it aren't the game's own (frame generation);
+  - something held the game back, since recording can then use what the game leaves free, and the loss looks small: in a run without recording, the card was busy for less than 90% of the time (§4.7's line), or the frame rate sat within 1% of the refresh rate; or all three such runs sat within 0.3% of 30, 60, 90, 120, 144, 165 or 240 fps, as a game does that lowers its resolution to hold a cap;
+  - a recording got fewer than 57 new pictures a second;
+  - runs of the same kind differ by more than the loss is away from 5%. A loss of 0.5% with runs 1% apart is "at most 5%", with a remark; a loss of 4.5% with the same runs isn't.
+- **A leftover trace session.** A stopped job leaves `KairoBench` running (§4.5). `pc harness compare` stops it with (a), and the next job with (b).
+- **What it leaves to `pc bench`** (before M5's G3). Three pairs can show a large loss, but they can't prove a small one, so §3.2's gate, with its interval, its 1% lows and Instant Replay as its own pair, stays with the bench, as do 1440p, HEVC and AV1. On a screen in HDR the engine will also turn each picture into SDR on the card; the quick look doesn't, and says so.
+- **Seen on GitHub's Windows machine** (2026-12-26, no graphics card, no sound device): the job through `\Kairo\Run`, PresentMon's CSVs, the pairing, a void run done again, a game that ends, a job stopped midway and its trace session. FFmpeg recorded its own test picture there (`--encoder h264_mf --picture test`, a rehearsal that never gives a verdict), since its `d3d11va` device needs a card that can process video. **Unproven until your PC:** B's chain on your card, the beeps, and `MsGPUBusy` there [Unverified].
+
 ---
 
 ## 5. The scripts
