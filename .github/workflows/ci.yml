@@ -64,6 +64,9 @@ jobs:
           python3 tools/ci/test_house_rules.py
           python3 tools/ci/house_rules.py
 
+      - name: What tools/mac/pc says of a run (tools/ci/test_pc.py)
+        run: python3 tools/ci/test_pc.py
+
       # Windows PowerShell 5.1 reads a script without a byte-order mark in the ANSI code page.
       - name: PowerShell scripts are ASCII
         run: |

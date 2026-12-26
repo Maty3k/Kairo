@@ -1136,11 +1136,13 @@ harness_note_pc() {
 }
 
 # Which programs used a video engine above 1% on average before the job (encoder-usage.ps1's JSON;
-# AMD's engine counts playing a video too). Only AMD's own programs are named here.
+# AMD's engine counts playing a video too). Only AMD's own programs are named here. A list without any
+# video engine, busy or idle, isn't "none": Windows may just not show them. tools/ci/test_pc.py tests it.
 # shellcheck disable=SC2016 # a jq program: its $users must not expand
 JQ_ENCODER_USE='
 def amds: IN("AMDRSServ", "AMDRSSrcExt", "RadeonSoftware", "amdow");
 if .error then "not measured (\(.error))"
+elif .video == [] then "not measured (Windows listed no video engine)"
 else ([.video[] | select(.avg_pct > 1)] | group_by(.name)) as $users
   | [($users[] | select(.[0].name | amds) | "\(.[0].name) \(map(.avg_pct) | add * 10 | round / 10)%"),
      ($users | map(select(.[0].name | amds | not)) | length | select(. > 0) | "\(.) other\(if . > 1 then "s" else "" end)")]
