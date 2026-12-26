@@ -90,6 +90,21 @@ function Send-KV([string]$Key, [string]$Value) {
     Say ('@@KV ' + $Key + '=' + $Value)
 }
 
+function Get-LibraryProblem($ErrorRecord, [int]$Code) {
+    # An error caught from a script of tools/pc/bench that the Mac sent, as a message and exit code:
+    # the script's own message, or for anything else (a bug, whose message could quote a path or a
+    # name) only its type and line, and $Code.
+    $exception = $ErrorRecord.Exception
+    if ($exception.Data.Contains('KairoExit')) {
+        return [pscustomobject]@{ Message = $exception.Message; Code = [int]$exception.Data['KairoExit'] }
+    }
+    $line = 0
+    if ($null -ne $ErrorRecord.InvocationInfo) { $line = $ErrorRecord.InvocationInfo.ScriptLineNumber }
+    # A .NET method's exception arrives wrapped: name the method's own.
+    while ($exception -is [Management.Automation.MethodInvocationException] -and $null -ne $exception.InnerException) { $exception = $exception.InnerException }
+    return [pscustomobject]@{ Message = ('internal error: ' + $exception.GetType().Name + ' at line ' + $line); Code = $Code }
+}
+
 # --- Files ---------------------------------------------------------------------------------
 # The owner's own programs write C:\kairo\logs, state and build (the M1 contract, Builds), so any
 # name there may be a link (a junction, a symbolic link, an object-manager link behind a

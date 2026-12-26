@@ -1126,12 +1126,42 @@ harness_events() {
     return 0
 }
 
+# Before a job that encodes, into run folder $1: Instant Replay's registry hints and the FFmpeg
+# build. Read only, and never refuses.
+harness_note_pc() {
+    pre_reset
+    run_ps harness-pre >/dev/null
+    /usr/bin/jq -n --arg r "$(kv_get ir_replay)" --arg d "$(kv_get ir_dvr)" --arg a "$(kv_get ffmpeg_asset)" \
+        '{ir_replay: $r, ir_dvr: $d, ffmpeg_asset: $a}' >"$1/pre.json" || die "cannot write $1/pre.json"
+}
+
+# Which programs used a video engine above 1% on average before the job (encoder-usage.ps1's JSON;
+# AMD's engine counts playing a video too). Only AMD's own programs are named here.
+# shellcheck disable=SC2016 # a jq program: its $users must not expand
+JQ_ENCODER_USE='
+def amds: IN("AMDRSServ", "AMDRSSrcExt", "RadeonSoftware", "amdow");
+if .error then "not measured (\(.error))"
+else ([.video[] | select(.avg_pct > 1)] | group_by(.name)) as $users
+  | [($users[] | select(.[0].name | amds) | "\(.[0].name) \(map(.avg_pct) | add * 10 | round / 10)%"),
+     ($users | map(select(.[0].name | amds | not)) | length | select(. > 0) | "\(.) other\(if . > 1 then "s" else "" end)")]
+  | if . == [] then "none" else join(", ") end
+end
+| gsub("[[:cntrl:]]"; " ")
+'
+
+# What else could be recording beside the job, from run folder $1's notes: shown next to the verdict.
+harness_say_recorders() {
+    say "Instant Replay (registry hints, read only): $(/usr/bin/jq -r '"InstantReplayEnabled \(.ir_replay), DvrEnabled \(.ir_dvr)"' "$1/pre.json")"
+    [ ! -f "$1/encoder-use.json" ] ||
+        say "programs using a video engine just before: $(/usr/bin/jq -r "$JQ_ENCODER_USE" "$1/encoder-use.json") (encoder-use.json)"
+}
+
 # Runs the job of run $2 for harness verb $1, checks for a display-driver reset and fetches the
 # run's reports. $3 is the job in Base64, $4 --force and $5 how long to wait for it; the reports'
 # names follow. 0: the KV lines hold the reports, the caller's final the exit code so far and its
 # events_rc the reset check's. Anything else is pc's exit code, and it has said why.
 harness_job() {
-    local verb=$1 id=$2 encoded=$3 force=$4 wait=$5 stamp=${2#*-} dir started run_rc rc job_exit job_reason
+    local verb=$1 id=$2 encoded=$3 force=$4 wait=$5 stamp=${2#*-} dir started run_rc rc job_exit job_reason usage
     shift 5
     dir="$REPO_ROOT/.dogfood/harness/$stamp"
     pre_reset
@@ -1140,6 +1170,11 @@ harness_job() {
     pre_bool FullscreenRefuses 1
     pre_int Wait "$wait"
     pre_int Tail 40
+    if [ "$verb" != probe ]; then # it encodes
+        usage=$(/usr/bin/base64 <"$REPO_ROOT/tools/pc/bench/encoder-usage.ps1" | tr -d '\n')
+        [ -n "$usage" ] || die "cannot read tools/pc/bench/encoder-usage.ps1"
+        pre_str EncoderUsageB64 "$usage"
+    fi
     # The check is pending before the job can start, so a pc stopped during the wait still leaves
     # it: from the Mac's clock less a minute for the two clocks' difference, until the PC's start.
     date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || {
@@ -1152,6 +1187,7 @@ harness_job() {
     # The job's own exit code and reason, kept now: each later call replaces the KV lines.
     job_exit=$(kv_get job_exit)
     job_reason=$(kv_get job_reason)
+    harness_keep "$dir" encoder_use encoder-use.json '.kairo_encoder_usage == 1'
     if [ -z "$started" ]; then
         # Refused before \Kairo\Run took the job (bad job, busy, unknown, or run.ps1's exit 1: the
         # task missing, disabled or running another job): nothing ran, so nothing to check or
@@ -1316,12 +1352,7 @@ harness_capture() {
     check_job_file "$REPO_ROOT/.dogfood/jobs/$id.json"
     encoded=$(job_base64 "$REPO_ROOT/.dogfood/jobs/$id.json") || exit
 
-    # Read-only notes first: Instant Replay's registry hints and the FFmpeg build. Never refuses.
-    pre_reset
-    run_ps harness-pre >/dev/null
-    /usr/bin/jq -n --arg r "$(kv_get ir_replay)" --arg d "$(kv_get ir_dvr)" --arg a "$(kv_get ffmpeg_asset)" \
-        '{ir_replay: $r, ir_dvr: $d, ffmpeg_asset: $a}' >"$dir/pre.json" || die "cannot write $dir/pre.json"
-
+    harness_note_pc "$dir"
     say "job $id ($profile, $seconds s, monitor $alias, $capture, $output, max_seconds $((seconds + 210)))"
     harness_job capture "$id" "$encoded" "$force" "$((seconds + 240))" harness.json verify.json verify.txt || return
     harness_keep "$dir" harness_json harness.json '.kairo_harness == 1'
@@ -1343,7 +1374,7 @@ harness_capture() {
         [ -z "$share" ] || say "barcodes read: $(/usr/bin/jq -n --argjson s "$share" '$s * 10000 | round / 100')% (research 16 section 4.12: 99.9%)"
     fi
     [ ! -f "$dir/verify.txt" ] || sed 's/[[:cntrl:]]/ /g; s/^/  /' "$dir/verify.txt"
-    say "Instant Replay (registry hints, read only): $(/usr/bin/jq -r '"InstantReplayEnabled \(.ir_replay), DvrEnabled \(.ir_dvr)"' "$dir/pre.json"); encoder use: not measured yet"
+    harness_say_recorders "$dir"
     [ "$events_rc" != 0 ] || say "System events 4101 and 41 since the job started: none"
     asset=$(/usr/bin/jq -r '.ffmpeg_asset' "$dir/pre.json")
     pinned=$(sed -n "s/^\$FfmpegAsset *= *'\([^']*\)'.*/\1/p" "$REPO_ROOT/tools/pc/bootstrap.ps1" | head -n 1)
@@ -1534,12 +1565,7 @@ harness_corpus() {
     mv -f "$job_tmp" "$REPO_ROOT/.dogfood/jobs/$id.json" || die "harness corpus: cannot write the job"
     check_job_file "$REPO_ROOT/.dogfood/jobs/$id.json"
 
-    # Read-only notes first: Instant Replay's registry hints and the FFmpeg build. Never refuses.
-    pre_reset
-    run_ps harness-pre >/dev/null
-    /usr/bin/jq -n --arg r "$(kv_get ir_replay)" --arg d "$(kv_get ir_dvr)" --arg a "$(kv_get ffmpeg_asset)" \
-        '{ir_replay: $r, ir_dvr: $d, ffmpeg_asset: $a}' >"$dir/pre.json" || die "cannot write $dir/pre.json"
-
+    harness_note_pc "$dir"
     encoded=$(/usr/bin/base64 <"$REPO_ROOT/.dogfood/jobs/$id.json" | tr -d '\n') || die "base64 failed"
     say "job $id (corpus, presets $presets, AMF on monitor $alias's adapter, max_seconds $max)"
     harness_job corpus "$id" "$encoded" "$force" "$((max + 30))" harness.json corpus-report.json || return
@@ -1558,7 +1584,7 @@ harness_corpus() {
         say "no corpus-report.json: the corpus wasn't judged"
         [ "$final" -ne 0 ] || final=1
     fi
-    say "Instant Replay (registry hints, read only): $(/usr/bin/jq -r '"InstantReplayEnabled \(.ir_replay), DvrEnabled \(.ir_dvr)"' "$dir/pre.json"); encoder use: not measured yet"
+    harness_say_recorders "$dir"
     [ "$events_rc" != 0 ] || say "System events 4101 and 41 since the job started: none"
     asset=$(/usr/bin/jq -r '.ffmpeg_asset' "$dir/pre.json")
     pinned=$(sed -n "s/^\$FfmpegAsset *= *'\([^']*\)'.*/\1/p" "$REPO_ROOT/tools/pc/bootstrap.ps1" | head -n 1)

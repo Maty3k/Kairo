@@ -28,20 +28,6 @@
 
 Assert-PcIdle 'amd-diff' $true
 
-function Get-AmdDiffProblem($ErrorRecord, [int] $Code) {
-    # A caught error as a message and exit code: regdiff's own message, or for anything else (a
-    # bug, whose message could quote a path or a name) only its type and line.
-    $exception = $ErrorRecord.Exception
-    if ($exception.Data.Contains('KairoExit')) {
-        return [pscustomobject]@{ Message = $exception.Message; Code = [int]$exception.Data['KairoExit'] }
-    }
-    $line = 0
-    if ($null -ne $ErrorRecord.InvocationInfo) { $line = $ErrorRecord.InvocationInfo.ScriptLineNumber }
-    # A .NET method's exception arrives wrapped: name the method's own.
-    while ($exception -is [Management.Automation.MethodInvocationException] -and $null -ne $exception.InnerException) { $exception = $exception.InnerException }
-    return [pscustomobject]@{ Message = ('internal error: ' + $exception.GetType().Name + ' at line ' + $line); Code = $Code }
-}
-
 $mode = [string]$Pc['Mode']
 if ($mode -cne 'before' -and $mode -cne 'after') { Fail 'internal: the mode must be before or after' 2 }
 if (-not $Pc['RegdiffB64']) { Fail 'internal: the Mac sent no regdiff.ps1' }
@@ -51,7 +37,7 @@ $problem = $null
 try {
     . ([scriptblock]::Create($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['RegdiffB64']))))
 } catch {
-    $problem = Get-AmdDiffProblem $_ 1
+    $problem = Get-LibraryProblem $_ 1
 }
 if ($null -ne $problem) { Fail ('regdiff.ps1 did not load: ' + $problem.Message) $problem.Code }
 
@@ -73,7 +59,7 @@ if ($mode -ceq 'after') {
     try {
         $before = Read-RegdiffSnapshot ($Utf8NoBom.GetString([Convert]::FromBase64String([string]$Pc['BeforeB64']))) 'the before snapshot'
     } catch {
-        $problem = Get-AmdDiffProblem $_ 2
+        $problem = Get-LibraryProblem $_ 2
     }
     if ($null -ne $problem) { Fail $problem.Message 2 }
     # Its hashes compare with the new snapshot's only under the same key.
@@ -95,7 +81,7 @@ try {
     $summary = Format-RegdiffSummary $snapshot
     $json = ConvertTo-RegdiffJson $snapshot
 } catch {
-    $problem = Get-AmdDiffProblem $_ 1
+    $problem = Get-LibraryProblem $_ 1
 }
 if ($null -ne $problem) { Fail $problem.Message $problem.Code }
 foreach ($line in $summary) { Say $line }
@@ -105,7 +91,7 @@ if ($null -ne $before) {
     try {
         $diff = Compare-RegdiffSnapshot $before $snapshot
     } catch {
-        $problem = Get-AmdDiffProblem $_ 2
+        $problem = Get-LibraryProblem $_ 2
     }
     if ($null -ne $problem) { Fail $problem.Message $problem.Code }
     foreach ($line in $diff.Lines) { Say $line }
