@@ -256,10 +256,12 @@ Write-BuildRecord $id ([ordered]@{
 $seconds = [int]($ended - $run.Started).TotalSeconds
 $tail = 60
 if ($Pc['Tail']) { $tail = [int]$Pc['Tail'] }
-if ($stoppedFor -or ($aborted -and $reason -ceq 'input')) {
+# kairo-devrun's stops for the owner: their input, a game, another program's fullscreen window, or no
+# answer about one of these. The PC is busy then; the build itself didn't fail.
+if ($stoppedFor -or ($aborted -and (@('input', 'game', 'fullscreen', 'blind') -ccontains $reason))) {
     $why = $reason
     if ($stoppedFor) { $why = $stoppedFor }
-    Say ('STOPPED after ' + $seconds + ' s: the owner became active (' + $why + '). Nothing was deployed.')
+    Say ('STOPPED after ' + $seconds + ' s: the PC is no longer free (' + $why + '). Nothing was deployed.')
     Show-Tail $run.ErrFile 10 -Since $run.Started
     Exit-Pc 3
 }
