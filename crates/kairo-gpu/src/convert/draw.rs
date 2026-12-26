@@ -26,25 +26,30 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_R8_UNORM,
-    DXGI_FORMAT_R8G8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice2};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, PCSTR, s};
 
-use super::plain::{Kept, MAX_SIDE, Place, copy_rows, fit, has_room};
+use super::plain::{Kept, Levels, MAX_SIDE, copy_rows, fit, has_room};
 use crate::lock::GpuLock;
 use crate::nv12::Nv12;
 use crate::{Gpu, Shape};
 
-/// The shaders, built into the program.
-const SHADERS: &str = include_str!("../nv12.hlsl");
+/// The shaders' files: the name, for the compiler's messages, and the text, which is built into the
+/// program.
+const NV12: (PCSTR, &str) = (s!("nv12.hlsl"), include_str!("../nv12.hlsl"));
+const HDR: (PCSTR, &str) = (s!("hdr.hlsl"), include_str!("../hdr.hlsl"));
 
-/// The shaders' names in [`SHADERS`], and what each is compiled for: Direct3D's feature level 11.0,
+/// The shaders' names in [`NV12`], and what each is compiled for: Direct3D's feature level 11.0,
 /// which every device of [`Gpu`] has.
 const COVER: (PCSTR, PCSTR) = (s!("cover"), s!("vs_5_0"));
 const LUMA: (PCSTR, PCSTR) = (s!("luma"), s!("ps_5_0"));
 const CHROMA: (PCSTR, PCSTR) = (s!("chroma"), s!("ps_5_0"));
+/// The same for the one in [`HDR`].
+const SDR: (PCSTR, PCSTR) = (s!("sdr"), s!("ps_5_0"));
 
 /// How long the card may take for a picture that is read back. Windows resets a card that hangs
 /// after 2 s (Microsoft, "Timeout detection and recovery"), and the read then fails sooner.
@@ -66,7 +71,7 @@ pub struct Converter {
 
 impl Converter {
     /// A converter whose pictures have `out` pixels, both even. It compiles its shaders, which
-    /// takes 40 ms on GitHub's machine [CI, 2026-12-26]: longer than two pictures at 60 a second,
+    /// takes 45 ms on GitHub's machine [CI, 2026-12-26]: longer than two pictures at 60 a second,
     /// so it is made before they come.
     pub fn new(gpu: &Gpu, lock: &Arc<GpuLock>, out: (u32, u32)) -> Result<Converter, String> {
         Ok(Converter {
@@ -88,6 +93,9 @@ impl Converter {
     /// for 1920x1080. With Windows' software renderer on GitHub's machine, a picture of 1280x720
     /// takes 4 ms in all if it isn't scaled, and one from 2560x1440 to 1920x1080 50 to 60
     /// [CI, 2026-12-26]. How long a real card takes beside a game is [Unverified].
+    ///
+    /// **An HDR picture** costs one more draw, as large as the picture itself. The same two take
+    /// 12 to 27 ms and 80 to 150 there: the more of it is above the curve's knee, the longer.
     pub fn convert(
         &mut self,
         picture: &ID3D11Texture2D,
@@ -95,6 +103,26 @@ impl Converter {
         to: Nv12<'_>,
     ) -> Result<(), String> {
         self.draws.convert(&self.lock, picture, shape, to)
+    }
+
+    /// How bright the monitor is that the HDR pictures come from, in nits: white in programs
+    /// without HDR, and the most it can show. `kairo_display::HdrState` has both, under these
+    /// names. They hold from the next picture on. An SDR picture doesn't need them.
+    ///
+    /// **What the caller has to do:** read them when pictures start to come with [`Shape::hdr`], if
+    /// it can before it converts the first of them, and then about once a second for as long as
+    /// they do. Not on the video thread: `kairo_display::targets()` asks for every monitor.
+    /// - The white is a setting in Windows, the brightness of SDR content. The user can move it
+    ///   while Kairo records, and SDR programs are then captured brighter or darker. They only stay
+    ///   the same in the clip if the converter hears of it.
+    /// - Only a state that says `active` counts. What Windows says about a monitor in SDR needn't
+    ///   hold once its HDR is on [Unverified].
+    ///
+    /// 0, or anything else that can't be a brightness, means unknown: the number from before stays.
+    /// Until the first call these are 200 and 1,000 nits.
+    pub fn set_hdr_levels(&mut self, sdr_white_nits: f64, max_luminance_nits: f64) {
+        let levels = &mut self.draws.levels;
+        *levels = levels.with(sdr_white_nits, max_luminance_nits);
     }
 }
 
@@ -112,6 +140,12 @@ pub(crate) struct Draws {
     targets: Kept<(usize, u32), Planes>,
     /// Made for the first picture that goes into memory.
     memory: Option<Memory>,
+    /// How bright the monitor is that the HDR pictures come from.
+    levels: Levels,
+    /// By the levels they are for.
+    curves: Kept<Levels, ID3D11Buffer>,
+    /// Only while the pictures are in HDR: it takes 15 MB for 2560x1440.
+    between: Option<Between>,
 }
 
 impl Draws {
@@ -128,6 +162,9 @@ impl Draws {
             pictures: Kept::new(KEEP_CAPTURED),
             targets: Kept::new(KEEP),
             memory: None,
+            levels: Levels::default(),
+            curves: Kept::new(KEEP),
+            between: None,
         })
     }
 
@@ -153,15 +190,15 @@ impl Draws {
         shape: Shape,
         to: Nv12<'_>,
     ) -> Result<(), String> {
-        // PR 15 turns such a picture into an SDR one of the same size first. The rest stays.
-        if shape.hdr {
-            return Err("an HDR picture can't be converted yet".to_owned());
-        }
         let captured = (shape.width, shape.height);
-        if !is_ours(&self.gpu, picture, DXGI_FORMAT_B8G8R8A8_UNORM, captured) {
+        let (format, name) = match shape.hdr {
+            true => (DXGI_FORMAT_R16G16B16A16_FLOAT, "scRGB"),
+            false => (DXGI_FORMAT_B8G8R8A8_UNORM, "BGRA"),
+        };
+        if !is_ours(&self.gpu, picture, format, captured) {
             let size = size(captured);
             return Err(format!(
-                "the captured picture isn't {size} pixels of BGRA on this device"
+                "the captured picture isn't {size} pixels of {name} on this device"
             ));
         }
         let (gpu, out) = (&self.gpu, self.out);
@@ -171,11 +208,26 @@ impl Draws {
         let place = self
             .places
             .get(captured, || constants(gpu, fit(captured, out)))?;
+        let hdr = match shape.hdr {
+            true => {
+                let levels = self.levels;
+                let curve = self.curves.get(levels, || constants(gpu, levels.curve()))?;
+                let between = match self.between.take() {
+                    Some(between) if between.size == captured => between,
+                    _ => Between::new(gpu, captured)?,
+                };
+                Some((curve, &*self.between.insert(between)))
+            }
+            false => {
+                self.between = None;
+                None
+            }
+        };
         match to {
             Nv12::Texture { texture, slice } => {
                 let of = (texture.as_raw() as usize, slice);
                 let planes = self.targets.get(of, || planes(gpu, texture, slice, out))?;
-                self.recorder.draw(view, place, planes, out);
+                self.recorder.draw(view, hdr, place, planes, out);
                 self.recorder.send(gpu, lock)
             }
             Nv12::Memory {
@@ -195,7 +247,7 @@ impl Draws {
                     Some(memory) => memory,
                     None => self.memory.insert(Memory::new(gpu, out)?),
                 };
-                self.recorder.draw(view, place, &memory.planes, out);
+                self.recorder.draw(view, hdr, place, &memory.planes, out);
                 self.recorder.copy(memory);
                 self.recorder.send(gpu, lock)?;
                 let [luma, chroma] = &memory.readable;
@@ -216,13 +268,14 @@ struct Recorder {
     cover: ID3D11VertexShader,
     luma: ID3D11PixelShader,
     chroma: ID3D11PixelShader,
+    sdr: ID3D11PixelShader,
 }
 
 impl Recorder {
     fn new(gpu: &Gpu) -> Result<Recorder, String> {
         let device = gpu.device();
-        let code = |shader| compile(SHADERS, shader).map(|(code, _)| code);
-        let (cover, luma, chroma) = (code(COVER)?, code(LUMA)?, code(CHROMA)?);
+        let code = |file, shader| compile(file, shader).map(|(code, _)| code);
+        let cover = code(NV12, COVER)?;
         let mut calls = None;
         // SAFETY: the out-pointer is a local.
         let done = unsafe { device.CreateDeferredContext(0, Some(&mut calls)) };
@@ -231,52 +284,72 @@ impl Recorder {
         // SAFETY: the bytes are a compiled vertex shader, and the out-pointer is a local.
         let done = unsafe { device.CreateVertexShader(bytes(&cover), None, Some(&mut vertex)) };
         let cover = made("a vertex shader", done, vertex)?;
-        let pixel = |code: &ID3DBlob| {
+        let pixel = |file, shader| {
+            let code = code(file, shader)?;
             let mut pixel = None;
             // SAFETY: the bytes are a compiled pixel shader, and the out-pointer is a local.
-            let done = unsafe { device.CreatePixelShader(bytes(code), None, Some(&mut pixel)) };
+            let done = unsafe { device.CreatePixelShader(bytes(&code), None, Some(&mut pixel)) };
             made("a pixel shader", done, pixel)
         };
         Ok(Recorder {
             calls,
             cover,
-            luma: pixel(&luma)?,
-            chroma: pixel(&chroma)?,
+            luma: pixel(NV12, LUMA)?,
+            chroma: pixel(NV12, CHROMA)?,
+            sdr: pixel(HDR, SDR)?,
         })
     }
 
-    /// Draws the picture into both planes.
+    /// Draws the picture into both planes. One in HDR first becomes one in SDR, by this curve.
     fn draw(
         &self,
         picture: &ID3D11ShaderResourceView,
+        hdr: Option<(&ID3D11Buffer, &Between)>,
         place: &ID3D11Buffer,
         [y, uv]: &Planes,
         (width, height): (u32, u32),
     ) {
+        let picture = match hdr {
+            Some((curve, between)) => {
+                self.pass(&self.sdr, picture, curve, &between.drawn, between.size);
+                &between.shown
+            }
+            None => picture,
+        };
+        self.pass(&self.luma, picture, place, y, (width, height));
+        self.pass(&self.chroma, picture, place, uv, (width / 2, height / 2));
+    }
+
+    /// One draw: `shader` fills all of `target`, which has `size` pixels.
+    fn pass(
+        &self,
+        shader: &ID3D11PixelShader,
+        picture: &ID3D11ShaderResourceView,
+        constants: &ID3D11Buffer,
+        target: &ID3D11RenderTargetView,
+        size: (u32, u32),
+    ) {
         let calls = &self.calls;
+        let whole = D3D11_VIEWPORT {
+            Width: size.0 as f32,
+            Height: size.1 as f32,
+            MaxDepth: 1.0,
+            ..D3D11_VIEWPORT::default()
+        };
         // SAFETY: the context is ours alone, everything it gets is of the same device, and it
         // keeps what it still needs. The triangle has no vertices in a buffer: the shader makes
         // them from their numbers.
         unsafe {
             calls.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             calls.VSSetShader(&self.cover, None);
+            // The target before the picture: that may be the last draw's target, and Direct3D lets
+            // no shader read a texture while it is one.
+            calls.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            calls.RSSetViewports(Some(&[whole]));
             calls.PSSetShaderResources(0, Some(&[Some(picture.clone())]));
-            calls.PSSetConstantBuffers(0, Some(&[Some(place.clone())]));
-        }
-        for (plane, shader, shrink) in [(y, &self.luma, 1), (uv, &self.chroma, 2)] {
-            let whole = D3D11_VIEWPORT {
-                Width: (width / shrink) as f32,
-                Height: (height / shrink) as f32,
-                MaxDepth: 1.0,
-                ..D3D11_VIEWPORT::default()
-            };
-            // SAFETY: as above.
-            unsafe {
-                calls.OMSetRenderTargets(Some(&[Some(plane.clone())]), None);
-                calls.RSSetViewports(Some(&[whole]));
-                calls.PSSetShader(shader, None);
-                calls.Draw(3, 0);
-            }
+            calls.PSSetConstantBuffers(0, Some(&[Some(constants.clone())]));
+            calls.PSSetShader(shader, None);
+            calls.Draw(3, 0);
         }
     }
 
@@ -307,6 +380,26 @@ impl Recorder {
 /// The plane of Y, and the plane of U and V, to draw into.
 type Planes = [ID3D11RenderTargetView; 2];
 
+/// An HDR picture as an SDR one, before it becomes NV12. With 10 bits a colour, so that dark and
+/// smooth parts don't get steps from being rounded twice; that is as large as BGRA.
+struct Between {
+    size: (u32, u32),
+    drawn: ID3D11RenderTargetView,
+    shown: ID3D11ShaderResourceView,
+}
+
+impl Between {
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Between, String> {
+        let format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        let texture = texture(gpu, format, size, 1, For::Between)?;
+        Ok(Between {
+            size,
+            drawn: target(gpu, &texture, 0, format)?,
+            shown: shown(gpu, &texture)?,
+        })
+    }
+}
+
 /// What a picture for memory goes through: two textures to draw into, and two that the processor
 /// can read.
 struct Memory {
@@ -334,8 +427,11 @@ impl Memory {
     }
 }
 
-/// Compiles one shader of `source`. The text is what the compiler has to say about it: a warning.
-fn compile(source: &str, (name, of): (PCSTR, PCSTR)) -> Result<(ID3DBlob, String), String> {
+/// Compiles one shader of a file. The text is what the compiler has to say about it: a warning.
+fn compile(
+    (file, source): (PCSTR, &str),
+    (name, of): (PCSTR, PCSTR),
+) -> Result<(ID3DBlob, String), String> {
     let flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
     let (mut code, mut said) = (None, None);
     // SAFETY: `source` has as many bytes as we say, the names end with a zero, and the
@@ -344,7 +440,7 @@ fn compile(source: &str, (name, of): (PCSTR, PCSTR)) -> Result<(ID3DBlob, String
         D3DCompile(
             source.as_ptr().cast(),
             source.len(),
-            s!("nv12.hlsl"),
+            file,
             None,
             None::<&ID3DInclude>,
             name,
@@ -403,8 +499,8 @@ fn is_ours(gpu: &Gpu, texture: &ID3D11Texture2D, format: DXGI_FORMAT, size: (u32
         && device.is_ok_and(|device| device == *gpu.device())
 }
 
-/// A captured picture, for the shaders to read. In the texture's own format, which has no `_SRGB`
-/// in its name, so they get sRGB's codes as they are.
+/// A picture, for the shaders to read. In the texture's own format: none has `_SRGB` in its name,
+/// so they get sRGB's codes as they are.
 fn shown(gpu: &Gpu, picture: &ID3D11Texture2D) -> Result<ID3D11ShaderResourceView, String> {
     let mut view = None;
     // SAFETY: the texture is alive while we borrow it, and the out-pointer is a local.
@@ -412,7 +508,7 @@ fn shown(gpu: &Gpu, picture: &ID3D11Texture2D) -> Result<ID3D11ShaderResourceVie
         gpu.device()
             .CreateShaderResourceView(picture, None, Some(&mut view))
     };
-    made("a view of the captured picture", done, view)
+    made("a view of the picture", done, view)
 }
 
 /// Both planes of an NV12 texture with `out` pixels, to draw into.
@@ -463,26 +559,26 @@ fn target(
     made("a view of the target", done, view)
 }
 
-/// `place`, for the shaders.
-fn constants(gpu: &Gpu, place: Place) -> Result<ID3D11Buffer, String> {
+/// `Place` or `Curve`, for a shader.
+fn constants<T: Copy>(gpu: &Gpu, numbers: T) -> Result<ID3D11Buffer, String> {
     let desc = D3D11_BUFFER_DESC {
-        ByteWidth: size_of::<Place>() as u32,
+        ByteWidth: size_of::<T>() as u32,
         Usage: D3D11_USAGE_IMMUTABLE,
         BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
         ..D3D11_BUFFER_DESC::default()
     };
     let first = D3D11_SUBRESOURCE_DATA {
-        pSysMem: (&raw const place).cast(),
+        pSysMem: (&raw const numbers).cast(),
         ..D3D11_SUBRESOURCE_DATA::default()
     };
     let mut buffer = None;
-    // SAFETY: Direct3D copies the whole of `place` before the call returns, and the out-pointer
-    // is a local.
+    // SAFETY: Direct3D copies all of `numbers` before the call returns, and the out-pointer is a
+    // local.
     let done = unsafe {
         gpu.device()
             .CreateBuffer(&desc, Some(&first), Some(&mut buffer))
     };
-    made("the picture's place", done, buffer)
+    made("a shader's numbers", done, buffer)
 }
 
 /// What one of our own textures is for.
@@ -490,9 +586,11 @@ fn constants(gpu: &Gpu, place: Place) -> Result<ID3D11Buffer, String> {
 pub(crate) enum For<'a> {
     /// To draw into.
     Drawing,
+    /// To draw into, and then for a shader to read.
+    Between,
     /// For the processor to read.
     Reading,
-    /// To convert: one picture in BGRA, without padding between the rows.
+    /// To convert: one picture, without padding between the rows.
     Converting(&'a [u8]),
 }
 
@@ -506,6 +604,10 @@ pub(crate) fn texture(
 ) -> Result<ID3D11Texture2D, String> {
     let (usage, bind, access) = match of {
         For::Drawing => (D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0, 0),
+        For::Between => {
+            let both = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
+            (D3D11_USAGE_DEFAULT, both, 0)
+        }
         For::Reading => (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0),
         For::Converting(_) => (D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0, 0),
     };
@@ -526,12 +628,17 @@ pub(crate) fn texture(
     };
     let first = match of {
         For::Converting(rows) => {
-            if rows.len() != 4 * width as usize * height as usize || slices != 1 {
+            let pitch = match format {
+                DXGI_FORMAT_B8G8R8A8_UNORM => 4 * width,
+                DXGI_FORMAT_R16G16B16A16_FLOAT => 8 * width,
+                _ => return Err("no captured picture has this format".to_owned()),
+            };
+            if rows.len() != pitch as usize * height as usize || slices != 1 {
                 return Err("a picture's bytes don't match its size".to_owned());
             }
             Some(D3D11_SUBRESOURCE_DATA {
                 pSysMem: rows.as_ptr().cast(),
-                SysMemPitch: 4 * width,
+                SysMemPitch: pitch,
                 SysMemSlicePitch: 0,
             })
         }
@@ -539,8 +646,8 @@ pub(crate) fn texture(
     };
     let first = first.as_ref().map(std::ptr::from_ref);
     let mut texture = None;
-    // SAFETY: the description and the out-pointer are locals, and `first` has every byte of a
-    // texture with 4 bytes a pixel, which Direct3D copies before the call returns.
+    // SAFETY: the description and the out-pointer are locals, and `first` has every byte of the
+    // texture, as looked at above. Direct3D copies them before the call returns.
     let done = unsafe {
         gpu.device()
             .CreateTexture2D(&desc, first, Some(&mut texture))

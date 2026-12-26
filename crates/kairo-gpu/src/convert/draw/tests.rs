@@ -10,17 +10,27 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 
 use kairo_core::testsig::{
-    BARS_U, CELL_U, CODE_COLS, CODE_ROWS, CodeCopy, Load, Matrix, Options, Patches, Pattern,
-    RAMP_U, Range, Scene, Size, px_centred, px_y, read_barcode, subsample_chroma, ycbcr,
+    BARS_U, CELL_U, CODE_COLS, CODE_ROWS, CodeCopy, Curve, Load, Matrix, Options, Patches, Pattern,
+    RAMP_U, Range, Scene, Size, bt2390_eetf, hdr_patch_nits, px_centred, px_y, read_barcode,
+    sdr_luma, srgb_decode, srgb_encode, subsample_chroma, ycbcr,
 };
 
 use super::*;
 use crate::selftest::{nv12_works, read_nv12};
 
-/// A picture as it is captured: red, green and blue, row by row.
-struct Picture {
+/// Numbers by chance: the generator in Knuth's MMIX.
+fn by_chance(seed: u64) -> impl Iterator<Item = u64> {
+    let next = |state: &u64| {
+        let state = state.wrapping_mul(6_364_136_223_846_793_005);
+        Some(state.wrapping_add(1_442_695_040_888_963_407))
+    };
+    std::iter::successors(Some(seed), next).skip(1)
+}
+
+/// A picture in sRGB's codes: red, green and blue, row by row. As it is captured, or exact.
+struct Picture<T = u8> {
     size: (u32, u32),
-    rgb: Vec<[u8; 3]>,
+    rgb: Vec<[T; 3]>,
 }
 
 impl Picture {
@@ -32,15 +42,11 @@ impl Picture {
         }
     }
 
-    /// Every pixel by chance, which is the hardest picture to scale. The numbers are those of the
-    /// generator in Knuth's MMIX.
+    /// Every pixel by chance, which is the hardest picture to scale.
     fn noise(size: (u32, u32), seed: u64) -> Picture {
         let mut picture = Picture::flat(size, [0; 3]);
-        let mut state = seed;
-        for pixel in &mut picture.rgb {
-            state = state.wrapping_mul(6_364_136_223_846_793_005);
-            state = state.wrapping_add(1_442_695_040_888_963_407);
-            let [r, g, b, ..] = state.to_be_bytes();
+        for (pixel, number) in picture.rgb.iter_mut().zip(by_chance(seed)) {
+            let [r, g, b, ..] = number.to_be_bytes();
             *pixel = [r, g, b];
         }
         picture
@@ -77,22 +83,24 @@ impl Picture {
         let converting = For::Converting(&rows);
         texture(gpu, DXGI_FORMAT_B8G8R8A8_UNORM, self.size, 1, converting).unwrap()
     }
+}
 
+impl<T: Copy + Into<f64>> Picture<T> {
     /// The mean of a square, `half` parts to each side of `middle`, where every pixel is `cut`
     /// parts wide. Past an edge, the pixels at the edge repeat.
     fn mean(&self, middle: [i64; 2], half: i64, cut: i64) -> [f64; 3] {
         let (width, height) = (i64::from(self.size.0), i64::from(self.size.1));
-        let mut sum = [0_u64; 3];
+        let mut sum = [0.0; 3];
         for y in middle[1] - half..middle[1] + half {
             let row = y.div_euclid(cut).clamp(0, height - 1) * width;
             for x in middle[0] - half..middle[0] + half {
                 let pixel = self.rgb[(row + x.div_euclid(cut).clamp(0, width - 1)) as usize];
                 for (sum, code) in sum.iter_mut().zip(pixel) {
-                    *sum += u64::from(code);
+                    *sum += code.into();
                 }
             }
         }
-        sum.map(|sum| sum as f64 / (4 * half * half) as f64)
+        sum.map(|sum: f64| sum / (4 * half * half) as f64)
     }
 
     /// What it has to become when `a` captured pixels go on `b` pixels of the output and nothing
@@ -117,6 +125,115 @@ impl Picture {
                     [u, v]
                 })
                 .collect(),
+        }
+    }
+}
+
+/// A picture as it is captured from a monitor in HDR: scRGB's red, green and blue as 16-bit
+/// floating point.
+struct Light {
+    size: (u32, u32),
+    rgb: Vec<[u16; 3]>,
+}
+
+const INFINITY: u16 = 0x7C00;
+const NOT_A_NUMBER: u16 = 0x7E00;
+const BELOW_0: u16 = 0x8000;
+
+/// The nearest 16-bit floating point to `nits` in scRGB, where 1 is 80 (Microsoft, "Floating-point
+/// rules" and "Use DirectX with Advanced Color").
+fn light(nits: f64) -> u16 {
+    let size = nits.abs() / 80.0;
+    let exponent = (size.log2().floor() as i32).clamp(-14, 15);
+    let steps = (size / 2.0_f64.powi(exponent - 10)).round() as u16;
+    let sign = if nits < 0.0 { BELOW_0 } else { 0 };
+    sign | ((exponent + 14) as u16 * 1024 + steps)
+}
+
+/// The nits that a 16-bit floating point stands for.
+fn nits(light: u16) -> f64 {
+    let (exponent, steps) = (i32::from(light >> 10 & 31), f64::from(light & 1023));
+    let size = match exponent {
+        0 => steps * 2.0_f64.powi(-24),
+        31 if steps == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1024.0 + steps) * 2.0_f64.powi(exponent - 25),
+    };
+    80.0 * if light & BELOW_0 == 0 { size } else { -size }
+}
+
+impl Light {
+    fn flat(size: (u32, u32), rgb: [f64; 3]) -> Light {
+        let pixels = size.0 as usize * size.1 as usize;
+        Light {
+            size,
+            rgb: vec![rgb.map(light); pixels],
+        }
+    }
+
+    /// Every colour by chance: from 0.1 to 12,000 nits, one in eight below 0, and one in 64
+    /// infinite or not a number.
+    fn noise(size: (u32, u32), seed: u64) -> Light {
+        let (least, most) = (light(0.1), light(12_000.0));
+        let mut noise = Light::flat(size, [0.0; 3]);
+        let colours = noise.rgb.as_flattened_mut();
+        for (colour, number) in colours.iter_mut().zip(by_chance(seed)) {
+            let [what, high, low, ..] = number.to_be_bytes();
+            let number = u16::from_be_bytes([high, low]);
+            let size = least + number % (most - least);
+            *colour = match what % 64 {
+                0 => [INFINITY, BELOW_0 | INFINITY, NOT_A_NUMBER][usize::from(number % 3)],
+                1..=8 => BELOW_0 | size,
+                _ => size,
+            };
+        }
+        noise
+    }
+
+    /// The same as `picture` where white has `white` nits: how Windows shows an SDR program.
+    fn showing(picture: &Picture, white: f64) -> Light {
+        let shown = |code: u8| light(white * srgb_decode(f64::from(code) / 255.0));
+        Light {
+            size: picture.size,
+            rgb: picture.rgb.iter().map(|rgb| rgb.map(shown)).collect(),
+        }
+    }
+
+    fn shape(&self) -> Shape {
+        Shape {
+            width: self.size.0,
+            height: self.size.1,
+            hdr: true,
+        }
+    }
+
+    /// The picture on the card, as the capture has it.
+    fn on(&self, gpu: &Gpu) -> ID3D11Texture2D {
+        let rgba = |&[r, g, b]: &[u16; 3]| [r, g, b, light(80.0)].map(u16::to_le_bytes);
+        let rows: Vec<u8> = self.rgb.iter().flat_map(rgba).flatten().collect();
+        let (format, rows) = (DXGI_FORMAT_R16G16B16A16_FLOAT, For::Converting(&rows));
+        texture(gpu, format, self.size, 1, rows).unwrap()
+    }
+
+    /// What it has to be in SDR, for a monitor with these levels, before the codes are rounded:
+    /// BT.2408's maxRGB with the reference's curve, or with a cut at white where the monitor has
+    /// nothing above it. What isn't a number is 0.
+    fn in_sdr(&self, white: f64, peak: f64) -> Picture<f64> {
+        let sdr = |rgb: &[u16; 3]| {
+            let rgb = rgb.map(|colour| match nits(colour) {
+                nits if nits.is_nan() => 0.0,
+                nits => nits.clamp(0.0, 10_000.0),
+            });
+            let brightest = rgb.iter().copied().fold(1e-9, f64::max);
+            let shown = match peak > white {
+                true => bt2390_eetf(brightest, peak, white),
+                false => brightest.min(white),
+            };
+            rgb.map(|nits| 255.0 * srgb_encode(nits * shown / brightest / white))
+        };
+        Picture {
+            size: self.size,
+            rgb: self.rgb.iter().map(sdr).collect(),
         }
     }
 }
@@ -185,6 +302,10 @@ impl Yuv {
 /// room for the card's 32-bit numbers.
 const ROUNDED: f64 = 0.51;
 
+/// The same for an HDR picture. It is rounded twice, and the first time to 10 bits: half a step of
+/// those is 0.11 codes of Y, and up to 0.12 of U and V.
+const ROUNDED_TWICE: f64 = ROUNDED + 0.12;
+
 /// A software device and its lock.
 struct Bench {
     gpu: Gpu,
@@ -208,6 +329,26 @@ impl Bench {
         let texture = picture.on(&self.gpu);
         into_memory(&mut self.converter(out), &texture, picture.shape()).unwrap()
     }
+
+    /// The same for one in HDR, from a monitor with these levels.
+    fn convert_hdr(&self, picture: &Light, out: (u32, u32), (white, peak): (f64, f64)) -> Yuv {
+        let mut converter = self.converter(out);
+        converter.set_hdr_levels(white, peak);
+        into_memory(&mut converter, &picture.on(&self.gpu), picture.shape()).unwrap()
+    }
+
+    /// What is in a slice of an NV12 texture with `out` pixels.
+    fn drawn(&self, texture: &ID3D11Texture2D, slice: u32, out: (u32, u32)) -> Yuv {
+        let mut yuv = Yuv::empty(out);
+        let (width, height) = (yuv.width, out.1 as usize);
+        let take = |bytes: &[u8], pitch: usize| {
+            let (y, uv) = bytes.split_at(pitch * height);
+            copy_rows(y, pitch, &mut yuv.y, width, width);
+            copy_rows(uv, pitch, &mut yuv.uv, width, width);
+        };
+        read_nv12(&self.gpu, texture, slice, take).unwrap();
+        yuv
+    }
 }
 
 fn into_memory(
@@ -228,17 +369,18 @@ fn into_memory(
 
 #[test]
 fn every_shader_compiles_without_a_warning() {
-    for shader in [COVER, LUMA, CHROMA] {
-        assert_eq!(compile(SHADERS, shader).unwrap().1, "");
+    for (file, shader) in [(NV12, COVER), (NV12, LUMA), (NV12, CHROMA), (HDR, SDR)] {
+        assert_eq!(compile(file, shader).unwrap().1, "");
     }
 }
 
 #[test]
 fn a_shader_that_does_not_compile_is_an_error_that_names_the_line() {
-    let why = compile("float4 cover()\n{ return 1 }", COVER).unwrap_err();
+    let wrong = "float4 cover()\n{ return 1 }";
+    let why = compile((NV12.0, wrong), COVER).unwrap_err();
     assert!(why.contains("nv12.hlsl(2,"), "{why}");
     assert!(!why.contains('\\'), "a path: {why}");
-    assert!(compile(SHADERS, (s!("nothing"), s!("ps_5_0"))).is_err());
+    assert!(compile(NV12, (s!("nothing"), s!("ps_5_0"))).is_err());
 }
 
 /// docs/research/09-encoding-pipeline.md §3 has these codes.
@@ -535,12 +677,7 @@ fn every_slice_of_an_nv12_texture_gets_its_own_picture() {
         }
         assert!(draw(slices, 0).is_err());
         for slice in 0..slices {
-            let mut got = Yuv::empty(out);
-            let take = |bytes: &[u8], pitch| {
-                copy_rows(&bytes[..pitch * 71 + 96], pitch, &mut got.y, 96, 96);
-                copy_rows(&bytes[pitch * 72..], pitch, &mut got.uv, 96, 96);
-            };
-            read_nv12(&bench.gpu, &target, slice, take).unwrap();
+            let got = bench.drawn(&target, slice, out);
             assert!(got == wanted[slice as usize], "slice {slice} of {slices}");
         }
     }
@@ -603,6 +740,229 @@ fn nobody_waits_while_a_picture_is_read_back() {
     );
 }
 
+/// The levels that SP3 judges by (docs/PLAN.md), the converter's own, and the ends of what they can
+/// be. The last three monitors have no room above white, so there the curve is a cut at white.
+const LEVELS: [(f64, f64); 9] = [
+    (240.0, 1_000.0),
+    (200.0, 1_000.0),
+    (203.0, 1_499.0),
+    (80.0, 4_000.0),
+    (80.0, 400.0),
+    (998.0, 1_000.0),
+    (400.0, 400.000_03),
+    (480.0, 400.0),
+    (1_000.0, 400.0),
+];
+
+/// docs/research/16-verify-testbed/signals.md §4 has these codes, for a white of 240 nits and a
+/// peak of 1,000. `kairo-verify` allows 2 codes.
+#[test]
+fn the_testbeds_hdr_patches_have_their_codes() {
+    let bench = Bench::new();
+    let codes = [
+        16.0, 65.4, 113.5, 150.1, 177.0, 195.3, 207.8, 215.0, 229.4, 234.0, 235.0, 235.0,
+    ];
+    for (patch, wanted) in codes.into_iter().enumerate() {
+        let grey = Light::flat((64, 36), [hdr_patch_nits(patch, 240.0); 3]);
+        let got = bench.convert_hdr(&grey, (64, 36), (240.0, 1_000.0));
+        let near = |&code: &u8| (f64::from(code) - wanted).abs() < 0.8;
+        assert!(got.y.iter().all(near), "patch {patch}: {}", got.y[0]);
+        assert!(got.uv.iter().all(|&code| code == 128), "patch {patch}");
+    }
+}
+
+/// From black to brighter than any monitor, in steps of a hundredth: against the reference.
+#[test]
+fn every_grey_follows_the_curve_at_every_level() {
+    let bench = Bench::new();
+    let size = (48, 32);
+    let mut greys = Light::flat(size, [0.0; 3]);
+    for (pixel, step) in greys.rgb.iter_mut().skip(1).zip(0..) {
+        *pixel = [light(0.004 * 1.01_f64.powi(step)); 3];
+    }
+    let brightest = nits(greys.rgb[greys.rgb.len() - 1][0]);
+    assert!(brightest > 10_000.0, "{brightest}");
+    let texture = greys.on(&bench.gpu);
+    let mut converter = bench.converter(size);
+    for (white, peak) in LEVELS {
+        converter.set_hdr_levels(white, peak);
+        let got = into_memory(&mut converter, &texture, greys.shape()).unwrap();
+        // The reference's curve cuts off at the peak first, and a white above that would be grey.
+        let curve = match peak > white {
+            true => Curve::Natural,
+            false => Curve::MatchSdrApps,
+        };
+        for (code, [grey, ..]) in got.y.iter().zip(&greys.rgb) {
+            let wanted = sdr_luma(nits(*grey), curve, peak, white).unwrap();
+            let off = (f64::from(*code) - wanted).abs();
+            let case = format!("{} nits for {white} of {peak}", nits(*grey));
+            assert!(off < ROUNDED_TWICE, "{case}: {code}, not {wanted:.2}");
+        }
+        assert!(got.uv.iter().all(|&code| code == 128), "{white} of {peak}");
+    }
+}
+
+/// Colours in BT.709 and outside of it, below the knee and above the peak, and with values that are
+/// no brightness at all, which may only change their own pixel.
+#[test]
+fn every_colour_follows_its_brightest_part_at_every_scale() {
+    let bench = Bench::new();
+    let out = (96, 72);
+    for (a, b) in [(1, 1), (4, 3), (2, 1), (3, 4)] {
+        let captured = [out.0, out.1].map(|side| side * a as u32 / b as u32);
+        let picture = Light::noise((captured[0], captured[1]), 9);
+        let texture = picture.on(&bench.gpu);
+        let mut converter = bench.converter(out);
+        for (white, peak) in LEVELS {
+            converter.set_hdr_levels(white, peak);
+            let got = into_memory(&mut converter, &texture, picture.shape()).unwrap();
+            let (off, at) = got.off(&picture.in_sdr(white, peak).wanted((a, b)));
+            let case = format!("{a} to {b}, {white} of {peak}");
+            assert!(off < ROUNDED_TWICE, "{case}: {off}: {at}");
+        }
+    }
+}
+
+/// By name, and calculated by hand: the curve makes 240 nits 193.2, and 400 nits 226.4.
+#[test]
+fn a_bright_colour_keeps_its_hue_and_one_outside_bt709_goes_to_its_edge() {
+    let bench = Bench::new();
+    for (nits, rgb) in [
+        // Red as bright as white, brighter, and beyond the peak.
+        ([240.0, 0.0, 0.0], [232, 0, 0]),
+        ([400.0, 0.0, 0.0], [249, 0, 0]),
+        ([5_000.0, 0.0, 0.0], [255, 0, 0]),
+        // Fire, and the same ten times as bright.
+        ([400.0, 120.0, 12.0], [249, 145, 47]),
+        ([4_000.0, 1_200.0, 120.0], [255, 149, 48]),
+        // BT.2020's green and blue in BT.709: Report ITU-R BT.2407-0, equation 1.
+        ([-58.8, 113.3, -10.1], [0, 183, 0]),
+        ([-7.3, -0.8, 111.9], [0, 0, 182]),
+    ] {
+        let picture = Light::flat((64, 36), nits);
+        let got = bench.convert_hdr(&picture, (64, 36), (240.0, 1_000.0));
+        let got = [got.y[0], got.uv[0], got.uv[1]];
+        let wanted = ycbcr(rgb.map(f64::from), BT709, Range::Limited);
+        let near = |(code, wanted): (&u8, &f64)| (f64::from(*code) - wanted).abs() < 1.1;
+        let right = got.iter().zip(&wanted).all(near);
+        assert!(right, "{nits:?}: {got:?}, not {wanted:.1?}");
+    }
+}
+
+/// Where the monitor has nothing above white, an SDR program looks in a clip as it does from a
+/// monitor in SDR, also when it is scaled.
+#[test]
+fn without_room_above_white_an_sdr_program_is_the_same_in_hdr() {
+    let bench = Bench::new();
+    let picture = Picture::noise((128, 96), 3);
+    let shown = Light::showing(&picture, 480.0);
+    for out in [(128, 96), (96, 72), (64, 64)] {
+        let got = bench.convert_hdr(&shown, out, (480.0, 400.0));
+        let wanted = bench.convert(&picture, out);
+        let near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 1;
+        assert!(got.y.iter().zip(&wanted.y).all(near), "{out:?}");
+        assert!(got.uv.iter().zip(&wanted.uv).all(near), "{out:?}");
+    }
+}
+
+#[test]
+fn a_picture_of_broken_values_leaves_nothing_behind() {
+    let bench = Bench::new();
+    let mut converter = bench.converter((64, 36));
+    let grey = Light::flat((64, 36), [100.0; 3]);
+    let wanted = into_memory(&mut converter, &grey.on(&bench.gpu), grey.shape()).unwrap();
+    // The most a 16-bit floating point can be is 5 million nits.
+    for (value, y) in [
+        (NOT_A_NUMBER, 16),
+        (BELOW_0 | NOT_A_NUMBER, 16),
+        (BELOW_0 | INFINITY, 16),
+        (light(-80.0), 16),
+        (INFINITY, 235),
+        (INFINITY - 1, 235),
+    ] {
+        let mut broken = Light::flat((64, 36), [0.0; 3]);
+        broken.rgb.fill([value; 3]);
+        let got = into_memory(&mut converter, &broken.on(&bench.gpu), broken.shape()).unwrap();
+        assert!(
+            got.y.iter().all(|&code| code == y),
+            "{value:x}: {}",
+            got.y[0]
+        );
+        assert!(got.uv.iter().all(|&code| code == 128), "{value:x}");
+        let next = into_memory(&mut converter, &grey.on(&bench.gpu), grey.shape()).unwrap();
+        assert!(next == wanted, "after {value:x}");
+    }
+}
+
+/// A recording goes on while the monitor's HDR is switched on and off, a window changes its size
+/// and the user moves Windows' setting. No picture may go another one's way or get its levels.
+#[test]
+fn hdr_can_come_and_go_with_every_picture() {
+    let bench = Bench::new();
+    let (out, wide, tall) = ((96, 72), (200, 40), (40, 200));
+    // The picture on the card, what is said before it, and what it is with a converter of its own.
+    let sdr = |size, seed| {
+        let picture = Picture::noise(size, seed);
+        let texture = picture.on(&bench.gpu);
+        (texture, picture.shape(), None, bench.convert(&picture, out))
+    };
+    let hdr = |size, seed, said, levels| {
+        let picture = Light::noise(size, seed);
+        let texture = picture.on(&bench.gpu);
+        let alone = bench.convert_hdr(&picture, out, levels);
+        (texture, picture.shape(), said, alone)
+    };
+    let known = (240.0, 1_500.0);
+    let pictures = [
+        sdr(out, 1),
+        // Switched on, before anybody has said the levels. Then they come, and stay.
+        hdr(out, 2, None, (200.0, 1_000.0)),
+        hdr(out, 3, Some(known), known),
+        hdr(out, 4, None, known),
+        hdr(out, 5, Some((0.0, f64::NAN)), known),
+        sdr(out, 6),
+        hdr(out, 7, None, known),
+        // Other levels with every picture, also when the size is another one.
+        hdr(out, 8, Some((80.0, 400.0)), (80.0, 400.0)),
+        hdr(out, 9, Some((480.0, 0.0)), (480.0, 400.0)),
+        hdr(wide, 10, Some((120.0, 2_000.0)), (120.0, 2_000.0)),
+        sdr(wide, 11),
+        hdr(tall, 12, None, (120.0, 2_000.0)),
+        sdr(tall, 13),
+        hdr(out, 14, Some((200.0, 1_000.0)), (200.0, 1_000.0)),
+    ];
+    let mut converter = bench.converter(out);
+    let say = |converter: &mut Converter, said: &Option<(f64, f64)>| {
+        if let Some((white, peak)) = *said {
+            converter.set_hdr_levels(white, peak);
+        }
+    };
+    for round in 0..3 {
+        for (n, (texture, shape, said, alone)) in pictures.iter().enumerate() {
+            say(&mut converter, said);
+            let got = into_memory(&mut converter, texture, *shape).unwrap();
+            assert!(got == *alone, "round {round}, picture {n}");
+            // What only HDR needs goes with it.
+            assert_eq!(converter.draws.between.is_some(), shape.hdr, "picture {n}");
+        }
+        // The card gets all of them before anybody asks for the first.
+        let drawn = pictures.each_ref().map(|(captured, shape, said, _)| {
+            say(&mut converter, said);
+            let texture = texture(&bench.gpu, DXGI_FORMAT_NV12, out, 1, For::Drawing).unwrap();
+            let to = Nv12::Texture {
+                texture: &texture,
+                slice: 0,
+            };
+            converter.convert(captured, *shape, to).unwrap();
+            texture
+        });
+        for (n, (texture, (.., alone))) in drawn.iter().zip(&pictures).enumerate() {
+            let right = bench.drawn(texture, 0, out) == *alone;
+            assert!(right, "round {round}, picture {n} in a texture");
+        }
+    }
+}
+
 #[test]
 fn what_cannot_be_converted_is_an_error() {
     let bench = Bench::new();
@@ -627,14 +987,21 @@ fn what_cannot_be_converted_is_an_error() {
     };
     let room = [64 * 36, 64, 64 * 18, 64];
     assert_eq!(into(right, room), Ok(()));
+    // The shape says how to read the texture, so a wrong one can't give a wrong picture.
     let hdr = Shape { hdr: true, ..right };
-    assert!(into(hdr, room).unwrap_err().contains("HDR"));
+    assert!(into(hdr, room).unwrap_err().contains("scRGB"));
     // The shape of another picture, such as the one after a resize.
     assert!(into(Shape { width: 66, ..right }, room).is_err());
     assert!(into(right, [64 * 36 - 1, 64, 64 * 18, 64]).is_err());
     assert!(into(right, [64 * 36, 64, 64 * 18 - 1, 64]).is_err());
     assert!(into(right, [64 * 36, 63, 64 * 18, 64]).is_err());
     assert_eq!(into(right, room), Ok(()));
+
+    // The other way round.
+    let light = Light::flat((64, 36), [80.0; 3]);
+    let captured = light.on(&bench.gpu);
+    assert!(into_memory(&mut converter, &captured, right).is_err());
+    assert!(into_memory(&mut converter, &captured, light.shape()).is_ok());
 
     // A target that isn't NV12.
     let to = Nv12::Texture {

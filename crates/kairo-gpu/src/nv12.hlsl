@@ -16,7 +16,8 @@
 //   and V sit has them in the column of every second Y, halfway between two rows of Y;
 // - Microsoft's documentation of Direct3D 11 and HLSL.
 
-// The captured picture: red, green and blue from 0 to 1, still in sRGB's curve.
+// The captured picture, or what hdr.hlsl made of one in HDR: red, green and blue from 0 to 1, still
+// in sRGB's curve.
 Texture2D<float4> picture : register(t0);
 
 // `Place` in convert/plain.rs.

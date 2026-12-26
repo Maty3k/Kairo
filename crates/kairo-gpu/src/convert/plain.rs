@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The converter's plain parts: where a picture goes in the output, how its rows go into memory,
-//! and what is kept from one picture to the next. None needs Windows, so the tests run anywhere.
+//! The converter's plain parts: where a picture goes in the output, how bright an HDR one is, how
+//! its rows go into memory, and what is kept from one picture to the next. None needs Windows, so
+//! the tests run anywhere.
 
 /// Direct3D 11's largest texture, in pixels a side.
 pub(crate) const MAX_SIDE: u32 = 16_384;
@@ -58,6 +59,98 @@ pub(crate) fn fit(picture: (u32, u32), out: (u32, u32)) -> Place {
     }
 }
 
+/// How bright a monitor in HDR shows things, in nits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Levels {
+    /// White in programs without HDR. It becomes the output's white.
+    white: f64,
+    /// The most the monitor can show.
+    peak: f64,
+}
+
+impl Default for Levels {
+    /// For as long as nobody has said. White: "typically set to around 200 nits" (Microsoft, "Use
+    /// DirectX with Advanced Color on high/standard dynamic range displays"). Peak: what a monitor
+    /// for judging HDR reaches at least (Rec. ITU-R BT.2100-3, table 3).
+    fn default() -> Levels {
+        Levels {
+            white: 200.0,
+            peak: 1_000.0,
+        }
+    }
+}
+
+impl Levels {
+    /// These levels with new numbers. One that can't be a brightness is unknown, and the old one
+    /// stays. The others are kept in a range that a real monitor doesn't leave, so that a wrong one
+    /// can't make the picture black or white: a peak as the testbed takes it, and a white from
+    /// Windows' "nominal, or default" 80 nits (as above) to 1,000.
+    pub(crate) fn with(self, white: f64, peak: f64) -> Levels {
+        let take = |new: f64, old: f64, least: f64, most: f64| match new.is_finite() && new > 0.0 {
+            true => new.clamp(least, most),
+            false => old,
+        };
+        Levels {
+            white: take(white, self.white, 80.0, 1_000.0),
+            peak: take(peak, self.peak, 400.0, 4_000.0),
+        }
+    }
+
+    /// The curve from this monitor to SDR: steps 1 and 2 of Report ITU-R BT.2408-9, annex 5, for a
+    /// black of 0 on both sides. hdr.hlsl does the others.
+    pub(crate) fn curve(self) -> Curve {
+        // The curve needs room above white, or the shader divides by 0. Windows' setting for white
+        // knows nothing of the monitor's peak, so there may be none. With a thousandth, the curve
+        // is a cut at white, 0.02 codes off at most [calculated 2026-12-26].
+        let source = pq(self.peak.max(1.001 * self.white));
+        let target = pq(self.white) / source;
+        let knee = from_pq((1.5 * target - 0.5) * source);
+        Curve {
+            white: (self.white / PQ_TOP) as f32,
+            knee: (knee / PQ_TOP) as f32,
+            source: source as f32,
+            target: target as f32,
+        }
+    }
+}
+
+/// [`Levels`] for the shader: the order and the types are those of `Curve` in hdr.hlsl. A
+/// brightness of 1 is [`PQ_TOP`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Curve {
+    /// SDR white's brightness.
+    white: f32,
+    /// The brightness up to which nothing changes.
+    knee: f32,
+    /// The monitor's peak in PQ.
+    source: f32,
+    /// SDR white in PQ, as a part of `source`: the annex's maxLum.
+    target: f32,
+}
+
+/// The brightest PQ can say, in nits.
+const PQ_TOP: f64 = 10_000.0;
+
+/// PQ's constants: Rec. ITU-R BT.2100-3, table 4.
+const M1: f64 = 2_610.0 / 16_384.0;
+const M2: f64 = 2_523.0 / 4_096.0 * 128.0;
+const C1: f64 = 3_424.0 / 4_096.0;
+const C2: f64 = 2_413.0 / 4_096.0 * 32.0;
+const C3: f64 = 2_392.0 / 4_096.0 * 32.0;
+
+/// A brightness from 0 to [`PQ_TOP`] in PQ, from 0 to 1: the table's EOTF turned round.
+fn pq(nits: f64) -> f64 {
+    let power = (nits / PQ_TOP).powf(M1);
+    ((C1 + C2 * power) / (1.0 + C3 * power)).powf(M2)
+}
+
+/// The brightness that PQ's `signal` stands for: the table's EOTF.
+fn from_pq(signal: f64) -> f64 {
+    let power = signal.powf(1.0 / M2);
+    PQ_TOP * ((power - C1).max(0.0) / (C2 - C3 * power)).powf(1.0 / M1)
+}
+
 /// Whether `bytes` bytes hold `rows` rows of `width` bytes that start `stride` bytes apart.
 pub(crate) fn has_room(bytes: usize, stride: usize, width: usize, rows: usize) -> bool {
     let before_the_last = rows.saturating_sub(1).checked_mul(stride);
@@ -98,7 +191,8 @@ impl<K: PartialEq, V> Kept<K, V> {
         }
     }
 
-    /// What belongs to `of`. If it isn't there, `make` makes it. Called once for each picture.
+    /// What belongs to `of`. If it isn't there, `make` makes it. Called once for each picture that
+    /// needs such a thing.
     pub(crate) fn get(
         &mut self,
         of: K,
@@ -126,6 +220,8 @@ impl<K: PartialEq, V> Kept<K, V> {
 
 #[cfg(test)]
 mod tests {
+    use kairo_core::testsig::{bt2390_eetf, pq_from_nits};
+
     use super::*;
 
     /// The picture's place as x, y, width and height, and whether it is scaled.
@@ -212,6 +308,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pq_is_the_references() {
+        for nits in [0.0, 0.01, 1.0, 80.0, 203.0, 1_000.0, 4_000.0, PQ_TOP] {
+            assert!((pq(nits) - pq_from_nits(nits)).abs() < 1e-12, "{nits}");
+            assert!((from_pq(pq(nits)) - nits).abs() < 1e-6, "{nits}");
+        }
+    }
+
+    /// Below the knee the reference leaves a brightness alone, and above it no longer.
+    #[test]
+    fn the_curve_starts_where_the_references_does() {
+        let knee = |white, peak| f64::from(Levels { white, peak }.curve().knee) * PQ_TOP;
+        for white in [80.0, 200.0, 240.0, 390.0, 1_000.0] {
+            for peak in [400.0, 1_000.0, 1_002.0, 4_000.0] {
+                if peak > white {
+                    let knee = knee(white, peak);
+                    let change = |nits| (bt2390_eetf(nits, peak, white) / nits - 1.0).abs();
+                    assert!(knee > 1.0 && knee < white, "{white} of {peak}: {knee}");
+                    assert!(change(knee * 0.999) < 1e-9, "{white} of {peak}: {knee}");
+                    assert!(change(knee * 1.01) > 1e-9, "{white} of {peak}: {knee}");
+                }
+            }
+        }
+        // docs/research/09-encode-mux-rust.md §3.5 has these.
+        let whole = |white, peak| knee(white, peak).round();
+        assert_eq!(whole(240.0, 1_000.0), 114.0);
+        assert_eq!(whole(300.0, 1_000.0), 161.0);
+        assert_eq!(whole(200.0, 800.0), 97.0);
+    }
+
+    #[test]
+    fn without_room_above_white_the_curve_is_a_cut_at_white() {
+        for (white, peak) in [(400.0, 400.000_03), (400.0, 400.0), (1_000.0, 400.0)] {
+            let curve = Levels { white, peak }.curve();
+            let knee = curve.knee / curve.white;
+            assert!((0.998..1.0).contains(&knee), "{white} of {peak}: {knee}");
+            // What the shader divides by.
+            let divisor = 1.0 - (1.5 * curve.target - 0.5);
+            assert!(divisor > 1e-4, "{white} of {peak}: {divisor}");
+        }
+    }
+
+    #[test]
+    fn a_level_that_cannot_be_right_changes_nothing_or_little() {
+        let levels = |white, peak| Levels { white, peak };
+        let known = levels(240.0, 1_500.0);
+        assert_eq!(Levels::default().with(240.0, 1_500.0), known);
+        for unknown in [0.0, -0.0, -80.0, f64::NAN, f64::INFINITY, -f64::INFINITY] {
+            assert_eq!(known.with(unknown, unknown), known);
+            assert_eq!(known.with(unknown, 800.0), levels(240.0, 800.0));
+            assert_eq!(known.with(100.0, unknown), levels(100.0, 1_500.0));
+        }
+        assert_eq!(known.with(f64::MIN_POSITIVE, 270.0), levels(80.0, 400.0));
+        assert_eq!(known.with(1e300, 1e300), levels(1_000.0, 4_000.0));
+        // What monitors have stays as it is.
+        assert_eq!(known.with(80.0, 400.0), levels(80.0, 400.0));
+        assert_eq!(known.with(480.0, 4_000.0), levels(480.0, 4_000.0));
     }
 
     #[test]
