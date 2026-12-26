@@ -200,6 +200,7 @@ jobs:
       # section 3.4). The same code on the same build must name exactly these, so a new pin that
       # changes them shows up here first.
       - name: The FFmpeg DLLs pc deploy puts beside kairo-verify.exe
+        if: matrix.part != 'build, tests'
         shell: pwsh
         run: |
           . ./tools/mac/remote/lib.ps1
