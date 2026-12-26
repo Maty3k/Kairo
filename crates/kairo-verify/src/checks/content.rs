@@ -15,6 +15,7 @@ use std::ops::ControlFlow;
 
 use serde_json::json;
 
+use super::look::{self, Watch};
 use super::source::{Excuses, Source};
 use super::window::window;
 use super::{Ctx, Finding, Outcome, Status, audio, skipped, weigh};
@@ -49,6 +50,8 @@ pub struct Decoded {
     bands: Option<Bands>,
     /// Each picture's whole patches, measured when its barcode read.
     patches: Vec<Vec<Patch>>,
+    /// The black and the still stretches of a clip that needn't show the pattern.
+    watch: Watch,
     /// Each audio track as decoded, in file order.
     pub audio: Vec<DecodedAudio>,
 }
@@ -58,6 +61,8 @@ pub struct Decoded {
 pub struct DecodedAudio {
     /// Its (L+R)/2 at 48 kHz, at most [`profile::AUDIO_MAX_SECONDS`].
     pub samples: Vec<f32>,
+    /// Its (L−R)/2, as long; empty unless it is stereo.
+    pub side: Vec<f32>,
     /// How its decode went, in sample frames.
     pub stats: Result<DecodeStats, DecodeError>,
     /// Whether it was cut at [`profile::AUDIO_MAX_SECONDS`].
@@ -66,11 +71,11 @@ pub struct DecodedAudio {
 
 /// How many unreadable pictures' band sums may wait for the barcode line. A picture is scored as
 /// soon as the next readable one shows its neighbours at most 64 frames apart, so only long or
-/// out-of-order unreadable runs wait: about 169 KB each at 1440p, 20 MB at most.
+/// out-of-order unreadable runs wait: about 215 KB each at 1440p, 26 MB at most.
 const PENDING_MAX: usize = 120;
 
 /// The checks this build runs.
-pub(crate) const RUNS: [&str; 18] = [
+pub(crate) const RUNS: [&str; 20] = [
     "decode.clean",
     "content.barcode",
     "cadence.drops_dups",
@@ -89,6 +94,8 @@ pub(crate) const RUNS: [&str; 18] = [
     "audio.tone_snr",
     "audio.routing",
     "audio.cue",
+    "content.picture",
+    "content.look",
 ];
 
 /// The audio checks.
@@ -201,6 +208,7 @@ fn decode_capped(
         pending_dropped: 0,
         bands: None,
         patches: Vec::new(),
+        watch: Watch::default(),
         audio: Vec::new(),
     };
     let mut geometry: Option<(usize, usize, Option<Geometry>)> = None;
@@ -229,6 +237,9 @@ fn decode_capped(
             previous = Some(n);
             n
         });
+        if plan.content == Content::IfPattern {
+            decoded.watch.see(index, planes);
+        }
         let sums = decoded.bands.as_ref().and_then(|b| b.sums(planes));
         let (frame_bars, patches) = match (number.and_then(|n| u64::try_from(n).ok()), sums) {
             (Some(n), Some(sums)) => (
@@ -273,14 +284,18 @@ fn decode_capped(
     });
     decoded.stats = stats;
     for (track, &(channels, packets)) in audio.iter().enumerate() {
-        // AAC gives 1,024 sample frames a packet: room for exactly those, so a 10-minute track
-        // holds 115 MB, not the 134 MB a doubling vector would reach.
-        let mut samples = Vec::with_capacity(cap.min(packets.saturating_mul(1_024)));
+        // AAC gives 1,024 sample frames a packet: room for exactly those, so 10 minutes of a
+        // track's (L+R)/2 hold 115 MB, not the 134 MB a doubling vector would reach.
+        let room = cap.min(packets.saturating_mul(1_024));
+        let mut samples = Vec::with_capacity(room);
+        let mut side = Vec::with_capacity(if channels == 2 { room } else { 0 });
         let mut truncated = false;
         let stats = decoder.audio(track, channels, &mut |chunk| {
             analyze::audio::downmix(chunk, channels, &mut samples);
+            analyze::audio::side(chunk, channels, &mut side);
             if samples.len() >= cap {
                 samples.truncate(cap);
+                side.truncate(cap);
                 truncated = true;
                 return ControlFlow::Break(());
             }
@@ -288,6 +303,7 @@ fn decode_capped(
         });
         decoded.audio.push(DecodedAudio {
             samples,
+            side,
             stats,
             truncated,
         });
@@ -561,6 +577,22 @@ fn step_error_p99(line: &Line, numbers: &[Option<i64>], timescale: u64, fps: u32
     Some(errors[rank - 1])
 }
 
+/// `content.look` on the clip's pictures and on its Mix and Game tracks, or an export's one track.
+fn needs_look(ctx: &Ctx<'_>, decoded: &Decoded, a: &Analysis) -> Outcome {
+    let seconds = |ticks: i64| ticks as f64 / a.timescale.max(1) as f64;
+    let last = ctx.samples.last().map_or(0, |s| i64::from(s.duration));
+    let end = a.pts.last().map(|t| t + last);
+    let times: Vec<f64> = a.pts.iter().copied().chain(end).map(seconds).collect();
+    let tracks: Vec<(&str, &[f32], &[f32])> = ctx
+        .audio()
+        .zip(&decoded.audio)
+        .map(|((_, t), a)| (super::tracks::title(t).unwrap_or("the sound"), a))
+        .filter(|(title, _)| decoded.audio.len() == 1 || matches!(*title, "Mix" | "Game"))
+        .map(|(title, a)| (title, a.samples.as_slice(), a.side.as_slice()))
+        .collect();
+    look::look(&decoded.watch, &times, &tracks)
+}
+
 /// The content findings, in the order of [`profile::CONTENT_CHECKS`].
 pub(crate) fn findings(
     ctx: Option<&Ctx<'_>>,
@@ -624,7 +656,16 @@ pub(crate) fn findings(
             ));
             continue;
         }
-        if plan.content == Content::IfPattern && !shows_pattern {
+        let real = plan.content == Content::IfPattern && !shows_pattern;
+        if id == "content.look" {
+            let outcome = match real {
+                true => needs_look(ctx, decoded, &analysis),
+                false => Outcome::skip("the clip shows the testbed pattern, which says more"),
+            };
+            out.push(weigh(id, outcome, mode));
+            continue;
+        }
+        if real {
             out.push(skipped(
                 id,
                 required,
@@ -708,6 +749,7 @@ fn video_check(
             Outcome::skip("the patches are HDR: hdr.curve_levels judges them")
         }
         "content.levels" | "hdr.curve_levels" => patch_levels(decoded, hdr),
+        "content.picture" => look::picture(&decoded.readings, &analysis.bars),
         _ => Outcome::skip("unknown check"),
     }
 }
@@ -738,6 +780,7 @@ fn audio_analysis<'d>(
                 .audio
                 .get(i)
                 .map_or(&[][..], |a| a.samples.as_slice()),
+            side: decoded.audio.get(i).map_or(&[][..], |a| a.side.as_slice()),
             truncated: decoded.audio.get(i).is_some_and(|a| a.truncated),
         })
         .collect();
@@ -781,11 +824,17 @@ fn audio_analysis<'d>(
         .map(|a| a.samples.len())
         .max()
         .unwrap_or(0) as f64;
-    let voice = plan
-        .voice_log
-        .as_ref()
-        .zip(clock)
-        .map(|(log, clock)| audio::voice_from_log(&super::source::voices(log), clock, longest));
+    let tone = plan.voice_log.as_ref();
+    let voice = tone.zip(clock).map(|(log, clock)| {
+        let offset = f64::from(log.header.offset_ms) / 1_000.0;
+        audio::voice_from_log(&super::source::voices(log), offset, clock, longest)
+    });
+    let played = audio::Played {
+        game,
+        voice,
+        voice_db: tone.map_or(kairo_core::testsig::BEEP_PEAK_DBFS, |log| log.header.dbfs),
+        synthetic: plan.profile == Profile::Test,
+    };
     let placeholder;
     let cue = match plan.cue.as_deref() {
         Some(cue) => cue,
@@ -794,7 +843,7 @@ fn audio_analysis<'d>(
             &placeholder
         }
     };
-    Some(audio::Audio::new(tracks, game, voice, cue))
+    Some(audio::Audio::new(tracks, played, cue))
 }
 
 /// A content check this build can't run yet: an error when it is required and the clip must

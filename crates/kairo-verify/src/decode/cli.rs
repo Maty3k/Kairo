@@ -6,13 +6,14 @@
 //!
 //! It runs, in the clip's folder so that FFmpeg's messages name the file only:
 //! `ffmpeg -v warning -nostdin -protocol_whitelist file,pipe -err_detect
-//! +crccheck+bitstream+buffer -flags2 +skip_manual -ignore_editlist 1 -c:v h264
+//! +crccheck+bitstream+buffer -flags2 +skip_manual -ignore_editlist 1 -noautorotate -c:v h264
 //! -i file:<file name> -map 0:v:0
 //! -fps_mode passthrough -enc_time_base:v demux -pix_fmt yuv420p -f yuv4mpegpipe -`, and for
 //! audio track N `… -c:a aac -i file:<file name> -map 0:a:N -f f32le -` at the track's own
 //! channel count, every decoded sample (`skip_manual`, as in the linked decoder). YUV4MPEG2
 //! states the picture size in its header, and its frames are packed
-//! yuv420p. No filter runs: it only decodes. Any line FFmpeg prints counts as a decode error,
+//! yuv420p. No filter runs, and none turns a rotated track's pictures (`-noautorotate`): it only
+//! decodes. Any line FFmpeg prints counts as a decode error,
 //! warnings included: FFmpeg reports a frame it had to conceal (the flags the linked backend
 //! reads) only as the warning `corrupt decoded frame`. The pipe keeps the clip's time base, so
 //! pictures less than a frame apart don't trip FFmpeg's warnings about its own output; that
@@ -77,7 +78,7 @@ impl Cli {
     }
 
     /// The command: the decoder `codec` forces (`-c:v h264`), then `output`.
-    fn command(&self, codec: [&str; 2], output: &[&str]) -> Result<Command, DecodeError> {
+    fn command(&self, codec: &[&str], output: &[&str]) -> Result<Command, DecodeError> {
         let name = self
             .clip
             .file_name()
@@ -116,7 +117,7 @@ impl Cli {
     /// error, and so is a failed exit; an FFmpeg that fails before giving anything didn't start.
     fn run(
         &self,
-        codec: [&str; 2],
+        codec: &[&str],
         output: &[&str],
         read: &mut ReadOutput<'_>,
     ) -> Result<DecodeStats, DecodeError> {
@@ -262,9 +263,8 @@ impl Decoder for Cli {
             "yuv4mpegpipe",
             "-",
         ];
-        self.run(["-c:v", "h264"], &output, &mut |reader| {
-            read_y4m(reader, each)
-        })
+        let codec = ["-noautorotate", "-c:v", "h264"];
+        self.run(&codec, &output, &mut |reader| read_y4m(reader, each))
     }
 
     fn audio(
@@ -275,7 +275,7 @@ impl Decoder for Cli {
     ) -> Result<DecodeStats, DecodeError> {
         let map = format!("0:a:{track}");
         let output = ["-map", map.as_str(), "-f", "f32le", "-"];
-        self.run(["-c:a", "aac"], &output, &mut |reader| {
+        self.run(&["-c:a", "aac"], &output, &mut |reader| {
             read_f32(reader, channels, each)
         })
     }

@@ -19,8 +19,8 @@ included, must fit on the monitor. --fps defaults to the monitor's rounded refre
 implies --activate, which waits until the foreground lock time-out has passed since the last
 input. --topmost keeps the window above the others without giving it focus; a notification can
 still cover it. --beep (on by default) plays a 1 kHz beep at -30 dBFS, aimed at each flash after
-frame 0, on the default playback device. The log and the ready file must not exist yet; the
-ready file's folder must be on NTFS.
+frame 0 but one in ten, on the default playback device. The log and the ready file must not exist
+yet; the ready file's folder must be on NTFS.
 Exit codes: 0 ok, 2 usage, 3 monitor not found or rate refused, 4 device or swap chain,
 5 focus or exclusive fullscreen not obtained.";
 
@@ -287,8 +287,9 @@ pub const TONE_USAGE: &str =
     "usage: kairo-tone beeps [--hz 2000] [--offset-ms 500] [--seconds S] [--dbfs -30]
                         [--run-tag 0..127] [--log FILE] [--stop-on-stdin-eof]
        kairo-tone --version | --help
-It plays a beep (100 ms, 2 ms ramps) at every whole QPC second plus --offset-ms on the default
-playback device, as its own process, and logs when each was meant to play and when it did.
+It plays a beep (100 ms, 2 ms ramps) at every whole QPC second plus --offset-ms, one in ten left
+out, on the default playback device, as its own process, and logs when each was meant to play and
+when it did.
 --dbfs is the peak level, -30 at most. --seconds defaults to 60. The log must not exist yet.
 Exit codes: 0 ok, 2 usage, 4 audio failed.";
 

@@ -95,6 +95,8 @@ pub const SDR_WHITE_PATCH: usize = 7;
 pub const BEEP_PEAK_DBFS: f64 = -30.0;
 /// Length of a beep, in ms.
 pub const BEEP_MS: u32 = 100;
+/// The game and the voice each leave out one beep in this many seconds ([`Tone::plays`]).
+pub const REST_EVERY: i64 = 10;
 /// Length of each raised-cosine ramp at a tone's ends, in ms.
 pub const BEEP_RAMP_MS: f64 = 2.0;
 /// Where in each second the placeholder cue starts in synthetic clips, in ms: 100 ms after the
@@ -1101,7 +1103,7 @@ pub fn sdr_luma(
 // Tones
 // ---------------------------------------------------------------------------------------------
 
-/// The beeps, each on its own place in every second.
+/// The beeps, each on its own place in a second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     /// 1 kHz on the second, with the flash: the testbed's own "game" sound.
@@ -1128,6 +1130,20 @@ impl Tone {
             Self::Game => 0,
             Self::Voice => 500,
             Self::Mic => 250,
+        }
+    }
+
+    /// Whether it sounds in second `second`: flash `second`'s for the game beep, the performance
+    /// counter's whole second for the voice beep, and the clip's own for all three in a synthetic
+    /// clip. The game and the voice each leave one second in [`REST_EVERY`] out, on different
+    /// seconds, so sound that is whole seconds late or early shows: a beep where none belongs, or
+    /// none where one does. A shift by a multiple of [`REST_EVERY`] seconds doesn't. Seconds 2
+    /// and 3 are inside CI's 4 s clips, and clear of flash 1, the only one a 2 s clip can time.
+    pub const fn plays(self, second: i64) -> bool {
+        match self {
+            Self::Game => second.rem_euclid(REST_EVERY) != 3,
+            Self::Voice => second.rem_euclid(REST_EVERY) != 2,
+            Self::Mic => true,
         }
     }
 }
@@ -2202,6 +2218,14 @@ mod tests {
             }
         }
         cells
+    }
+
+    #[test]
+    fn the_game_and_the_voice_each_leave_one_beep_in_ten_out() {
+        let rests = |tone: Tone| -> Vec<i64> { (-10..30).filter(|&s| !tone.plays(s)).collect() };
+        assert_eq!(rests(Tone::Game), [-7, 3, 13, 23]);
+        assert_eq!(rests(Tone::Voice), [-8, 2, 12, 22]);
+        assert!(rests(Tone::Mic).is_empty());
     }
 
     #[test]
