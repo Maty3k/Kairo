@@ -5,8 +5,9 @@
 //!
 //! Output frame k shows testbed frame N_k = ⌊k · source_hz / fps⌋ (3k from a 180 Hz testbed at
 //! 60 fps), as an ideal pacer sampling the testbed would, unless a defect changes that. Flash m
-//! is output frame m · fps, at m s, and the game beep starts at m s in its WAV: the AAC
-//! encoder's priming and the mux's held first frame then cancel (cookbook P8).
+//! is output frame m · fps, at m s, and the game beep starts at m s in its WAV, in the seconds
+//! it plays ([`Tone::plays`]): the AAC encoder's priming and the mux's held first frame then
+//! cancel (cookbook P8).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -79,9 +80,13 @@ pub enum Defect {
     BarsSparse,
     /// `unreadable`: both barcodes garbled in 5 frames from the defect frame on.
     Unreadable,
+    /// `bottom-edge`: the last [`BOTTOM_EDGE_U`] units of every frame never written.
+    BottomEdge,
     /// `av50`: every WAV starts with [`AV50_SAMPLES`] of silence and loses as many at its end,
     /// so the sound plays 50 ms after its pictures.
     Av50,
+    /// `av1000`: the same by a whole second, which only the beeps left out can show.
+    Av1000,
     /// `swap-game-voice`: the Game WAV carries the voice beeps and the Voice chat WAV the game
     /// beeps, each under its own title: a swap the container can't see (both stereo).
     SwapGameVoice,
@@ -92,6 +97,10 @@ pub enum Defect {
     Leak,
     /// `noisy`: white noise at [`NOISE_DBFS`] RMS in the Game WAV.
     Noisy,
+    /// `voice-stops`: no voice beep in the clip's second half.
+    VoiceStops,
+    /// `dead-right`: the stereo WAVs' right channel is silent.
+    DeadRight,
 }
 
 impl Defect {
@@ -99,7 +108,14 @@ impl Defect {
     pub fn is_audio(self) -> bool {
         matches!(
             self,
-            Self::Av50 | Self::SwapGameVoice | Self::Cue | Self::Leak | Self::Noisy
+            Self::Av50
+                | Self::Av1000
+                | Self::SwapGameVoice
+                | Self::Cue
+                | Self::Leak
+                | Self::Noisy
+                | Self::VoiceStops
+                | Self::DeadRight
         )
     }
 }
@@ -117,11 +133,15 @@ pub const NOISE_DBFS: f64 = -55.0;
 /// How many frames `unreadable` garbles.
 pub const UNREADABLE_FRAMES: u64 = 5;
 
+/// `bottom-edge`'s height, in units of a 1,080th of the picture's: 8 rows at 1080p, the strip a
+/// mistake between its 1,080 rows and the 1,088 H.264 codes would leave.
+pub const BOTTOM_EDGE_U: u32 = 8;
+
 impl FromStr for Defect {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        let usage = || "--defect takes drop[@K], dup[@K], judder, corrupt-bars, bars-sparse, unreadable, av50, swap-game-voice, cue, leak or noisy";
+        let usage = || "--defect takes drop[@K], dup[@K], judder, corrupt-bars, bars-sparse, unreadable, bottom-edge, av50, av1000, swap-game-voice, cue, leak, noisy, voice-stops or dead-right";
         let frame = |k: &str| k.parse::<u64>().map_err(|_| usage().to_owned());
         Ok(match text.split_once('@') {
             Some(("drop", k)) => Self::Drop(Some(frame(k)?)),
@@ -134,11 +154,15 @@ impl FromStr for Defect {
                 "corrupt-bars" => Self::CorruptBars,
                 "bars-sparse" => Self::BarsSparse,
                 "unreadable" => Self::Unreadable,
+                "bottom-edge" => Self::BottomEdge,
                 "av50" => Self::Av50,
+                "av1000" => Self::Av1000,
                 "swap-game-voice" => Self::SwapGameVoice,
                 "cue" => Self::Cue,
                 "leak" => Self::Leak,
                 "noisy" => Self::Noisy,
+                "voice-stops" => Self::VoiceStops,
+                "dead-right" => Self::DeadRight,
                 _ => return Err(usage().to_owned()),
             },
         })
@@ -156,11 +180,15 @@ impl fmt::Display for Defect {
             Self::CorruptBars => f.write_str("corrupt-bars"),
             Self::BarsSparse => f.write_str("bars-sparse"),
             Self::Unreadable => f.write_str("unreadable"),
+            Self::BottomEdge => f.write_str("bottom-edge"),
             Self::Av50 => f.write_str("av50"),
+            Self::Av1000 => f.write_str("av1000"),
             Self::SwapGameVoice => f.write_str("swap-game-voice"),
             Self::Cue => f.write_str("cue"),
             Self::Leak => f.write_str("leak"),
             Self::Noisy => f.write_str("noisy"),
+            Self::VoiceStops => f.write_str("voice-stops"),
+            Self::DeadRight => f.write_str("dead-right"),
         }
     }
 }
@@ -482,6 +510,10 @@ impl Synth {
                 garble: (at..at + UNREADABLE_FRAMES).map(|k| k as usize).collect(),
                 ..Damage::default()
             },
+            Some(Defect::BottomEdge) => Damage {
+                unwritten: (BOTTOM_EDGE_U * self.format.height).div_ceil(1_080) as usize,
+                ..Damage::default()
+            },
             _ => Damage::default(),
         }
     }
@@ -539,13 +571,14 @@ impl Synth {
         }
     }
 
-    /// Track `track`'s sounds at 48 kHz, mono (each channel carries the same): in every second
-    /// m, each beep the track carries at m s plus the beep's offset, changed by this run's audio
-    /// defect.
+    /// Track `track`'s sounds at 48 kHz, mono (each channel carries the same, but for
+    /// `dead-right`): in every second m, each beep the track carries and [`Tone::plays`] then, at
+    /// m s plus the beep's offset, changed by this run's audio defect.
     pub fn track_audio(&self, track: AudioTrack) -> SyntheticAudio {
         let rate = crate::analyze::audio::RATE;
         let late = match self.defect {
             Some(Defect::Av50) => AV50_SAMPLES as f64 / rate,
+            Some(Defect::Av1000) => 1.0,
             _ => 0.0,
         };
         let tones = match (self.defect, track) {
@@ -558,14 +591,16 @@ impl Synth {
         let mut sounds = Vec::new();
         for m in 0..self.seconds {
             let second = f64::from(m) + late;
-            for &tone in tones {
+            let stopped = self.defect == Some(Defect::VoiceStops) && 2 * m >= self.seconds;
+            let plays = |tone: Tone| tone.plays(i64::from(m)) && !(stopped && tone == Tone::Voice);
+            for &tone in tones.iter().filter(|&&tone| plays(tone)) {
                 sounds.push((beep(tone), at(second, tone.offset_ms()), 0.0));
             }
             match (self.defect, track) {
                 (Some(Defect::Cue), AudioTrack::Mix) => {
                     sounds.push((Sound::Cue, at(second, testsig::CUE_OFFSET_MS), 0.0));
                 }
-                (Some(Defect::Leak), AudioTrack::Game) => {
+                (Some(Defect::Leak), AudioTrack::Game) if plays(Tone::Voice) => {
                     let voice = Tone::Voice;
                     sounds.push((beep(voice), at(second, voice.offset_ms()), LEAK_DB));
                 }
@@ -589,8 +624,14 @@ impl Synth {
             ));
         }
         let mono = self.track_audio(track).render();
+        let right = if self.defect == Some(Defect::DeadRight) {
+            0.0
+        } else {
+            1.0
+        };
+        let gains = &[1.0, right][..usize::from(track.channels())];
         let mut out = io::BufWriter::with_capacity(1 << 20, out);
-        crate::wav::write_float(&mut out, 48_000, track.channels(), &mono)?;
+        crate::wav::write_float(&mut out, 48_000, gains, &mono)?;
         out.flush()
     }
 
@@ -761,15 +802,29 @@ mod tests {
             "corrupt-bars",
             "bars-sparse",
             "unreadable",
+            "bottom-edge",
             "av50",
+            "av1000",
             "swap-game-voice",
             "cue",
             "leak",
             "noisy",
+            "voice-stops",
+            "dead-right",
         ] {
             let defect = text.parse::<Defect>();
             assert_eq!(defect.clone().map(|d| d.to_string()), Ok(text.to_owned()));
-            let audio = ["av50", "swap-game-voice", "cue", "leak", "noisy"].contains(&text);
+            let audio = [
+                "av50",
+                "av1000",
+                "swap-game-voice",
+                "cue",
+                "leak",
+                "noisy",
+                "voice-stops",
+                "dead-right",
+            ]
+            .contains(&text);
             assert_eq!(defect.map(Defect::is_audio), Ok(audio), "{text}");
         }
         for bad in ["drop@", "drop@x", "judder@3", "av50@3", "Drop", "swap", ""] {
@@ -969,10 +1024,13 @@ mod tests {
         let good = synth(None);
         for defect in [
             Defect::Av50,
+            Defect::Av1000,
             Defect::SwapGameVoice,
             Defect::Cue,
             Defect::Leak,
             Defect::Noisy,
+            Defect::VoiceStops,
+            Defect::DeadRight,
         ] {
             let s = synth(Some(defect));
             assert!(s.check().is_ok(), "{defect}");
@@ -1234,6 +1292,13 @@ mod tests {
                 defect(Defect::Unreadable),
                 good.expect(false),
                 &["content.barcode"],
+                &[],
+            ),
+            (
+                "bottom-edge",
+                defect(Defect::BottomEdge),
+                good.expect(false),
+                &["content.picture"],
                 &[],
             ),
             (

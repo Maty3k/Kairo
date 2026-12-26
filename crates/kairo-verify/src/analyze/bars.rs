@@ -8,10 +8,12 @@
 //! any reference and both line errors follow from those sums in O(width), and the four
 //! wrong-colour references cost almost nothing. The reference is the testbed's own formula,
 //! unrounded, at the clip's pixel centres, converted to 4:2:0 with chroma co-sited with the even
-//! columns and filtered [1 2 1]/4 (README §4.5).
+//! columns and filtered [1 2 1]/4 (README §4.5). What lies outside the bands is measured beside
+//! them ([`super::rest`]).
 
-use kairo_core::testsig::{self, BARS_U, Matrix, RAMP_U, Range};
+use kairo_core::testsig::{self, BARS_U, Load, Matrix, RAMP_U, Range};
 
+use super::rest::{Black, Rest, RestSums};
 use crate::decode::Planes;
 
 /// Rows trimmed off each band's top and bottom, clear of its hard horizontal edges.
@@ -39,6 +41,7 @@ pub struct Bands {
     height: usize,
     bars: Rows,
     ramp: Rows,
+    rest: Rest,
     x_u: Vec<f64>,
 }
 
@@ -64,6 +67,7 @@ impl Bands {
             height,
             bars: rows(BARS_U)?,
             ramp: rows(RAMP_U)?,
+            rest: Rest::new(width, height)?,
             x_u: (0..width)
                 .map(|x| testsig::unit_of_pixel(x as i64, h))
                 .collect(),
@@ -91,6 +95,7 @@ impl Bands {
             bars_cr: cr(self.bars),
             ramp_cb: cb(self.ramp),
             ramp_cr: cr(self.ramp),
+            rest: self.rest.sums(planes),
         })
     }
 }
@@ -137,6 +142,7 @@ pub struct BandSums {
     bars_cr: Sums,
     ramp_cb: Sums,
     ramp_cr: Sums,
+    rest: RestSums,
 }
 
 /// A colour reference (README §6.3 `content.colour_matrix`).
@@ -299,6 +305,11 @@ pub struct FrameBars {
     pub line: f64,
     /// The largest |column mean − 128| of the ramp's Cb and Cr, in codes.
     pub ramp_chroma: f64,
+    /// The part of the background furthest from black.
+    pub black: Black,
+    /// The load texture's error in codes ([`Rest::texture`]), as `--load scroll` or `churn`
+    /// draws it, whichever fits.
+    pub texture: Option<f64>,
 }
 
 /// Scores a frame's band sums as testbed frame `frame`.
@@ -336,12 +347,17 @@ pub fn judge(bands: &Bands, sums: &BandSums, frame: u64) -> FrameBars {
             }
         }
     }
+    let texture = |load| bands.rest.texture(&sums.rest, frame, load);
     FrameBars {
         frame,
         score: nominal,
         best_other,
         line,
         ramp_chroma,
+        black: sums.rest.black,
+        texture: texture(Load::Scroll)
+            .zip(texture(Load::Churn))
+            .map(|(scroll, churn)| scroll.min(churn)),
     }
 }
 
@@ -352,10 +368,12 @@ pub fn judge_best(
     sums: &BandSums,
     candidates: impl IntoIterator<Item = u64>,
 ) -> Option<FrameBars> {
-    candidates
+    let fit = |n| (n, score(bands, sums, n, Reference::Bt709Limited).min());
+    let (best, _) = candidates
         .into_iter()
-        .map(|n| judge(bands, sums, n))
-        .max_by(|a, b| a.score.min().total_cmp(&b.score.min()))
+        .map(fit)
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(judge(bands, sums, best))
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `kairo-verify mutate`: one box-level defect in a sound clip, for the bad clips no encoder can
 //! be asked to make (docs/research/16-verify-testbed/README.md §6.1, §7.3): `moov` after the
-//! media, an edit list, a wrong or missing `colr`, a second default track, one uneven frame.
+//! media, an edit list, a wrong or missing `colr`, a second default track, one uneven frame, a
+//! turned picture.
 //!
 //! The clip must pass `container.structure`. Its `moov` is rebuilt from the box tree with every
 //! size recomputed (a 64-bit size stays 64-bit), the other top-level boxes are copied as they
@@ -16,6 +17,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 use crate::Clip;
+use crate::mp4::tracks::UPRIGHT;
 use crate::mp4::{BoxNode, Bytes, FourCc, ReadError, Source, TopBox, children_start};
 
 #[cfg(test)]
@@ -55,7 +57,12 @@ pub enum Op {
         /// How many ticks move.
         ticks: u32,
     },
+    /// The video track is shown a quarter turn round ([`QUARTER_TURN`]).
+    Rotate,
 }
+
+/// The `tkhd` matrix that turns a picture a quarter clockwise, as phones write it.
+pub(crate) const QUARTER_TURN: [u32; 9] = [0, 0x1_0000, 0, 0xFFFF_0000, 0, 0, 0, 0, 0x4000_0000];
 
 impl fmt::Display for Op {
     /// The operation as the command line writes it.
@@ -76,6 +83,7 @@ impl fmt::Display for Op {
             Self::RemoveColr => write!(f, "remove-colr"),
             Self::SetDefault(title) => write!(f, "set-default {title:?}"),
             Self::PerturbStts { sample, ticks } => write!(f, "perturb-stts {sample} {ticks}"),
+            Self::Rotate => write!(f, "rotate"),
         }
     }
 }
@@ -539,6 +547,25 @@ fn apply(op: &Op, clip: &Clip, moov: &mut Node, order: &mut Vec<usize>) -> Resul
                 stts.extend_from_slice(&count.to_be_bytes());
                 stts.extend_from_slice(&delta.to_be_bytes());
             }
+        }
+        Op::Rotate => {
+            let video = clip.video.ok_or_else(|| not_applicable("no H.264 track"))?;
+            let tkhd = moov
+                .traks_mut()
+                .nth(video)
+                .and_then(|t| t.child_mut(b"tkhd"))
+                .and_then(Node::raw_mut)
+                .ok_or_else(|| unsound("a video track without tkhd"))?;
+            // After the version and flags; version 1's 64-bit times move it 12 bytes on.
+            let at = if tkhd.first() == Some(&1) { 52 } else { 40 };
+            let bytes = |m: [u32; 9]| m.map(u32::to_be_bytes).concat();
+            let matrix = tkhd
+                .get_mut(at..at + 36)
+                .ok_or_else(|| unsound("a tkhd that ends early"))?;
+            if matrix != bytes(UPRIGHT) {
+                return Err(not_applicable("the picture is already turned"));
+            }
+            matrix.copy_from_slice(&bytes(QUARTER_TURN));
         }
     }
     Ok(())
