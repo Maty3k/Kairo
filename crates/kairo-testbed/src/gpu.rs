@@ -18,7 +18,8 @@ use kairo_window::gpu::{Gpu, LatencyWait, PresentError, back_buffer, new_factory
 use kairo_window::platform::{now_hns, qpc_to_hns};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11DeviceContext1,
+    D3D11_BIND_FLAG, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11DeviceContext1,
     ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -127,12 +128,13 @@ fn dxgi_format(format: Format) -> DXGI_FORMAT {
     }
 }
 
-/// A texture of `width` × `height` in `format` that only copies use.
-fn copy_texture(
+/// A texture of `width` × `height` in `format` for what `bind` says; 0 is for copies only.
+fn new_texture(
     device: &ID3D11Device,
     width: u32,
     height: u32,
     format: Format,
+    bind: D3D11_BIND_FLAG,
 ) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -145,7 +147,7 @@ fn copy_texture(
             Quality: 0,
         },
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: 0,
+        BindFlags: bind.0 as u32,
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
@@ -418,6 +420,9 @@ impl Drop for Chain {
     }
 }
 
+/// A texture that only copies use.
+const COPIES: D3D11_BIND_FLAG = D3D11_BIND_FLAG(0);
+
 /// The row and scratch textures, and the plan's operations.
 struct Renderer {
     rows: ID3D11Texture2D,
@@ -434,8 +439,8 @@ impl Renderer {
         format: Format,
     ) -> Result<Renderer, String> {
         Ok(Renderer {
-            rows: copy_texture(device, width, draw::ROW_TEXTURE_ROWS, format)?,
-            scratch: copy_texture(device, width, draw::scratch_rows(height), format)?,
+            rows: new_texture(device, width, draw::ROW_TEXTURE_ROWS, format, COPIES)?,
+            scratch: new_texture(device, width, draw::scratch_rows(height), format, COPIES)?,
             width,
             bytes_per_pixel: format.bytes_per_pixel() as u32,
         })
@@ -501,6 +506,68 @@ impl Renderer {
     }
 }
 
+/// The testbed's pictures without a window or a screen, for the recorder's tests.
+pub struct Canvas {
+    renderer: Renderer,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext1,
+    size: (u32, u32),
+    format: Format,
+}
+
+/// A texture to paint on ([`Canvas::blank`]).
+pub struct Painting {
+    texture: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+}
+
+impl Canvas {
+    /// For pictures of `width` × `height` in `format`, on the caller's device.
+    pub fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext1,
+        (width, height): (u32, u32),
+        format: Format,
+    ) -> Result<Canvas, String> {
+        Ok(Canvas {
+            renderer: Renderer::new(device, width, height, format)?,
+            device: device.clone(),
+            context: context.clone(),
+            size: (width, height),
+            format,
+        })
+    }
+
+    /// A texture of its size, which a shader can read as it reads a captured picture's.
+    pub fn blank(&self) -> Result<Painting, String> {
+        let (width, height) = self.size;
+        let bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        let texture = new_texture(&self.device, width, height, self.format, bind)?;
+        let mut rtv = None;
+        // SAFETY: a view of the texture just made, and an out-pointer to a local.
+        unsafe {
+            self.device
+                .CreateRenderTargetView(&texture, None, Some(&mut rtv))
+        }
+        .map_err(|e| format!("view: {e}"))?;
+        let rtv = rtv.ok_or("view: none")?;
+        Ok(Painting { texture, rtv })
+    }
+
+    /// Paints the frame `plan` was made for, at this canvas' size and format.
+    pub fn paint(&self, plan: &Plan, onto: &Painting) {
+        let Painting { texture, rtv } = onto;
+        self.renderer.draw(&self.context, texture, rtv, plan);
+    }
+}
+
+impl Painting {
+    /// The texture.
+    pub fn texture(&self) -> &ID3D11Texture2D {
+        &self.texture
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,17 +575,11 @@ mod tests {
     use kairo_window::gpu::create_device;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-        D3D11_USAGE_STAGING,
+        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
     };
 
-    fn texture(
-        device: &ID3D11Device,
-        width: u32,
-        height: u32,
-        format: Format,
-        staging: bool,
-    ) -> ID3D11Texture2D {
+    /// A texture the CPU can read.
+    fn staging(device: &ID3D11Device, width: u32, height: u32, format: Format) -> ID3D11Texture2D {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -529,21 +590,9 @@ mod tests {
                 Count: 1,
                 Quality: 0,
             },
-            Usage: if staging {
-                D3D11_USAGE_STAGING
-            } else {
-                D3D11_USAGE_DEFAULT
-            },
-            BindFlags: if staging {
-                0
-            } else {
-                D3D11_BIND_RENDER_TARGET.0 as u32
-            },
-            CPUAccessFlags: if staging {
-                D3D11_CPU_ACCESS_READ.0 as u32
-            } else {
-                0
-            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
         let mut texture = None;
@@ -555,15 +604,12 @@ mod tests {
     /// Draws `plan` on WARP into a `width` × `height` texture and reads it back.
     fn draw_on_warp(plan: &Plan, format: Format, width: u32, height: u32) -> Vec<u8> {
         let (device, context) = create_device(None, D3D_DRIVER_TYPE_WARP).unwrap();
-        let target = texture(&device, width, height, format, false);
-        let mut rtv = None;
-        // SAFETY: a view of our own texture; an out-pointer to a local.
-        unsafe { device.CreateRenderTargetView(&target, None, Some(&mut rtv)) }.unwrap();
-        let renderer = Renderer::new(&device, width, height, format).unwrap();
-        renderer.draw(&context, &target, rtv.as_ref().unwrap(), plan);
-        let staging = texture(&device, width, height, format, true);
+        let canvas = Canvas::new(&device, &context, (width, height), format).unwrap();
+        let painting = canvas.blank().unwrap();
+        canvas.paint(plan, &painting);
+        let staging = staging(&device, width, height, format);
         // SAFETY: two textures of one size and format, neither mapped.
-        unsafe { context.CopyResource(&staging, &target) };
+        unsafe { context.CopyResource(&staging, painting.texture()) };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: maps our staging texture for reading; unmapped below.
         unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.unwrap();

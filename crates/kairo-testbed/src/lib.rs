@@ -14,8 +14,9 @@
 //! (its swap chain, vblank clock, renderer and timer) are in the Windows-only `platform` and
 //! `gpu` modules, the only ones allowed `unsafe` (CLAUDE.md), and `run` ties them together. The
 //! beeps ([`beeps`]) play through `wasapi`'s safe API on an audio thread (`audio`); `voice` is
-//! `kairo-tone`'s run. The testbed never sends input, hooks anything, opens a capture device or
-//! the microphone, or touches another process (CLAUDE.md, M1:15).
+//! `kairo-tone`'s run. The recorder's tests take the pattern's pictures without a window from
+//! `Canvas`. The testbed never sends input, hooks anything, opens a capture device or the
+//! microphone, or touches another process (CLAUDE.md, M1:15).
 
 #![deny(unsafe_code)]
 
@@ -27,6 +28,8 @@ pub mod draw;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod gpu;
+#[cfg(windows)]
+pub use gpu::{Canvas, Painting};
 pub mod pace;
 #[cfg(windows)]
 #[allow(unsafe_code)]
