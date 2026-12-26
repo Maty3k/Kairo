@@ -301,6 +301,10 @@ EXAMPLES = {
         CreateProcessWithLogonW(name, None, password, flags, exe, None, flags, None, None, &s, &mut i)?;
         CreateProcessWithTokenW(token, flags, exe, None, flags, None, None, &s, &mut i)?;
         let task: IUnknown = CoGetObject(w!("Elevation:Administrator!new:{...}"), None)?;
+        MkParseDisplayName(&context, w!("Elevation:Administrator!new:{...}"), &mut eaten, &mut moniker)?;
+        let task: IUnknown = BindMoniker(&moniker, 0)?;
+        CoGetInstanceFromFile(None, Some(&class), None, CLSCTX_ALL, STGM_READ, file, &mut wanted)?;
+        CoGetInstanceFromIStorage(None, Some(&class), None, CLSCTX_ALL, &storage, &mut wanted)?;
         run(&["schtasks", "/create", "/tn", "Kairo", "/rl", "HIGHEST"]);
         principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST)?;
         embed_manifest(new_manifest("Kairo").ui_access(true))?;
