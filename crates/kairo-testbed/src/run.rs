@@ -203,7 +203,7 @@ impl Log {
 /// but not yet logged.
 struct Beeps {
     audio: Option<Audio>,
-    /// Beep m is aimed at flash frame N_f = F·m, from m = 1.
+    /// Beep m is aimed at flash frame N_f = F·m, from m = 1, one in ten left out.
     next: u64,
     order: InOrder,
 }
@@ -605,11 +605,16 @@ impl Ctx<'_> {
     /// Hands the audio stream each flash's beep once the flash's predicted display time is
     /// within [`LEAD_HNS`], and logs what the stream reports. A flash that has gone by is
     /// handed over anyway, so the stream reports its beep unplayed and the next ones still
-    /// come; none is aimed to end after `end`, the run's end once known.
+    /// come; none is aimed to end after `end`, the run's end once known. The flashes the schedule
+    /// leaves silent ([`Tone::plays`]) get neither a beep nor a log line.
     fn aim_beeps(&mut self, now: i64, end: Option<i64>, predict: impl Fn(u64) -> Option<i64>) {
         if let Some(audio) = &self.beeps.audio {
             let flash_rate = u64::from(self.options.nominal_fps);
             loop {
+                if !Tone::Game.plays(self.beeps.next as i64) {
+                    self.beeps.next += 1;
+                    continue;
+                }
                 let flash = self.beeps.next * flash_rate;
                 let Some(target_hns) = predict(flash) else {
                     break;
