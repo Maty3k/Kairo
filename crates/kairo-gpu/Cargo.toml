@@ -17,6 +17,7 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Direct3D_Fxc",  # D3DCompile
     "Win32_Graphics_Direct3D11",    # textures, views, shaders, the draws
     "Win32_Graphics_Dxgi_Common",   # the textures' formats
+    "Win32_Security",               # CreateEventW's attributes
     "Win32_System_Kernel",          # the list that a CRITICAL_SECTION is in
     "Win32_System_Threading",       # the critical section
 ] }
