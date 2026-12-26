@@ -5,7 +5,9 @@
 # Windows code M1's instruments share, research 17 §3.1), kairo-harness, kairo-testbed
 # (testbed.exe), kairo-capture (the engine's Windows.Graphics.Capture module and
 # kairo-wgc-probe.exe) and kairo-probes (M1's other probes:
-# kairo-hotkey-probe.exe today).
+# kairo-hotkey-probe.exe today). M3's recorder (docs/milestones/M3.md): kairo-pipe (the engine's named
+# pipe), kairo-gpu (a captured picture to NV12), kairo-encode (every call into FFmpeg), kairo-audio
+# (WASAPI) and kairo-engine, which joins them.
 # The research prototypes under docs/research/prototypes/ are standalone and not members.
 
 [workspace]
@@ -24,6 +26,11 @@ members = [
     "crates/kairo-testbed",
     "crates/kairo-capture",
     "crates/kairo-probes",
+    "crates/kairo-pipe",
+    "crates/kairo-gpu",
+    "crates/kairo-encode",
+    "crates/kairo-audio",
+    "crates/kairo-engine",
 ]
 
 [workspace.package]
@@ -43,6 +50,12 @@ kairo-rpc = { path = "crates/kairo-rpc" }
 kairo-window = { path = "crates/kairo-window" }
 kairo-testbed = { path = "crates/kairo-testbed" }
 kairo-capture = { path = "crates/kairo-capture" }
+kairo-pipe = { path = "crates/kairo-pipe" }
+kairo-gpu = { path = "crates/kairo-gpu" }
+kairo-encode = { path = "crates/kairo-encode" }
+kairo-audio = { path = "crates/kairo-audio" }
+# Without its dev-tools, which start an FFmpeg and never ship.
+kairo-verify = { path = "crates/kairo-verify", default-features = false }
 # serde and serde_json: moved on 2026-12-25, when 1.0.229 was yanked and serde_json below 1.0.157 had
 # three advisories (RUSTSEC-2026-0649, -0650 and -0659).
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -52,6 +65,15 @@ windows = "=0.62.2"
 # WASAPI for the testbed's beeps and kairo-tone (research 16 §4.7, §5), on windows =0.62.2.
 # Checked on crates.io on 2026-11-01: MIT.
 wasapi = "=0.26.0"
+# FFmpeg, for kairo-verify's linked decoder and kairo-encode, on Windows only. Only avcodec and
+# avformat (with avutil), so that feature unification can't add avdevice, avfilter, swresample or
+# swscale. Their licence is ADR-0002's. Checked on crates.io on 2026-11-01.
+ffmpeg-next = { version = "=9.0.0", default-features = false, features = ["codec", "format"] }
+ffmpeg-sys-next = { version = "=9.0.1", default-features = false, features = ["avcodec", "avformat"] }
+# The engine's named pipe, for kairo-pipe only: one blocking handle can't send news while it waits
+# for a call. Not 1.54: 1.54.0 was yanked for its timers, and 1.54.2 still has a Mutex that can hang
+# (tokio issue 8772). Checked on crates.io on 2026-12-26: MIT.
+tokio = "=1.53.4"
 # Audio resampling for kairo-core's SourceAligner (research 10 §5.4). Without default features
 # it leaves out the FFT resampler and its realfft and num-complex dependencies. Checked on
 # crates.io on 2026-10-24: MIT OR Apache-2.0.

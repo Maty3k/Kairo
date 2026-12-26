@@ -1,0 +1,27 @@
+[package]
+name = "kairo-encode"
+description = "Every call Kairo's recorder makes into FFmpeg: H.264, AAC and the MP4 file (M3, cookbook §4)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kairo-core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+ffmpeg-next = { workspace = true }
+ffmpeg-sys-next = { workspace = true }
+kairo-gpu = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D11", # the textures that FFmpeg's frames are
+] }
+
+# Its tests judge what comes out with the clip checker, whose test pictures and sound they also use.
+[target.'cfg(windows)'.dev-dependencies]
+kairo-verify = { workspace = true }
+
+[lints]
+workspace = true

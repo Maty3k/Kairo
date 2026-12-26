@@ -1,0 +1,46 @@
+[package]
+name = "kairo-engine"
+description = "Kairo's recorder: it keeps the last minutes of a game in memory and saves a clip when a key is pressed (M3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kairo-audio = { workspace = true }
+kairo-capture = { workspace = true }
+kairo-core = { workspace = true }
+kairo-encode = { workspace = true }
+kairo-gpu = { workspace = true }
+kairo-pipe = { workspace = true }
+kairo-rpc = { workspace = true }
+kairo-verify = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+kairo-display = { workspace = true }
+kairo-window = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",                # handles, HWND, messages' parameters, error codes
+    "Win32_Graphics_Direct3D11",       # the captured pictures' textures
+    "Win32_Graphics_Gdi",              # the monitor a window is on; WNDCLASSW needs it
+    "Win32_Security",                  # the attributes of the mutex and the events
+    "Win32_System_LibraryLoader",      # GetModuleHandleW
+    "Win32_System_Power",              # the screens going off and on
+    "Win32_System_RemoteDesktop",      # the PC locked and unlocked
+    "Win32_System_Shutdown",           # holds off Windows' end while a clip is written
+    "Win32_System_SystemServices",     # the names of those power events
+    "Win32_System_Threading",          # one engine at a time, waits, the saver's priority
+    "Win32_UI_Input_KeyboardAndMouse", # RegisterHotKey
+    "Win32_UI_WindowsAndMessaging",    # the hidden window and its messages, the window in front
+] }
+
+# The testbed draws the pictures that its tests record.
+[target.'cfg(windows)'.dev-dependencies]
+kairo-testbed = { workspace = true }
+
+[lints]
+workspace = true

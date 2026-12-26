@@ -1,6 +1,6 @@
 # ADR-0003: Five-minute clips, the recorder first, and an exit rule that asks
 
-- **Status:** Accepted
+- **Status:** Accepted. Decision 42 in [PLAN §8](../PLAN.md#8-decision-log-and-open-questions) relaxed item 1 on 2026-12-26: the recorder may be built before the measurements
 - **Date:** 2026-12-25
 - **Decided by:** the owner (decisions 38 to 41 in [PLAN §8](../PLAN.md#8-decision-log-and-open-questions)); written up by Claude Code
 - **Supersedes:** the length in item 5 of [ADR-0001](0001-architecture-and-stack.md), and the last step of its exit rule

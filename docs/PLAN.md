@@ -295,8 +295,10 @@ Nothing else: no analytics, remote fonts or lookups. WebView2 keeps wry's defaul
 
 ```
 Kairo/ (public, GPL-3.0)  CLAUDE.md LICENSE SECURITY.md PRIVACY.md CHANGELOG.md THIRD_PARTY_NOTICES.md SETUP.md
-├─ crates/  kairo-core (pure logic) · kairo-rpc · kairo-engine · kairo-net · kairo-cli · kairo-mock-engine
-│           kairo-verify · kairo-testbed · kairo-loadgen · kairo-capture · kairo-probes · kairo-devrun
+├─ crates/  kairo-core (pure logic) · kairo-rpc · kairo-net · kairo-cli · kairo-mock-engine
+│           kairo-engine and its parts: kairo-capture · kairo-gpu · kairo-encode · kairo-audio · kairo-pipe
+│           kairo-verify · kairo-testbed · kairo-loadgen · kairo-harness · kairo-probes · kairo-devrun
+│           kairo-window · kairo-display (Windows code that several of them share)
 ├─ apps/ui/  Tauri 2 (src-tauri: engine client, kairo-media, clipboard, drag) + React/TS
 ├─ locales/ · data/{games,known-bad-drivers}.json · tools/{mac,pc}/ · .claude/commands/
 └─ docs/  PLAN.md (this plan) · research/ (00–13, 15–17, prototypes/) · adr/ · spikes/ · milestones/
@@ -308,7 +310,7 @@ Languages: Rust (engine, UI shell, tools), TypeScript/React (UI), HLSL (runtime-
 | Area | Pins (research 08–13; others: pin at implementation time) |
 |---|---|
 | Toolchain | Rust 1.99.1, cargo-xwin 0.23.1, Node 24.22.1 LTS, PowerShell 7.6.7, PresentMon 2.6.0 |
-| Engine | `windows` =0.62.2; `ffmpeg-next` =9.0.0 + `ffmpeg-sys-next` =9.0.1 over FFmpeg 9.0.2 LGPL (dev PC: BtbN `n9.0.2-17-g2a571b6068`, the 2026-09-30 month-end build; distributed: Kairo's own build, §3.3); `wasapi` =0.26.0; `rubato` =5.0.1; `tray-icon` 0.26.1; `tokio` 1.54.0; `ts-rs` 12.0.1; `schemars` 1.2.3; `rusqlite` 0.40.2; `steamlocate` 2.1.1; `sentry` 0.49.3; `crash-handler` 0.8.1; `minidumper` 0.11.0; `minisign-verify` (pin at implementation time) |
+| Engine | `windows` =0.62.2; `ffmpeg-next` =9.0.0 + `ffmpeg-sys-next` =9.0.1 over FFmpeg 9.0.2 LGPL (dev PC: BtbN `n9.0.2-17-g2a571b6068`, the 2026-09-30 month-end build; distributed: Kairo's own build, §3.3); `wasapi` =0.26.0; `rubato` =5.0.1; `tray-icon` 0.26.1; `tokio` =1.53.4; `ts-rs` 12.0.1; `schemars` 1.2.3; `rusqlite` 0.40.2; `steamlocate` 2.1.1; `sentry` 0.49.3; `crash-handler` 0.8.1; `minidumper` 0.11.0; `minisign-verify` (pin at implementation time) |
 | UI | `tauri` =2.12.5 + `tauri-build` =2.7.4 (reviewed in M0, P20) + single-instance 2.5.4, drag 2.1.1 (Mac mock only); React 19.3.1; Vite 8.3.5; TypeScript 6.0.3; Tailwind 4.3.3; TanStack Query/Virtual; wavesurfer.js 8.0.3; i18next 26.5.4; Vitest 5.0.5; WebdriverIO 9.32.0 |
 | Later / C# exit | GameInput 4.0.302; Velopack 1.2.161; Laravel 13.x · .NET 10 NativeAOT, CsWinRT 2.3.1, CsWin32 0.3.366, Vortice 3.8.3, NAudio 3.3.0, FFmpeg.AutoGen 9.0.1.1, StreamJsonRpc 2.26.150 |
 | Not used | `windows-capture`, `global-hotkey`, `auto-launch`, the `interprocess` client, `sentry-rust-minidump`, `tauri-plugin-updater` (updates live in control), Video.js, ADLX (licence unchecked) |
@@ -422,7 +424,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 
 ### M2 · Reality check: spikes on the PC (M)
 
-**Goal.** Measure what could stop Kairo being a daily driver here. SP1's quick look, SP2 and SP5 block M3; the rest run alongside M3–M4.
+**Goal.** Measure what could stop Kairo being a daily driver here. SP1's quick look, SP2 and SP5 come before M3's gate and its 14 days, and the recorder's code may be written before them (decision 42); the rest run alongside M3–M4.
 **Deliverables.** SP1–SP11 raw CSVs and clips in `.dogfood/`; `docs/spikes/M2-report.md`; one ADR per decided setting, incl. "AMD defaults (research 13)".
 
 | Spike | Method | Pass gate [proposed] | If it fails |
@@ -663,6 +665,7 @@ Sizes are relative (S < M < L < XL). No dates: a milestone closes when its gate 
 | 39 | The C# exit rule stops and asks you; nothing switches by itself | Replaces the last step of row 26; row 37's counting stays; decided 2026-12-25, ADR-0003 |
 | 40 | Clips of at least 5 minutes | Version 1 goes up to 5 minutes, from memory: ≈1 GB at Recommended quality, up to 1.5 GB in heavy scenes. Longer needs v1.1's disk buffer; decided 2026-12-25, ADR-0003 |
 | 41 | An idea to keep: letting people connect their own cloud storage, such as Google Drive, for their clips | In the backlog (§1.3); 2026-12-25 |
+| 42 | The recorder is built before SP1's quick look, SP2 and SP5 have run | Relaxes row 38. The code takes today's values for the capture interval, window or monitor, and the default key; a measurement that fails changes those, or adds desktop duplication. M3 itself opens, and its 14 days begin, when the three are done and you say "go"; the days before are logged and count as before; decided 2026-12-26, [M3](milestones/M3.md) |
 
 **Plan proposals** (veto any at a gate): instruments before spikes (except those decision 38 moved); HDR → SDR before M4's trials; the buffer kept for 60 s after a game closes; switchover before the library app; control/media split; engine-owned updates; 2-minute key on by default; Alt+F11 Flag key; press detector in dev/beta; "Natural" HDR curve pending SP3; `bf=0`, no edit lists; Discord target 18,000,000 bytes; pop-up rules; permanent identifier `io.github.maty3k.kairo`; voice-free share copies; no outside code until GPL vs Store is settled.
 
@@ -736,7 +739,8 @@ Any anti-cheat warning = P0: stop, remove the mechanism, report.
 Every working day on Rust capture/encode/audio code counts from the first wgc-probe commit; exclude a day only if
 the PC was unavailable or the blocker reproduces with the FFmpeg CLI or a C++ sample, logged that day with evidence.
 7 counted days or 14 calendar days after M3 starts → stop engine work and ask the owner, with evidence and a
-recommendation, whether to keep Rust or switch to C#. Never switch without their answer.
+recommendation, whether to keep Rust or switch to C#. Never switch without their answer. M3 starts when SP1's quick
+look, SP2 and SP5 are done and the owner says "go" (decision 42).
 
 ## Owner and git
 Plain language; questions come with a recommendation. Ask before spending, publishing, UAC prompts, logins,

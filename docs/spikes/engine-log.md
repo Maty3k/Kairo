@@ -3,7 +3,7 @@
 The exit rule's public log ([M1, "The exit-rule clock"](../milestones/M1.md#the-exit-rule-clock); decisions 26, 37 and 39). Claude keeps it and adds a row for every engine day. It holds aggregates only. When the PC was free comes from the owner's activity, so here it is only a yes or a no; the hours and any raw output stay in `.dogfood/`.
 
 - **First `wgc-probe` commit:** 2026-12-26, just after midnight. The clock starts here (a squash merge hides the commit's own date).
-- **M3's start:** not yet.
+- **M3's start:** not yet: it waits for three measurements on the PC and the owner's "go" (decision 42). Its code is being written since 2026-12-26, and those days are logged here like the others.
 - **Counted days:** 0 of 7.
 
 ## Days
