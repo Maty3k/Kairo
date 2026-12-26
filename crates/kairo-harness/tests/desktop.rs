@@ -117,7 +117,7 @@ fn sweep_prints_a_row_for_each_capture_and_a_last_line() {
     fs::remove_dir_all(&folder).unwrap();
 }
 
-/// The OLED takes no other verb, and neither starts anything there.
+/// The OLED takes only `probe` and `sweep`; these two start nothing there.
 #[test]
 fn the_oled_is_refused_by_run_and_corpus() {
     let Some((monitor, logs)) = desktop() else {

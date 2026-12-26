@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The testbed on Windows, for `run`, `probe` and `sweep` (docs/research/16-verify-testbed/README.md §8.3,
-//! phases 0, 1, 2 and 4): the monitor it can run on, its start in the run folder, its ready file
-//! and log checked, its warm-up, its stop, and what its end was. It is killed and reaped if it is
-//! dropped while it runs.
+//! The testbed on Windows, for `run`, `probe` and `sweep`
+//! (docs/research/16-verify-testbed/README.md §8.3, phases 0, 1, 2 and 4): the monitor it can run
+//! on, its start in the run folder, its ready file and log checked, its warm-up, its stop, and what
+//! its end was. It is killed and reaped if it is dropped while it runs.
 
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};

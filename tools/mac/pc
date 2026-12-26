@@ -1642,8 +1642,8 @@ harness_corpus() {
 # --- harness probe -------------------------------------------------------------------------
 # Gate 3's traces (research 16 README section 8.7): one hidden job runs "kairo-harness probe", which
 # shows the testbed's motion pattern on the monitor, has kairo-wgc-probe trace it, replays the trace
-# against the probe's own summary and keeps the probe's capability report. This is the one verb the
-# OLED takes: there kairo-harness ends the pattern after 600 s, and nothing is covered; for another
+# against the probe's own summary and keeps the probe's capability report. The OLED takes only this
+# and sweep: there kairo-harness ends the pattern after 600 s, and nothing is covered; for another
 # monitor's run the OLED gets its cover, as for a capture. The reports and the whole trace come back
 # into .dogfood/harness/<stamp>/: they name the owner's screens and graphics card, so this terminal
 # gets counts and verdicts only.

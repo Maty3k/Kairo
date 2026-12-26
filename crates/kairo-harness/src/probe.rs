@@ -7,8 +7,8 @@
 //! caps` says what the PC can do, also after a trace that failed. Then the harness replays the
 //! trace through kairo-core's pacer and compares it with what the probe counted live.
 //!
-//! This is the only verb the OLED takes. The motion pattern is the one picture this verb ever asks
-//! for, on any monitor, and on the OLED it is gone after 600 s, warm-up included
+//! The OLED takes this verb and `sweep`, no other. The motion pattern is the one picture the two
+//! ever ask for, on any monitor, and on the OLED it is gone after 600 s, warm-up included
 //! (`crate::testbed::args`).
 //!
 //! The outputs: `probe.trace`, its summary `probe.json`, the capability report `caps.json` and

@@ -144,9 +144,9 @@ fn program_name(cmd: &[String]) -> &str {
 }
 
 /// Jobs whose old logs are pruned, by id prefix, with how many earlier ones to keep: builds,
-/// `pc cli` calls, harness runs, corpus runs, probe runs and sweeps (tools/mac/remote/build.ps1,
-/// cli.ps1 and `pc harness` name them `<prefix><UTC>`, so their ids sort by time). Only ids with a
-/// digit after the prefix count, so `harness-displays` is never pruned. The elevated side never deletes
+/// `pc cli` calls and each kind of harness run (tools/mac/remote/build.ps1, cli.ps1 and
+/// `pc harness` name them `<prefix><UTC>`, so their ids sort by time). Only ids with a digit after
+/// the prefix count, so `harness-displays` is never pruned. The elevated side never deletes
 /// anything in the logs folder, which the owner's account can write (M1 contract, Builds), so this
 /// owner-side process does.
 const PRUNED: [(&str, usize); 6] = [

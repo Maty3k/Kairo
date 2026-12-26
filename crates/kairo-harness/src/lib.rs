@@ -8,12 +8,14 @@
 //! FFmpeg into AMF, stops it, has `kairo-verify` judge the clip, and writes `harness.json`, all in
 //! a new folder in `C:\kairo\logs`. `corpus` is gate 1's PC corpus: `kairo-verify` builds it with
 //! AMF on the monitor's adapter and judges it, ffprobe cross-checking the parser, and the harness
-//! reads the AMF sessions back and writes `harness.json`, in a folder of its own. The command
-//! lines, the FFmpeg arguments, the checks of FFmpeg's log and the testbed's ready file and
-//! warm-up, the expect file, the read-back tables, the reports, the phases' limits and pruning
-//! are pure and tested everywhere; the Windows calls are in the `platform` module, the only one
-//! allowed `unsafe` (CLAUDE.md), and `run` and `corpus_run` tie them together. It never opens
-//! another process, sends input or touches a game (CLAUDE.md, M1:15).
+//! reads the AMF sessions back and writes `harness.json`, in a folder of its own. `probe` (gate 3)
+//! and `sweep` (SP2) have `kairo-wgc-probe` trace the testbed's motion pattern on either monitor,
+//! once or at one delivery interval after the other. The command lines, the FFmpeg arguments, the
+//! checks of FFmpeg's log and the testbed's ready file and warm-up, the expect file, the read-back
+//! tables, the reports and verdicts, the phases' limits and pruning are pure and tested everywhere;
+//! the Windows calls are in the `platform` module, the only one allowed `unsafe` (CLAUDE.md), and
+//! `run` and the `*_run` modules tie them together. It never opens another process, sends input or
+//! touches a game (CLAUDE.md, M1:15).
 
 #![deny(unsafe_code)]
 

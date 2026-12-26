@@ -6,12 +6,13 @@
 //! last on the testbed's window. Everything is in a new folder `C:\kairo\logs\sweep-<stamp>\` (the
 //! newest 5 kept); its `harness.json` holds what each kairo-wgc-probe printed, too.
 //!
-//! [`CaptureFacts::judge`] holds each trace against PLAN's gate: at least 99.5% fresh ticks; a cadence whose p99
-//! is at most one refresh period off a tick; at most 0.5% repeated or skipped; under 1% of a core in
-//! WGC's callback; no yellow border. It judges the live numbers: those of the replay at the live
-//! ticks' phase, which `probe::check` has compared with the probe's own counts. Where the ticks fall
-//! between two refreshes is chance, though, and a recorder will meet every case. So the report adds
-//! what the trace gives at 8 phases, and the same at 120 fps. Neither changes a verdict.
+//! [`CaptureFacts::judge`] holds each trace against PLAN's gate: at least 99.5% fresh ticks; a
+//! cadence whose p99 is at most one refresh period off a tick; at most 0.5% repeated or skipped;
+//! under 1% of a core in WGC's callback; no yellow border. It judges the live numbers: those of the
+//! replay at the live ticks' phase, which `probe::check` has compared with the probe's own counts.
+//! Where the ticks fall between two refreshes is chance, though, and a recorder will meet every
+//! case. So the report adds what the trace gives at 8 phases, and the same at 120 fps. Neither
+//! changes a verdict.
 //!
 //! **The p99's tolerance.** Timestamps are whole counts of 100 ns, so a step between two of them is
 //! wrong by less than one, and a cadence exactly on the limit measures up to 100 ns above it.
