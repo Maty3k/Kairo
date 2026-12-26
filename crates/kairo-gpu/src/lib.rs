@@ -4,8 +4,8 @@
 //!
 //! - [`lock`] (Windows): [`lock::GpuLock`], which FFmpeg takes too.
 //! - [`nv12`] (Windows): where a converted picture goes, a texture on the card or memory.
-//! - `convert` (Windows, PR 3): the converter, with its shaders in `nv12.hlsl`.
-//! - `selftest` (Windows, PR 3): whether this card can draw into an NV12 texture.
+//! - `convert` (Windows): the converter, with its shaders in `nv12.hlsl` and `hdr.hlsl`.
+//! - `selftest` (Windows): whether this card can draw into an NV12 texture.
 //!
 //! The device and a picture's shape are `kairo-capture`'s. Every shader is Kairo's own, written
 //! from the published formulas: none comes from OBS (CLAUDE.md; docs/PLAN.md, decision 32).
