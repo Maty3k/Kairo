@@ -117,7 +117,7 @@ Each item gives the decision, then the reason and its sources. **Conflict** mark
    - With F = 180 on a real 179.96 Hz panel the grids drift 0.22 ms/s, so the beeps first overlap after about 30 min. The detectors tolerate an overlap (signals.md §3.1), and a real clip's voice windows come from detections or the voice log, never from the flash schedule (§6.3).
    - Log-free A/V then knows each flash's exact frame number (N_f = F·m); a QPC-grid flash wouldn't.
    - Beeps last 100 ms (80 ms of steady tone for SNR).
-   - **One beep in ten is left out:** the game's in every second whose number ends in 3 (flash m = 3, 13, …, though the flash still shows), the voice's in every QPC second whose number ends in 2 (`testsig::Tone::plays`). Beeps all sound alike, so with one in every second, sound that was whole seconds late or early passed. The pattern repeats after 10 s, so a shift of exactly 10 s still does.
+   - **One beep in ten is left out:** the game's in every second whose number ends in 3 (flash m = 3, 13, …, though the flash still shows), the voice's in every QPC second whose number ends in 2 (`testsig::Tone::plays`). Beeps all sound alike, so with one in every second, sound that was whole seconds late or early passed. The pattern repeats after 10 s, so a shift by 10 s or a multiple of it still does.
    - **Conflict:** the architecture note used 50 ms bursts and a corner flash that a 9:16 crop removes.
 9. **The QPC log is UTF-8 text in `trace.rs`'s style**: a version line, then one record per line, each written in one piece (core/trace.rs:1–23, M1:83). Times are absolute QPC in 100 ns (core/timeline.rs:88), so the testbed and `kairo-tone` share a clock without IPC.
    - **Conflict:** requirements and architecture proposed JSON Lines. Text is about 2.5× smaller at 360 fps and reuses the trace parser pattern.
@@ -995,7 +995,7 @@ Branches follow `m1/<slug>`; Conventional Commits with DCO; squash after CI (CL:
    - Until you answer, everything (gate 2 included) runs only while you're home, have said "the PC is free", and stay off the keyboard and mouse.
 2. **One attended window of about 40 minutes**, at a time of your choosing (or two shorter ones, if the testbed is ready well before the harness). In it: the first AMF recording test, gate 1's PC confirmation, the testbed's checks on the 180 Hz screen (exclusive fullscreen included), and gate 2.
    - You say "go" in chat and step away from the keyboard and mouse. Claude then starts each job straight away, which needs your OK for that session, so your screens are still on. Any touch of keyboard or mouse stops the running job.
-   - You'll see test patterns on the 180 Hz screen and hear quiet beeps (−30 dBFS) every second.
+   - You'll see test patterns on the 180 Hz screen and hear quiet beeps (−30 dBFS) almost every second; the gaps are part of the test.
    - The exclusive-fullscreen check waits about 4 minutes after your last touch, because only then does Windows let a program come to the front by itself. If Windows still refuses, Claude asks you to click the test window once; that one job doesn't stop on your click.
    - Instant Replay: recommendation: leave it on. Claude records whether it is using the encoder during the jobs and never changes AMD's settings. Say if you'd rather switch it off for that half hour.
    - Recommendation: yes, any evening that suits you.
