@@ -229,7 +229,7 @@ pub(crate) fn desktop() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kairo_window::platform::{CaptureExclusion, Cover, Frame, Window};
+    use kairo_window::platform::{CaptureExclusion, Cover};
 
     #[test]
     fn only_shown_windows_above_and_over_it_count() {
@@ -250,8 +250,9 @@ mod tests {
             right: d.left + x + 200,
             bottom: d.top + 200,
         };
-        // Covers, since Windows puts each new one on top. It doesn't always lift a window that is there
-        // already: not while another program's is in front, unless this one may take the front.
+        // Covers, which are topmost from the start. While another program's window is in front, Windows
+        // lets a program make a window topmost only in its first half minute; later `Window::keep_on_top`
+        // still says yes, and the window stays where it is (GitHub's Windows machine, 2026-12-26).
         let show = |x: i32| Cover::show(square(x), CaptureExclusion::Off).unwrap();
         let look = || {
             let window = show(0);
@@ -276,79 +277,6 @@ mod tests {
         assert!(right, "{seen:?}");
         let gone = show(0).hwnd();
         assert_eq!(windows_over(gone), None, "gone");
-    }
-
-    /// What lies over `window`: class, extended style, place and program.
-    fn who_is_over(window: isize) -> Vec<String> {
-        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetClassNameW, GetWindowLongW};
-        let own = place(HWND(window as *mut _)).unwrap();
-        let mut found = Vec::new();
-        let mut at = HWND(window as *mut _);
-        while let Ok(above) = unsafe { GetWindow(at, GW_HWNDPREV) } {
-            at = above;
-            let Some(r) = place(above).filter(|r| shown(above) && overlap(own, *r)) else {
-                continue;
-            };
-            let mut class = [0_u16; 128];
-            let len = unsafe { GetClassNameW(above, &mut class) }.max(0) as usize;
-            let style = unsafe { GetWindowLongW(above, GWL_EXSTYLE) };
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(above, Some(&raw mut pid)) };
-            let mut image = String::new();
-            let _ = each_process(|id, name| if id == pid { image = name.to_owned() });
-            let class = String::from_utf16_lossy(&class[..len]);
-            found.push(format!("{class} {style:#x} {},{},{},{} {image}", r.left, r.top, r.right, r.bottom));
-        }
-        found
-    }
-
-    #[test]
-    fn zz_diagnose() {
-        use kairo_window::platform::{foreground_lock_timeout_ms, idle_ms};
-        let _alone = desktop();
-        kairo_display::make_dpi_aware();
-        let d = kairo_display::targets().unwrap().first().unwrap().rect;
-        let square = |x: i32| Rect {
-            left: d.left + x,
-            top: d.top,
-            right: d.left + x + 200,
-            bottom: d.top + 200,
-        };
-        let start = std::time::Instant::now();
-        let long: u64 = std::env::var("DIAG_S").unwrap().parse().unwrap();
-        while start.elapsed().as_secs() < long {
-            let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount() } / 1000;
-            let (idle, lock) = (idle_ms() / 1000, foreground_lock_timeout_ms() / 1000);
-            let mut image = String::new();
-            if let Some(f) = front() {
-                let _ = each_process(|id, name| if id == f.pid { image = name.to_owned() });
-            }
-            let window = Window::create("KairoHarnessTest", "t", Frame::Popup, d.left, d.top, 200, 200).unwrap();
-            window.show(false);
-            let count = || windows_over(window.hwnd()).map_or(-1, |n| n as i64);
-            let plain = count();
-            assert!(window.keep_on_top());
-            let before = count();
-            let first = who_is_over(window.hwnd());
-            let beside = Cover::show(square(200), CaptureExclusion::Off).unwrap();
-            let with_beside = count();
-            let over = Cover::show(square(199), CaptureExclusion::Off).unwrap();
-            let with_over = count();
-            let overs_own = windows_over(over.hwnd());
-            let raised = window.keep_on_top();
-            let style = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(HWND(window.hwnd() as *mut _), windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE) };
-            let back = count();
-            let last = who_is_over(window.hwnd());
-            drop(over);
-            let gone = count();
-            drop(beside);
-            eprintln!(
-                "DIAG process {} s, own style {style:#x}, up {up} s, idle {idle} s, lock {lock} s, front [{image}]: shown {plain}, sequence {before} {with_beside} {with_over} {back} (raised {raised}), over's own {overs_own:?}, over gone {gone}; first {first:?}; last {last:?}",
-                start.elapsed().as_secs()
-            );
-            drop(window);
-            std::thread::sleep(std::time::Duration::from_secs(5));
-        }
     }
 
     #[test]
