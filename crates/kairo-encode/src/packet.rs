@@ -10,25 +10,21 @@ use ffmpeg_next as ffmpeg;
 use kairo_core::ring;
 
 /// Bytes FFmpeg adds behind every packet's data (`AV_INPUT_BUFFER_PADDING_SIZE`).
-#[cfg_attr(not(test), expect(dead_code, reason = "M3's PRs 4 and 5 use it"))]
 const PADDING: usize = ffmpeg_sys_next::AV_INPUT_BUFFER_PADDING_SIZE as usize;
 
 /// An encoded packet. A clone shares its bytes, so a clip can be taken out of the ring by adding
 /// references.
 #[derive(Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "M3's PR 5 reads it"))]
 pub struct Packet(pub(crate) Arc<ffmpeg::Packet>);
 
 /// How a track is encoded: what its file needs to know besides the packets.
 #[derive(Clone)]
-#[expect(dead_code, reason = "M3's PR 5 reads it")]
 pub struct Params(pub(crate) ffmpeg::codec::Parameters);
 
 /// A packet as the replay ring keeps it.
 pub type Pkt = ring::Pkt<Packet>;
 
 /// `packet`, `dur` long, as the ring keeps it.
-#[cfg_attr(not(test), expect(dead_code, reason = "M3's PRs 4 and 5 use it"))]
 pub(crate) fn kept(packet: ffmpeg::Packet, dur: i64) -> Result<Pkt, String> {
     let pts = packet.pts().ok_or("FFmpeg gave a packet without a time")?;
     Ok(Pkt {

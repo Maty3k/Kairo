@@ -11,7 +11,6 @@ use ffmpeg_sys_next::{AV_ERROR_MAX_STRING_SIZE, av_strerror};
 
 /// FFmpeg's words for `error`, which name no file. `ffmpeg-next`'s own `Display` says nothing at
 /// all for most errors unless its `init` has run.
-#[cfg_attr(not(test), expect(dead_code, reason = "M3's PRs 4 and 5 use it"))]
 pub(crate) fn text(error: ffmpeg::Error) -> String {
     let mut words = [0; AV_ERROR_MAX_STRING_SIZE];
     // SAFETY: `words` is as long as we say, and FFmpeg ends what it writes there with a zero.
