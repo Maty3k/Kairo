@@ -357,7 +357,7 @@ fn a_picture_that_the_driver_leaves_out_is_an_error() {
         out.extend(encode(&pool, &mut encoder, 5..6));
         amd.take_back(LEAVES_OUT);
         let error = encoder.encode(pool.take().unwrap(), 6, &mut out);
-        assert!(error.unwrap_err().contains("for tick 6 at 5"));
+        assert!(error.unwrap_err().contains("for picture 6 at 5"));
         assert!(out.iter().map(|pkt| pkt.pts).eq(0..5));
 
         // The last one.

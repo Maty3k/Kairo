@@ -369,8 +369,8 @@ impl Frame {
         }
     }
 
-    /// The picture at `tick`, as a frame that FFmpeg may hold on to.
-    pub(crate) fn at(&self, tick: i64) -> Result<ffmpeg::frame::Video, String> {
+    /// The picture at `time`, as a frame that FFmpeg may hold on to.
+    pub(crate) fn at(&self, time: i64) -> Result<ffmpeg::frame::Video, String> {
         let mut frame = ffmpeg::frame::Video::empty();
         call("a picture for the encoder", || {
             // SAFETY: both frames are there, and the new one is empty.
@@ -378,7 +378,7 @@ impl Frame {
         })?;
         // SAFETY: the new frame is ours alone.
         unsafe {
-            (*frame.as_mut_ptr()).pts = tick;
+            (*frame.as_mut_ptr()).pts = time;
             (*frame.as_mut_ptr()).duration = 1;
         }
         Ok(frame)
