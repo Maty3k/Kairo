@@ -45,6 +45,9 @@ __pycache__/
 *.nv12
 *.y4m
 
+# The games the owner plays (C:\kairo\state\games.txt on the PC)
+games.txt
+
 # Raw measurements, logs, crash dumps and traces; databases and archives
 *.csv
 *.jsonl

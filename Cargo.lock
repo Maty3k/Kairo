@@ -194,6 +194,8 @@ name = "kairo-devrun"
 version = "0.1.0"
 dependencies = [
  "kairo-core",
+ "kairo-display",
+ "kairo-window",
  "serde_json",
  "windows",
 ]

@@ -2,8 +2,9 @@
 //! Kairo's platform-independent core.
 //!
 //! It holds the dev-loop contract that `kairo-devrun`, `kairo-hello` and `kairo-cli` share
-//! (docs/PLAN.md §3.1 and M0): the PC folder layout, job files and job results, the watch
-//! agent's status, the hello probe's JSON-RPC methods and the pipe framing.
+//! (docs/PLAN.md §3.1 and M0): the PC folder layout, job files and job results, the rules that
+//! keep a job out of the owner's way, the watch agent's status, the hello probe's JSON-RPC methods
+//! and the pipe framing.
 //!
 //! From M1 it also holds the engine's media maths (docs/PLAN.md §3.2): the clock that ties
 //! output ticks and audio samples to QPC time, the frame pacer, the `wgc-probe` trace format
@@ -31,6 +32,7 @@ pub mod mix;
 pub mod pacer;
 pub mod ring;
 pub mod rpc;
+pub mod stops;
 pub mod testbed_log;
 pub mod testsig;
 pub mod time;
