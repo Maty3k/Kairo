@@ -27,10 +27,11 @@ probe is the one that takes it. It shows the testbed's motion pattern, silently,
 kairo-wgc-probe trace when Windows.Graphics.Capture delivers the frames, replays that trace and
 compares it with the probe's own summary, and keeps the probe's capability report, all in
 <logs>\\<run id>; with --oled the pattern is gone after 600 s, warm-up included. What follows --
-goes to kairo-wgc-probe.
+goes to kairo-wgc-probe. Without a steady second of the testbed's frames it traces all the same and
+says so.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
-3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, unsteady frames,
-a window over the testbed's with ddagrab, a missing program), 4 the encoder's read-back failed,
+3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, run's unsteady
+frames, a window over the testbed's with ddagrab, a missing program), 4 the encoder's read-back failed,
 or the testbed or the probe used another adapter than the monitor's, 5 internal.";
 
 /// The verify profile the clip is judged by.
