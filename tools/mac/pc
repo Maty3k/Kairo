@@ -352,8 +352,8 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            unless it has its own cover_displays.
   logs [ID] [--tail N] [--force]
                            List the newest job and build results, or show one id's result and logs.
-                           For a harness capture, corpus or probe run or a comparison it also fetches
-                           the run's reports and logs into .dogfood/harness/, for when the run itself
+                           For a capture, corpus, probe, sweep or comparison it also fetches the run's
+                           reports and logs into .dogfood/harness/, for when the run itself
                            couldn't.
   harness displays [--alias NAME=DISPLAYn]... [--force]
                            Run "kairo-harness displays" as a hidden job and keep its displays.json
@@ -398,13 +398,21 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            ALIAS (180hz or oled) for N s (1 to 600), silently, while
                            kairo-wgc-probe traces when Windows delivers each frame; it then replays
                            the trace against the probe's own counts and writes the probe's
-                           capability report. The OLED takes no other verb. What follows -- goes to
-                           kairo-wgc-probe. Refuses over a fullscreen window even with --force,
+                           capability report. The OLED takes only this and sweep. What follows -- goes
+                           to kairo-wgc-probe. Refuses over a fullscreen window even with --force,
                            checks the System log as capture does, and keeps the job, harness.json,
                            probe.trace, probe.json (the probe's summary) and caps.json in .dogfood/.
                            Exits 1 unless a whole trace that replays came back. Once before it:
                            pc run wgc-caps, with the owner there in case Windows asks about its
                            yellow border.
+  harness sweep --monitor ALIAS [--seconds N] [--force] [-- --device monitor|software]
+                           SP2: one hidden job shows the same pattern for up to 10 minutes while
+                           kairo-wgc-probe traces it for N s (1 to 60, default 60; less where they
+                           wouldn't all fit) at each delivery interval worth knowing on monitor ALIAS
+                           (180hz or oled), and once through the testbed's own window. Prints a row
+                           for each, judged by the plan's gate, and last the cheapest interval that
+                           passes. Refuses and checks as probe does, and keeps the job, harness.json
+                           and the traces in .dogfood/. Exits 1 unless each trace could be judged.
   harness compare --game NAME.exe --owner-present [--target window|monitor]
                   [--encoder h264_amf|h264_mf] [--seconds N] [--picture game|test]
   harness compare --judge STAMP [--force]
@@ -1016,16 +1024,17 @@ harness_displays() {
 # has covered the whole job, and a reset found stays a P0 (tdr-p0) until the owner's OK clears it
 # (pc harness events --ack): until then no capture starts.
 
-# The device path of alias $a in monitors.json, refusing the OLED to every verb but probe: its
-# alias, or any alias that names the same display. Without an oled alias the guard would be blind,
-# so that refuses too (research 16 README section 4.11).
+# The device path of alias $a in monitors.json, refusing the OLED to every verb but probe and sweep:
+# its alias, or any alias that names the same display. Without an oled alias the guard would be
+# blind, so that refuses too (research 16 README section 4.11).
 # shellcheck disable=SC2016 # a jq program: its $a and $verb must not expand
 JQ_HARNESS_MONITOR='
-if .kairo_monitors != 1 then error("monitors.json is not version 1")
-elif $a == "oled" and $verb != "probe" then error("the OLED shows moving content only, never a capture, and takes no corpus run (M1:43)")
+($verb | IN("probe", "sweep")) as $moving
+| if .kairo_monitors != 1 then error("monitors.json is not version 1")
+elif $a == "oled" and ($moving | not) then error("the OLED shows moving content only, never a capture, and takes no corpus run (M1:43)")
 elif (.aliases.oled // null) == null then error("monitors.json has no oled alias: set it with pc harness displays --alias oled=DISPLAYn, so a capture can never land on the OLED")
 elif (.aliases[$a] // null) == null then error("monitors.json has no alias " + $a)
-elif (.aliases[$a] | ascii_downcase) == (.aliases.oled | ascii_downcase) and $verb != "probe" then error($a + " names the same display as oled")
+elif (.aliases[$a] | ascii_downcase) == (.aliases.oled | ascii_downcase) and ($moving | not) then error($a + " names the same display as oled")
 else .aliases[$a] end
 '
 
@@ -1055,12 +1064,12 @@ JQ_HARNESS_SUMMARY='
 # kairo-verify's failing checks, one line each.
 JQ_VERIFY_FAILING='.checks[] | select(.status == "fail" or .status == "error") | "\(.id): \(.detail)" | gsub("[[:cntrl:]]"; " ")'
 
-# The job id of run $1 (yyyyMMdd-HHmmss): a corpus run's, a probe run's or a comparison's when pc
-# wrote such a job for that stamp, else a capture's. All keep their reports and reset-check markers in
-# .dogfood/harness/<stamp>/.
+# The job id of run $1 (yyyyMMdd-HHmmss): a corpus run's, a probe run's, a sweep's or a comparison's
+# when pc wrote such a job for that stamp, else a capture's. All keep their reports and reset-check
+# markers in .dogfood/harness/<stamp>/.
 harness_job_id() {
     local kind=harness other
-    for other in corpus probe compare; do
+    for other in corpus probe sweep compare; do
         [ ! -f "$REPO_ROOT/.dogfood/jobs/$other-$1.json" ] || kind=$other
     done
     printf '%s-%s\n' "$kind" "$1"
@@ -1105,7 +1114,7 @@ harness_check() {
 }
 
 # Earlier runs' reset checks: a P0 not yet acknowledged, or a check that hasn't covered its whole
-# job, blocks the next capture, corpus or probe run or comparison.
+# job, blocks the next run.
 harness_pending_checks() {
     local marker stamp rc
     for marker in "$REPO_ROOT"/.dogfood/harness/*/tdr-p0; do
@@ -1197,11 +1206,14 @@ harness_job() {
     if [ "$verb" = compare ]; then pre_bool FullscreenRefuses 0; else pre_bool FullscreenRefuses 1; fi
     pre_int Wait "$wait"
     pre_int Tail 40
-    if [ "$verb" != probe ]; then # it encodes
+    case "$verb" in
+    probe | sweep) ;; # these don't encode
+    *)
         usage=$(/usr/bin/base64 <"$REPO_ROOT/tools/pc/bench/encoder-usage.ps1" | tr -d '\n')
         [ -n "$usage" ] || die "cannot read tools/pc/bench/encoder-usage.ps1"
         pre_str EncoderUsageB64 "$usage"
-    fi
+        ;;
+    esac
     # The check is pending before the job can start, so a pc stopped during the wait still leaves
     # it: from the Mac's clock less a minute for the two clocks' difference, until the PC's start.
     date -u -v-60S +%Y-%m-%dT%H:%M:%S.000Z >"$dir/tdr-pending" || {
@@ -1484,8 +1496,21 @@ harness_keep_logs() { # <dir> <id> <force>
         { printf '%s' "$value" | /usr/bin/base64 -D >"$dir/.$name" && mv -f "$dir/.$name" "$dir/$name"; } ||
             err "harness: cannot keep $name in $dir"
     done
-    [ -z "$(kv_get probe_trace_sha256)" ] || harness_keep_whole "$dir" probe_trace probe.trace
+    harness_keep_traces "$dir"
     return 0
+}
+
+# Keeps the traces the last fetch brought, as $1/<name>.trace: a probe run's, or a sweep's numbered
+# ones. 1: one didn't arrive whole.
+harness_keep_traces() {
+    local key rc=0
+    while read -r key; do
+        case "$key" in
+        probe_*) harness_keep_whole "$1" "$key" probe.trace || rc=1 ;;
+        *) harness_keep_whole "$1" "$key" "${key%_trace}.trace" >/dev/null || rc=1 ;;
+        esac
+    done < <(sed -nE 's/^((probe|[0-9]{2})_trace)_sha256=.*/\1/p' "$KV_FILE")
+    return "$rc"
 }
 
 # Keeps a file that came whole, in blocks under the KV key $2, as $1/$3: only if its SHA-256 is the
@@ -1639,8 +1664,8 @@ harness_corpus() {
 # --- harness probe -------------------------------------------------------------------------
 # Gate 3's traces (research 16 README section 8.7): one hidden job runs "kairo-harness probe", which
 # shows the testbed's motion pattern on the monitor, has kairo-wgc-probe trace it, replays the trace
-# against the probe's own summary and keeps the probe's capability report. This is the one verb the
-# OLED takes: there kairo-harness ends the pattern after 600 s, and nothing is covered; for another
+# against the probe's own summary and keeps the probe's capability report. The OLED takes only this
+# and sweep: there kairo-harness ends the pattern after 600 s, and nothing is covered; for another
 # monitor's run the OLED gets its cover, as for a capture. The reports and the whole trace come back
 # into .dogfood/harness/<stamp>/: they name the owner's screens and graphics card, so this terminal
 # gets counts and verdicts only.
@@ -1677,8 +1702,39 @@ harness_probe_args() {
     done
 }
 
+# The job of harness verb $1, probe or sweep: kairo-harness shows the testbed's motion pattern on
+# monitor alias $2 and is given --seconds $3; it may take $4 s. What follows goes to
+# kairo-wgc-probe. Sets the caller's stamp, id and dir, and encoded to the job in Base64.
+harness_motion_job() {
+    local verb=$1 alias=$2 seconds=$3 max=$4 path oled job_tmp
+    shift 4
+    harness_pending_checks
+
+    path=$(harness_monitor "$verb" "$alias") || exit
+    # The OLED under any alias, not just its own.
+    oled=$(/usr/bin/jq --arg path "$path" '(.aliases.oled | ascii_downcase) == ($path | ascii_downcase)' \
+        "$REPO_ROOT/.dogfood/pc/monitors.json") || die "harness $verb: cannot read monitors.json"
+    harness_new_run "$verb" "$verb"
+    job_tmp=$(mktemp "$REPO_ROOT/.dogfood/jobs/.$id.json.XXXXXX") || die "mktemp failed"
+    register_temp "$job_tmp"
+    /usr/bin/jq -n --arg verb "$verb" --arg id "$id" --arg path "$path" --arg s "$seconds" --arg extra "$*" \
+        --argjson max "$max" --argjson oled "$oled" \
+        '{id: $id,
+          cmd: (["C:\\kairo\\bin\\current\\kairo-harness.exe", $verb, "--run-id", $id, "--monitor", $path,
+                 "--seconds", $s]
+                + (if $oled then ["--oled"] else [] end)
+                + (if $extra == "" then [] else ["--"] + ($extra | split(" ")) end)),
+          cwd: "C:\\kairo\\logs", max_seconds: $max, abort_on_input: true, window: "hidden",
+          keep_screens_on: true}
+         + (if $oled then {cover_displays: []} else {} end)' >"$job_tmp" ||
+        die "harness $verb: cannot write the job"
+    mv -f "$job_tmp" "$REPO_ROOT/.dogfood/jobs/$id.json" || die "harness $verb: cannot write the job"
+    check_job_file "$REPO_ROOT/.dogfood/jobs/$id.json"
+    encoded=$(job_base64 "$REPO_ROOT/.dogfood/jobs/$id.json") || exit
+}
+
 harness_probe() {
-    local force=0 alias='' seconds='' path oled stamp id dir job_tmp max encoded final events_rc name
+    local force=0 alias='' seconds='' stamp id dir max encoded final events_rc name
     while [ $# -gt 0 ]; do
         case "$1" in
         --force) force=1 ;;
@@ -1711,36 +1767,11 @@ harness_probe() {
     # crates/kairo-harness/src/probe.rs's max_seconds(), whose test reads this line.
     max=$((seconds + 200))
 
-    harness_pending_checks
-
-    path=$(harness_monitor probe "$alias") || exit
-    # The OLED under any alias, not just its own.
-    oled=$(/usr/bin/jq --arg path "$path" '(.aliases.oled | ascii_downcase) == ($path | ascii_downcase)' \
-        "$REPO_ROOT/.dogfood/pc/monitors.json") || die "harness probe: cannot read monitors.json"
-    harness_new_run probe probe
-    job_tmp=$(mktemp "$REPO_ROOT/.dogfood/jobs/.$id.json.XXXXXX") || die "mktemp failed"
-    register_temp "$job_tmp"
-    /usr/bin/jq -n --arg id "$id" --arg path "$path" --arg s "$seconds" --arg extra "$*" \
-        --argjson max "$max" --argjson oled "$oled" \
-        '{id: $id,
-          cmd: (["C:\\kairo\\bin\\current\\kairo-harness.exe", "probe", "--run-id", $id, "--monitor", $path,
-                 "--seconds", $s]
-                + (if $oled then ["--oled"] else [] end)
-                + (if $extra == "" then [] else ["--"] + ($extra | split(" ")) end)),
-          cwd: "C:\\kairo\\logs", max_seconds: $max, abort_on_input: true, window: "hidden",
-          keep_screens_on: true}
-         + (if $oled then {cover_displays: []} else {} end)' >"$job_tmp" ||
-        die "harness probe: cannot write the job"
-    mv -f "$job_tmp" "$REPO_ROOT/.dogfood/jobs/$id.json" || die "harness probe: cannot write the job"
-    check_job_file "$REPO_ROOT/.dogfood/jobs/$id.json"
-    encoded=$(job_base64 "$REPO_ROOT/.dogfood/jobs/$id.json") || exit
-
+    harness_motion_job probe "$alias" "$seconds" "$max" "$@"
     say "job $id (kairo-wgc-probe, $seconds s, monitor $alias, max_seconds $max)"
     harness_job probe "$id" "$encoded" "$force" "$((max + 30))" harness.json probe.trace probe.json caps.json || return
     harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "probe"'
-    if [ -n "$(kv_get probe_trace_sha256)" ]; then
-        harness_keep_whole "$dir" probe_trace probe.trace || final=1
-    fi
+    harness_keep_traces "$dir" || final=1
     harness_keep "$dir" probe_json probe.json '.kairo_wgc_trace == 1'
     harness_keep "$dir" caps_json caps.json '.kairo_wgc_caps == 1'
 
@@ -1761,6 +1792,73 @@ harness_probe() {
         }
     done
     [ "$final" = 0 ] || harness_keep_logs "$dir" "$id" "$force"
+    return "$final"
+}
+
+# --- harness sweep -------------------------------------------------------------------------
+# SP2's traces (docs/PLAN.md, M2; research 16 README section 8.7): one hidden job runs "kairo-harness
+# sweep", which shows the motion pattern once and has kairo-wgc-probe trace it at one interval after
+# the other, on the OLED too, all within the 600 s the pattern may show there. The job prints a row
+# for each trace as it goes, so a sweep that was stopped shows how far it got. harness.json and the
+# traces come back into .dogfood/harness/<stamp>/.
+harness_sweep() {
+    local force=0 alias='' seconds=60 stamp id dir max encoded final events_rc name
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --force) force=1 ;;
+        --monitor)
+            need_value "$1" $#
+            is_alias "$2" || usage_error "harness sweep: --monitor takes an alias from monitors.json"
+            alias=$2
+            shift
+            ;;
+        --seconds)
+            need_value "$1" $#
+            if ! is_uint "$2" || [ "${2#0}" != "$2" ] || [ "$2" -gt 60 ]; then
+                usage_error "harness sweep: --seconds takes 1 to 60, for each trace"
+            fi
+            seconds=$2
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *) usage_error "harness sweep: unknown argument $1" ;;
+        esac
+        shift
+    done
+    case "$*" in '' | '--device monitor' | '--device software') ;; *) usage_error "harness sweep: only --device monitor|software goes after --: it picks the intervals itself" ;; esac
+    [ -n "$alias" ] || usage_error "harness sweep: --monitor is required, such as 180hz or oled"
+    [ -x /usr/bin/jq ] || die "harness sweep needs /usr/bin/jq"
+    # crates/kairo-harness/src/sweep.rs's MAX_SECONDS, whose test reads this line.
+    max=700
+
+    harness_motion_job sweep "$alias" "$seconds" "$max" "$@"
+    say "job $id (kairo-wgc-probe, at most $seconds s at each interval, monitor $alias, max_seconds $max)"
+    harness_job sweep "$id" "$encoded" "$force" "$((max + 30))" harness.json '*.trace' || return
+    harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "sweep"'
+    harness_keep_traces "$dir" || final=1
+
+    # Exit 0: each capture was judged, whatever its verdict, and its trace is on this Mac.
+    if [ -f "$dir/harness.json" ]; then
+        /usr/bin/jq -e '.exit_code == 0 and (.captures | length) == .planned
+            and all(.captures[]; .verdict != "unjudged")' "$dir/harness.json" >/dev/null || final=1
+        for name in $(/usr/bin/jq -r '.captures[].name' "$dir/harness.json"); do
+            [ -f "$dir/$name.trace" ] || {
+                err "harness sweep: $name.trace didn't come"
+                final=1
+            }
+        done
+    else
+        say "no harness.json: the harness didn't finish (job exit $(kv_get result_exit), $(kv_get result_reason))"
+        final=1
+    fi
+    [ "$final" = 0 ] || harness_keep_logs "$dir" "$id" "$force"
+    [ "$events_rc" != 0 ] || say "System events 4101 and 41 since the job started: none"
+    say "kept in .dogfood/harness/$stamp/"
+    # Last, the line under the job's table.
+    [ ! -f "$dir/harness.json" ] || /usr/bin/jq -r '.result // empty | gsub("[[:cntrl:]]"; " ")' "$dir/harness.json"
     return "$final"
 }
 
@@ -1990,7 +2088,7 @@ harness_compare_judge() {
 }
 
 cmd_harness() {
-    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, probe, compare, events)"
+    [ $# -gt 0 ] || usage_error "harness: name a verb (this version has: displays, capture, corpus, probe, sweep, compare, events)"
     local verb=$1
     shift
     case "$verb" in
@@ -1998,9 +2096,10 @@ cmd_harness() {
     capture) harness_capture "$@" ;;
     corpus) harness_corpus "$@" ;;
     probe) harness_probe "$@" ;;
+    sweep) harness_sweep "$@" ;;
     compare) harness_compare "$@" ;;
     events) harness_events "$@" ;;
-    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, probe, compare, events)" ;;
+    *) usage_error "harness: unknown verb $verb (this version has: displays, capture, corpus, probe, sweep, compare, events)" ;;
     esac
 }
 
@@ -2031,7 +2130,7 @@ cmd_logs() {
     [ -z "$tail" ] || pre_int Tail "$tail"
     run_ps logs || return
     # A harness run this Mac started: its folder is there.
-    case "$id" in harness-[0-9]* | corpus-[0-9]* | probe-[0-9]* | compare-[0-9]*) ;; *) return 0 ;; esac
+    case "$id" in harness-[0-9]* | corpus-[0-9]* | probe-[0-9]* | sweep-[0-9]* | compare-[0-9]*) ;; *) return 0 ;; esac
     dir="$REPO_ROOT/.dogfood/harness/${id#*-}"
     [ -d "$dir" ] || return 0
     [ ! -f "$dir/tdr-pending" ] || say "the reset check of $id is still pending: pc harness events"

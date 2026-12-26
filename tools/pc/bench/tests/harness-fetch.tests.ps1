@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # tools/pc/bench/tests/harness-fetch.tests.ps1 - which FFmpeg logs tools/mac/remote/harness-fetch.ps1
-# brings back from a corpus run (research 16 README sections 7.5, 8.5 and 8.7).
+# brings back from a corpus run, and which traces from a probe run or a sweep (research 16 README
+# sections 7.5, 8.5 and 8.7).
 # Project: https://github.com/Maty3k/Kairo
 #
 # Run: pwsh -NoProfile -File tools/pc/bench/tests/harness-fetch.tests.ps1. It exits 1 if a case fails.
-# harness-fetch.ps1's Logs mode runs as the PC runs it, on run folders made here, with lib.ps1's
+# harness-fetch.ps1 runs as the PC runs it, on run folders made here, with lib.ps1's
 # output, busy check, file opening and exit replaced by stubs. lib.ps1's own JSON and text readers are
 # taken from its syntax tree: its top level asks Windows for the account, so it can't be dot-sourced
 # elsewhere. Synthetic names and logs only; no PC data.
@@ -24,8 +25,14 @@ $fetchFound = @($fetchLib.FindAll({ param($Node) $Node -is [Management.Automatio
 . ([scriptblock]::Create((@($fetchFound | ForEach-Object { $_.Extent.Text }) -join "`n")))
 
 function Invoke-FetchTestLogs([string] $Id, $Files) {
-    # Runs harness-fetch.ps1's Logs mode for the run $Id, whose folder holds $Files (name -> text),
-    # each written a minute after the one before it. Returns its exit code, lines and texts by key.
+    # The Logs mode.
+    return Invoke-FetchTest $Id $Files @{ Logs = $true }
+}
+
+function Invoke-FetchTest([string] $Id, $Files, $Ask) {
+    # Runs harness-fetch.ps1 in the mode $Ask names, for the run $Id, whose folder holds $Files (name
+    # -> text), each written a minute after the one before it. Returns its exit code, lines and texts
+    # by key, and the sizes and hashes that come with a file sent whole.
     $root = New-BenchTempDir
     $time = [DateTime]::new(2026, 12, 1, 12, 0, 0, [DateTimeKind]::Utc)
     foreach ($name in $Files.Keys) {
@@ -35,14 +42,20 @@ function Invoke-FetchTestLogs([string] $Id, $Files) {
         $time = $time.AddMinutes(1)
         [IO.File]::SetLastWriteTimeUtc($path, $time)
     }
-    $Pc = @{ Id = $Id; Logs = $true; Force = $false }
+    if (-not $Ask['Logs']) {
+        [IO.File]::WriteAllText((Join-Path $root ($Id + '.result.json')), '{"exit_code": 0, "reason": "exited", "started_utc": "2026-12-01T12:00:00.000Z"}')
+    }
+    $Pc = @{ Id = $Id; Force = $false } + $Ask
     $Kairo = @{ Logs = $root }
     $JobIdRegex = '^[A-Za-z0-9_-]{1,64}\z'
     $Utf8NoBom = [Text.UTF8Encoding]::new($false)
     $said = [Collections.Generic.List[string]]::new()
     $kv = @{}
+    $plain = @{}
     function Say([string] $Text = '') { $said.Add($Text) }
-    function Send-KV([string] $Key, [string] $Value) { $kv[$Key] = $Utf8NoBom.GetString([Convert]::FromBase64String($Value)) }
+    function Send-KV([string] $Key, [string] $Value) {
+        if ($Key -cmatch '^result_|_(sha256|bytes)\z') { $plain[$Key] = $Value } else { $kv[$Key] += $Utf8NoBom.GetString([Convert]::FromBase64String($Value)) }
+    }
     function Exit-Pc([int] $Code) {
         $exit = [Exception]::new('Exit-Pc')
         $exit.Data['FetchExit'] = $Code
@@ -61,9 +74,7 @@ function Invoke-FetchTestLogs([string] $Id, $Files) {
         if (-not $_.Exception.Data.Contains('FetchExit')) { throw }
         $code = [int]$_.Exception.Data['FetchExit']
     }
-    $kv.Remove('result_exit')
-    $kv.Remove('result_reason')
-    return [pscustomobject]@{ Code = $code; Lines = $said.ToArray(); Texts = $kv }
+    return [pscustomobject]@{ Code = $code; Lines = $said.ToArray(); Texts = $kv; Plain = $plain }
 }
 
 function New-FetchTestCorpus($Clips) {
@@ -135,6 +146,55 @@ Test-Case 'a capture''s ffmpeg.log is its own, as before' {
     Assert-Equal 0 $run.Code ('exit code; said: ' + ($run.Lines -join ' / '))
     Assert-Equal 'ffmpeg_log,harness_json' (@($run.Texts.Keys | Sort-Object) -join ',') 'the files'
     Assert-Equal 'the capture' $run.Texts['ffmpeg_log'] 'ffmpeg.log'
+}
+
+function Assert-FetchTestWhole($Run, [string] $Key, [string] $Text) {
+    # The file came whole, with its size and SHA-256.
+    Assert-Equal $Text $Run.Texts[$Key] $Key
+    $bytes = [Text.Encoding]::ASCII.GetBytes($Text)
+    $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))
+    Assert-Equal $sha.Replace('-', '').ToLowerInvariant() $Run.Plain[$Key + '_sha256'] ($Key + ': SHA-256')
+    Assert-Equal ([string]$bytes.Length) $Run.Plain[$Key + '_bytes'] ($Key + ': size')
+}
+
+$script:SweepId = 'sweep-20261226-201500'
+
+function New-FetchTestSweep {
+    # A sweep's files, its first trace longer than a block, and two that aren't a capture's.
+    $files = [ordered]@{}
+    foreach ($name in @('harness.json', 'testbed.log', '01.json', '01.trace', '02.trace', '10.trace', 'probe.trace', '010.trace')) { $files[$name] = 'the text of ' + $name }
+    $files['01.trace'] = '0 9000 12000' * 9000
+    return $files
+}
+
+Test-Case 'a sweep: its report and each of its numbered traces, whole, counted in one line' {
+    $files = New-FetchTestSweep
+    $run = Invoke-FetchTest $script:SweepId $files @{ Files = @('harness.json', '*.trace') }
+    Assert-Equal 0 $run.Code ('exit code; said: ' + ($run.Lines -join ' / '))
+    Assert-Equal '01_trace,02_trace,10_trace,harness_json' (@($run.Texts.Keys | Sort-Object) -join ',') 'the files'
+    foreach ($name in @('01', '02', '10')) { Assert-FetchTestWhole $run ($name + '_trace') $files[$name + '.trace'] }
+    Assert-Equal ('fetched 4 of 4 files from ' + $script:SweepId) ($run.Lines -join ' / ') 'what it says'
+    # Without one, the Mac still gets the report, and asks for no other name.
+    $run = Invoke-FetchTest $script:SweepId ([ordered]@{ 'harness.json' = '{}' }) @{ Files = @('harness.json', '*.trace') }
+    Assert-Equal ('fetched 1 of 1 files from ' + $script:SweepId) ($run.Lines -join ' / ') 'no traces'
+    foreach ($name in @('testbed.log', 'probe.trace', '..\01.trace', '01.json')) {
+        $run = Invoke-FetchTest $script:SweepId $files @{ Files = @($name) }
+        Assert-Equal 2 $run.Code ($name + ': exit code')
+    }
+}
+
+Test-Case 'a sweep''s logs: the same and the testbed''s' {
+    $run = Invoke-FetchTestLogs $script:SweepId (New-FetchTestSweep)
+    Assert-Equal 0 $run.Code ('exit code; said: ' + ($run.Lines -join ' / '))
+    Assert-Equal '01_trace,02_trace,10_trace,harness_json,testbed_log' (@($run.Texts.Keys | Sort-Object) -join ',') 'the files'
+}
+
+Test-Case 'a probe run''s trace comes whole too, and is named' {
+    $files = [ordered]@{ 'harness.json' = '{}'; 'probe.trace' = '0 9000 12000' * 9000; 'probe.json' = '{}'; '01.trace' = 'not its own' }
+    $run = Invoke-FetchTest 'probe-20261226-201500' $files @{ Files = @('harness.json', 'probe.trace', 'probe.json', 'caps.json') }
+    Assert-Equal 'harness_json,probe_json,probe_trace' (@($run.Texts.Keys | Sort-Object) -join ',') 'the files'
+    Assert-FetchTestWhole $run 'probe_trace' $files['probe.trace']
+    Assert-Equal 'fetched probe.trace (108000 bytes) / missing: caps.json / fetched 3 of 4 files from probe-20261226-201500' ($run.Lines -join ' / ') 'what it says'
 }
 
 Test-Case 'pc keeps every file the script sends for a corpus run' {
