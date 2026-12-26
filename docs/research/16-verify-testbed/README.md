@@ -918,7 +918,7 @@ pc harness displays
 
 - It maps aliases to device paths through `.dogfood/pc/monitors.json`, which `displays` fills (M1:38). It refuses `oled` for `capture` and `corpus`; for `probe` on `oled` it passes `--oled` and covers nothing (§4.11).
 - **`probe`** writes one job of `kairo-harness probe --run-id probe-<stamp> --monitor <path> --seconds N [--oled] [-- <probe args>]` (M1:28; a job holds one program, M0:72). Launcher work then never falls on counted `wgc-probe` days (M1:104).
-  - The harness starts the testbed with `--pattern motion` and no beep, at the monitor's rate, waits for `ready.json` and a steady second as `run` does, runs `kairo-wgc-probe trace` from its own folder, stops the testbed and runs `kairo-wgc-probe caps`, also when the trace failed. A monitor in HDR is fine: a trace has no pixels.
+  - The harness starts the testbed with `--pattern motion` and no beep, at the monitor's rate, waits for `ready.json` and up to 10 s for a steady second as `run` does, runs `kairo-wgc-probe trace` from its own folder, stops the testbed and runs `kairo-wgc-probe caps`, also when the trace failed. A monitor in HDR is fine: a trace has no pixels. Without a steady second it traces all the same and says so (`unsteady` in `harness.json`, and a line in the summary): the testbed's own frames were late then, so the trace says nothing of the capture's cadence.
   - Then it replays the trace through `kairo-core`'s pacer at the summary's phase and rate. `harness.json` says whether that gives the summary's `ticks`; the run passes if it does, the trace has its end line and the probe never waited 3 s for a frame.
   - N is 1 to 600 on any monitor. After `--`, only `--fps`, `--interval` and `--device` pass; `--device software` is for GitHub's runner.
   - The whole trace comes back (up to about 9 MB), sent as the clip is and checked by its SHA-256. The reset check, the refusals, the logs of a run that didn't pass and `pc logs probe-<stamp>` are `capture`'s.
@@ -960,7 +960,7 @@ pc harness displays
 | AMF won't open | Exit 1, then `h264_mf`, checking which adapter it took (M1:205) |
 | Adapter mismatch, missing log line, unused option | Exit 4; nothing is verified |
 | Displays off (no display times) | Exit 3 "display off"; nothing wakes the screen |
-| No steady second within 10 s, or, with `ddagrab`, a window over the testbed's | Exit 3 with the counts behind it; no `ddagrab` clip is kept (§8.4) |
+| No steady second within 10 s, or, with `ddagrab`, a window over the testbed's | Exit 3 with the counts behind it; no `ddagrab` clip is kept (§8.4). `probe` goes on without one and says so |
 | Focus refused (exclusive rows) | Testbed exit 5, reported as "not obtained"; then the one-click fallback (§4.1) |
 | Testbed missed >0.1% of vblanks | `source.stability` fails: rerun, and the capture isn't blamed |
 

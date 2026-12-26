@@ -24,7 +24,7 @@ use crate::prune;
 use crate::report::{self, PhaseOutcome, last_line};
 use crate::run::{Guarded, POLL, code, files, output_file, read_capped, room_for_logs};
 use crate::testbed::{Picture, Start};
-use crate::testbed_run::{Monitor, Testbed, run_tag};
+use crate::testbed_run::{Monitor, Testbed, WarmedUp, run_tag};
 
 /// The most of a trace the harness reads: the longest is about 9 MB.
 const TRACE_MAX: u64 = 64 << 20;
@@ -103,9 +103,6 @@ struct Ctx<'a> {
     request: &'a ProbeRequest,
     paths: Paths,
     report: ProbeReport,
-    /// Go on when no second of the testbed's frames is steady. Only for CI's test: its machine
-    /// loses frames, and a trace there shows that the pieces work, not how well.
-    unsteady_ok: bool,
     monitor: Option<Monitor>,
     testbed: Option<Testbed>,
     /// When the testbed started.
@@ -117,7 +114,7 @@ struct Ctx<'a> {
 /// Runs `request`; returns the exit code.
 pub fn run(request: &ProbeRequest) -> u8 {
     match Paths::new(&request.run_id) {
-        Ok(paths) => run_in(request, paths, false),
+        Ok(paths) => run_in(request, paths),
         Err(o) => {
             complain(o.reason);
             o.code
@@ -125,7 +122,7 @@ pub fn run(request: &ProbeRequest) -> u8 {
     }
 }
 
-fn run_in(request: &ProbeRequest, paths: Paths, unsteady_ok: bool) -> u8 {
+fn run_in(request: &ProbeRequest, paths: Paths) -> u8 {
     // The folder first, so every later way out leaves a report in it.
     if let Err(e) = fs::create_dir(&paths.folder) {
         complain(if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -145,7 +142,6 @@ fn run_in(request: &ProbeRequest, paths: Paths, unsteady_ok: bool) -> u8 {
         request,
         paths,
         report: ProbeReport::new(&request.run_id, kairo_core::time::now_utc(), asked),
-        unsteady_ok,
         monitor: None,
         testbed: None,
         since: Instant::now(),
@@ -247,14 +243,15 @@ impl Ctx<'_> {
         testbed.check_log(&ready)
     }
 
-    /// Phase 2: the testbed settles until a second of its frames is steady.
+    /// Phase 2: the testbed settles until a second of its frames is steady. If none is, the trace
+    /// is taken all the same, and the report says so: it shows what capture makes of a picture that
+    /// skips, and time at the owner's PC is too rare to come back without one.
     fn warm_up(&mut self) -> Result<(), Outcome> {
         let monitor = self.monitor.as_ref().ok_or(NO_MONITOR)?;
         let testbed = self.testbed.as_mut().ok_or(NO_TESTBED)?;
-        match testbed.warm_up(monitor.k) {
-            Ok(facts) => self.report.warmup = Some(facts),
-            Err(o) if self.unsteady_ok && o.code == exit::REFUSED && testbed.alive() => {}
-            Err(o) => return Err(o),
+        match testbed.warm_up(monitor.k)? {
+            WarmedUp::Steady(facts) => self.report.warmup = Some(facts),
+            WarmedUp::Unsteady(why) => self.report.unsteady = Some(why.text()),
         }
         Ok(())
     }
@@ -409,7 +406,7 @@ mod tests {
                 testbed: self.bin.join("testbed.exe"),
                 probe: self.bin.join("kairo-wgc-probe.exe"),
             };
-            let code = run_in(&self.request, paths, true);
+            let code = run_in(&self.request, paths);
             let report = fs::read_to_string(self.folder().join(report::REPORT)).unwrap();
             let report: Value = serde_json::from_str(&report).unwrap();
             assert_eq!(report["exit_code"], code, "{report:#}");
@@ -442,8 +439,8 @@ mod tests {
         Some(primary.device_path)
     }
 
-    /// Every phase, with the real testbed and kairo-wgc-probe. That machine loses frames, so nothing
-    /// here asks how steady they were.
+    /// Every phase, with the real testbed and kairo-wgc-probe. That machine loses frames, so a
+    /// steady second is not a must here, but the report has to say which it was.
     #[test]
     fn a_trace_from_start_to_report() {
         let _alone = platform::desktop();
@@ -457,6 +454,7 @@ mod tests {
         assert!(check["whole"] == true && check["replays"] == true);
         assert!(check["frames"].as_u64().unwrap() > 0);
         assert_eq!(report["trace_seconds"], 4);
+        assert_ne!(report["warmup"].is_null(), report["unsteady"].is_null());
         // It outlived the trace, and ended because the harness said so.
         assert_eq!(report["testbed"]["alive_through_capture"], true);
         assert_eq!(report["testbed"]["end"], "stdin");
@@ -532,7 +530,7 @@ mod tests {
             testbed: run.bin.clone(),
             probe: run.bin.clone(),
         };
-        assert_eq!(run_in(&run.request, paths, false), exit::USAGE);
+        assert_eq!(run_in(&run.request, paths), exit::USAGE);
         let kept = fs::read_to_string(run.folder().join(report::REPORT)).unwrap();
         assert_eq!(kept, "earlier");
     }

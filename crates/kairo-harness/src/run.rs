@@ -27,7 +27,7 @@ use crate::platform::{self, CREATE_NO_WINDOW};
 use crate::readback;
 use crate::report::{Asked, ChildFacts, PhaseOutcome, Report, VerifyFacts, last_line};
 use crate::testbed::{Picture, Start};
-use crate::testbed_run::{Monitor, Testbed, end_reason, run_tag};
+use crate::testbed_run::{Monitor, Testbed, WarmedUp, end_reason, run_tag};
 use crate::{prune, report};
 
 /// The least free space in the logs folder: a 30 s capture is about 100 MB, debug logs are tens
@@ -446,7 +446,10 @@ impl Ctx<'_> {
     fn warm_up(&mut self) -> Result<(), Outcome> {
         let no_testbed = Outcome::new(exit::INTERNAL, "no testbed");
         let testbed = self.testbed.as_mut().ok_or(no_testbed)?;
-        self.report.warmup = Some(testbed.warm_up(self.k)?);
+        match testbed.warm_up(self.k)? {
+            WarmedUp::Steady(facts) => self.report.warmup = Some(facts),
+            WarmedUp::Unsteady(why) => return Err(why),
+        }
         Ok(())
     }
 

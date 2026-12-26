@@ -192,6 +192,8 @@ pub enum Next {
     Wait,
     /// Start the capture.
     Capture(Steady),
+    /// The phase's limit has passed without a steady second: why.
+    NeverSteady(Outcome),
     /// Stop the run.
     Stop(Outcome),
 }
@@ -223,21 +225,22 @@ impl WarmUp {
         }
         self.judged += 1;
         if over {
-            Next::Stop(self.refusal())
+            self.never_steady()
         } else {
             Next::Wait
         }
     }
 
     /// Why no second was steady: the last one's reason, with its figures and the best one's.
-    fn refusal(&self) -> Outcome {
+    fn never_steady(&self) -> Next {
         // The fewest missed, then the most shown.
         let best = self
             .unsteady
             .iter()
             .min_by_key(|s| (s.missed, Reverse(s.shown)));
         let (Some(last), Some(best)) = (self.unsteady.last(), best) else {
-            return Outcome::new(exit::FAILED, "the testbed's log doesn't read");
+            let reason = "the testbed's log doesn't read";
+            return Next::Stop(Outcome::new(exit::FAILED, reason));
         };
         let figures = |s: &Unsteady| {
             format!(
@@ -245,12 +248,12 @@ impl WarmUp {
                 s.due, s.missed, s.shown
             )
         };
-        Outcome::new(exit::REFUSED, last.reason).with(format!(
+        Next::NeverSteady(Outcome::new(exit::REFUSED, last.reason).with(format!(
             "{} in the last second; {} in the best of {}",
             figures(last),
             figures(best),
             self.unsteady.len()
-        ))
+        )))
     }
 }
 
@@ -420,7 +423,7 @@ mod tests {
             })
         });
         assert_eq!((ms, judged), (10_000, 8));
-        let Next::Stop(o) = next else {
+        let Next::NeverSteady(o) = next else {
             panic!("{next:?}")
         };
         assert_eq!(o.code, exit::REFUSED);
