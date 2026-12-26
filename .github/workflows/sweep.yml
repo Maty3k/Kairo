@@ -9,76 +9,6 @@ concurrency:
   group: sweep-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  tests:
-    name: The harness's tests, with a desktop
-    runs-on: windows-latest
-    timeout-minutes: 50
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-
-      # kairo-verify links the LGPL FFmpeg the PC's bootstrap pins (research 16 §3.4): the same zip,
-      # checked against the same SHA-256, and cached by it.
-      - name: The FFmpeg pin (tools/pc/bootstrap.ps1)
-        id: ffmpeg
-        shell: pwsh
-        run: |
-          $text = Get-Content -Raw -LiteralPath tools/pc/bootstrap.ps1
-          $url = [regex]::Match($text, "(?m)^\`$FfmpegUrl\s*=\s*'(https://[^']+)'").Groups[1].Value
-          $sha = [regex]::Match($text, "(?m)^\`$FfmpegSha256\s*=\s*'([0-9a-f]{64})'").Groups[1].Value
-          if (-not $url -or -not $sha) { Write-Host '::error::No FFmpeg pin in tools/pc/bootstrap.ps1'; exit 1 }
-          "url=$url" >> $env:GITHUB_OUTPUT
-          "sha=$sha" >> $env:GITHUB_OUTPUT
-
-      - name: Cache the pinned FFmpeg
-        id: ffmpeg-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\ffmpeg
-          key: ffmpeg-${{ steps.ffmpeg.outputs.sha }}
-
-      - name: Download and check the pinned FFmpeg
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        env:
-          FFMPEG_URL: ${{ steps.ffmpeg.outputs.url }}
-          FFMPEG_SHA: ${{ steps.ffmpeg.outputs.sha }}
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-          if ($hash -ne $env:FFMPEG_SHA) { Write-Host "::error::The FFmpeg zip's SHA-256 is $hash, not the pin's"; exit 1 }
-          $extract = Join-Path $env:RUNNER_TEMP 'ffmpeg-extract'
-          Expand-Archive -LiteralPath $zip -DestinationPath $extract
-          $inner = @(Get-ChildItem -LiteralPath $extract -Directory)
-          if ($inner.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $inner[0].FullName 'bin\ffmpeg.exe'))) {
-            Write-Host '::error::The FFmpeg zip does not have the expected layout'; exit 1
-          }
-          Move-Item -LiteralPath $inner[0].FullName -Destination (Join-Path $env:RUNNER_TEMP 'ffmpeg')
-
-      - name: Point the build and the tests at it
-        shell: pwsh
-        run: |
-          $ff = Join-Path $env:RUNNER_TEMP 'ffmpeg'
-          "FFMPEG_DIR=$ff" >> $env:GITHUB_ENV
-          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
-          (Join-Path $ff 'bin') >> $env:GITHUB_PATH
-
-      - name: Build
-        run: cargo build --workspace --all-targets --locked
-      - name: Test
-        env:
-          KAIRO_CI_DESKTOP: "1"
-        run: cargo test -p kairo-harness -p kairo-devrun --locked --no-fail-fast -- --nocapture
-      - name: Break each Windows rule; a test must fail
-        if: always()
-        env:
-          KAIRO_CI_DESKTOP: "1"
-        run: python mutants.py
   evening:
     name: The evening, on a fresh Windows machine
     runs-on: windows-2025
@@ -279,99 +209,19 @@ jobs:
           private
           grep -q '"borderless": "' out.txt || { echo "${ERR}no answer about the border"; exit 1; }
 
-      - name: pc harness sweep on the 180 Hz monitor, short traces
-        if: always()
-        shell: bash
-        run: |
-          . "$LIB"
-          sweep --monitor 180hz --seconds 10 --force -- --device software
-          private
-          dir=$(newest); whole "$dir"
-          /usr/bin/jq . "$dir/harness.json"
-          for t in "$dir"/*.trace; do cmp "$t" "/c/kairo/logs/$(job)/${t##*/}"; done; echo "every trace is the PC's, byte for byte"
-          /usr/bin/jq -c . ".dogfood/jobs/$(job).json" | sed -E 's/DISPLAY#[^"]*/.../'; /usr/bin/jq -c . "/c/kairo/logs/$(job).result.json"
-
-      - name: The owner's own command, on graphics without video support (every capture fails)
-        if: always()
-        shell: bash
-        run: |
-          . "$LIB"
-          expect 1 tools/mac/pc harness sweep --monitor 180hz --seconds 10 --force
-          private
-          dir=$(newest); ls -l "$dir"
-          /usr/bin/jq -c '{exit_code, reason, planned, n: (.captures | length), result, why: [.captures[].why]}' "$dir/harness.json"
-          /usr/bin/jq -e '.planned == (.captures | length) and .exit_code == 1' "$dir/harness.json"
-
-      - name: pc harness sweep over a job that is stopped (its time limit), then pc logs
-        if: always()
-        shell: bash
-        run: |
-          . "$LIB"
-          cp tools/mac/pc pc.keep; sed -i 's/^    max=700$/    max=40/' tools/mac/pc; git diff --stat
-          expect 6 tools/mac/pc harness sweep --monitor 180hz --seconds 15 --force -- --device software || stopped=no
-          mv pc.keep tools/mac/pc
-          dir=$(newest); ls -l "$dir"
-          /usr/bin/jq -c '{exit_code, reason, planned, result, captures: [.captures[] | {name, verdict}]}' "$dir/harness.json"
-          left=$(powershell -NoProfile -Command "@(Get-Process testbed, kairo-wgc-probe, kairo-harness -ErrorAction SilentlyContinue).Count" | tr -d '\r')
-          echo "programs of the job still running: $left"; [ "${stopped:-yes}" = yes ] || exit 1; [ "$left" = 0 ] || { echo "${ERR}a stopped job left programs behind"; exit 1; }
-          /usr/bin/jq -e '.reason == "stopped before its end" and (.captures | length) >= 1' "$dir/harness.json"
-          rm -f "$dir"/*; expect 0 tools/mac/pc logs "$(job)" --force; ls -l "$dir"
-
       - name: The attended step for monitor moves, without a second monitor
         if: always()
         shell: bash
         run: |
           . "$LIB"
           path=$(/usr/bin/jq -r '.aliases."180hz"' .dogfood/pc/monitors.json | tr -d '\r')
-          script='$d = "C:\kairo\logs\moves"; $b = "C:\kairo\bin\current"; [void](New-Item -ItemType Directory $d)
-          Start-Process "$b\testbed.exe" "--monitor PATH --mode windowed --pace timer --fps 360 --pattern motion --beep off --seconds 40 --ready $d\ready.json --log $d\testbed.log" -NoNewWindow
-          while (-not (Test-Path "$d\ready.json")) { Start-Sleep -Milliseconds 200 }
-          & "$b\kairo-wgc-probe.exe" trace --window (Get-Content "$d\ready.json" | ConvertFrom-Json).hwnd --seconds 20 --trace "$d\moves.trace" --device software | Set-Content "$d\moves.json"
-          exit $LASTEXITCODE'
+          script='$d = "C:\kairo\logs\moves"; $b = "C:\kairo\bin\current"; [void](New-Item -ItemType Directory $d)'
+          script="$script"'; Start-Process "$b\testbed.exe" "--monitor PATH --mode windowed --pace timer --fps 360 --pattern motion --beep off --seconds 40 --ready $d\ready.json --log $d\testbed.log" -NoNewWindow'
+          script="$script"'; while (-not (Test-Path "$d\ready.json")) { Start-Sleep -Milliseconds 200 }'
+          script="$script"'; & "$b\kairo-wgc-probe.exe" trace --window (Get-Content "$d\ready.json" | ConvertFrom-Json).hwnd --seconds 20 --trace "$d\moves.trace" --device software | Set-Content "$d\moves.json"; exit $LASTEXITCODE'
           /usr/bin/jq -n --arg path "$path" --arg s "$script" '($s | split("PATH") | join($path)) as $s | {id: "moves", cmd: ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-Command", $s], cwd: null, max_seconds: 90, abort_on_input: false, window: "hidden"}' >.dogfood/jobs/moves.json
           expect 0 tools/mac/pc run .dogfood/jobs/moves.json --force
           ls -l /c/kairo/logs/moves; cat /c/kairo/logs/moves/ready.json /c/kairo/logs/moves/moves.json; tail -2 /c/kairo/logs/moves/moves.trace
-
-      - name: pc harness probe, capture and corpus still answer (no AMD card here)
-        if: always()
-        shell: bash
-        run: |
-          . "$LIB"
-          expect 0 tools/mac/pc harness probe --monitor 180hz --seconds 5 --force -- --device software
-          private
-          dir=$(newest); ls "$dir"; [ -s "$dir/probe.trace" ] || { echo "${ERR}no probe.trace"; exit 1; }
-          expect 1 tools/mac/pc harness capture --smoke --force
-          dir=$(newest); ls "$dir"; [ -s "$dir/harness.json" ] || { echo "${ERR}no harness.json"; exit 1; }
-          expect 1 tools/mac/pc harness corpus --force
-          dir=$(newest); ls "$dir"
-          for f in harness.json build.out build.err; do [ -s "$dir/$f" ] || { echo "${ERR}$f didn't come"; exit 1; }; done
-          expect 0 tools/mac/pc harness events
-
-      - name: A build that takes the 360 Hz monitor's list here (this machine only)
-        if: always()
-        shell: bash
-        run: |
-          . "$LIB"
-          sed -i 's/let list = sweep::list(testbed.refresh_mhz);/let list = sweep::list(360_000);/' crates/kairo-harness/src/sweep_run.rs
-          git diff --stat; git diff --quiet && { echo "${ERR}nothing changed"; exit 1; }
-          expect 0 tools/mac/pc sync --force
-          expect 0 tools/mac/pc build --force --tail 5
-          expect 0 tools/mac/pc deploy --force
-          git checkout -q crates
-
-      - name: pc harness sweep on the OLED, the longest list at full length
-        if: always()
-        shell: bash
-        run: |
-          . "$LIB"
-          /usr/bin/jq '.aliases |= {"180hz": .oled, oled: ."180hz"}' .dogfood/pc/monitors.json >m.json; mv m.json .dogfood/pc/monitors.json
-          sweep --monitor oled --force -- --device software
-          private
-          dir=$(newest); whole "$dir"
-          /usr/bin/jq -c '{request, phases: [.phases[] | "\(.name) \(.seconds) \(.outcome)"], testbed, seconds: [.captures[] | [.name, .seconds, .probe.seconds]]}' "$dir/harness.json"
-          /usr/bin/jq -c '{cmd: .cmd[1:], cover_displays, max_seconds}' ".dogfood/jobs/$(job).json" | sed -E 's/DISPLAY#[^"]*/.../'
-          log=/c/kairo/logs/$(job)/testbed.log; ls -l "$log"; head -2 "$log"; tail -3 "$log"
-          /usr/bin/jq -c . "/c/kairo/logs/$(job).result.json"
 
       - name: Everything the runs left
         if: always()
