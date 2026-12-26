@@ -99,7 +99,7 @@ def mode_line($alone; $recorded):
         | "run \(.n)'s recording got \([.capture.delivery.new_per_second // 0, .capture.encoded_per_second // 0] | min | fixed) new pictures a second, not 60"
           + if .stats.avg_fps < 60 then ": the game itself drew \(.stats.avg_fps | fixed), so lower its settings" else "" end),
       (if $loss == null then "ab-stats gave no result: \($s.error // "no reason")"
-       elif ([$loss, 0] | max) - limit | fabs <= $noise then "runs of the same kind differ by \($noise | percent), and the loss is no further than that from the \(limit)% line: stand still where nothing moves, or use a benchmark loop"
+       elif ([$loss, 0] | max) - limit | fabs < $noise then "runs of the same kind differ by \($noise | percent), and the loss is no further than that from the \(limit)% line: stand still where nothing moves, or use a benchmark loop"
        else empty end)
     else empty end ] as $second
 | ($first + $second) as $why

@@ -21,7 +21,7 @@ if ($id -cnotmatch '^compare-[0-9]{8}-[0-9]{6}\z') { Fail 'the id must match ^co
 
 # --- The trace session ---------------------------------------------------------------------
 $session = 'KairoBench'
-$logman = Join-Path $env:SystemRoot 'System32\logman.exe'
+$logman = 'C:\Windows\System32\logman.exe'
 $recorders = @(Get-Process -Name 'PresentMon-2.6.0-x64' -ErrorAction SilentlyContinue)
 if ($recorders.Count -gt 0 -or @('running', 'queued') -contains (Get-KairoTask 'Run').State) {
     Say 'a job or PresentMon is running, so its trace session is left alone'

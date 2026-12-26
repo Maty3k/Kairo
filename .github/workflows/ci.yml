@@ -64,6 +64,10 @@ jobs:
           python3 tools/ci/test_house_rules.py
           python3 tools/ci/house_rules.py
 
+      # The Mac's half, with jq and a stand-in for the PC; the PC's half is in the bench script tests.
+      - name: What pc harness compare makes of its numbers (tools/ci/test_compare.py)
+        run: python3 tools/ci/test_compare.py
+
       # Windows PowerShell 5.1 reads a script without a byte-order mark in the ANSI code page.
       - name: PowerShell scripts are ASCII
         run: |
