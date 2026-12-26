@@ -161,11 +161,10 @@ case "$SELF" in *"'"* | *[![:print:]]*) die "the path of this script must not co
 ps_encode() { # stdin: PowerShell source -> stdout: Base64 of UTF-16LE, without comment lines
     grep -v '^[[:space:]]*#' | /usr/bin/iconv -f UTF-8 -t UTF-16LE | /usr/bin/base64 | tr -d '\n'
 }
-# TODO(verify) in M0: sshd runs '"cmd.exe" /d /c "<this line>"' (Win32-OpenSSH w32-doexec.c), and
-# cmd hands pwsh the inherited stdin and stdout unchanged (and, for sync, git too). This follows
-# from the Win32-OpenSSH source and cmd's documented quote rule (more than two quotes: the outer
-# pair is stripped), but has not run on the PC yet.
-# TODO(verify): Microsoft Defender does not object to "pwsh -EncodedCommand" started by sshd.
+# sshd runs '"cmd.exe" /d /c "<this line>"' (Win32-OpenSSH w32-doexec.c), and cmd hands pwsh the
+# inherited stdin and stdout unchanged (and, for sync, git too): by cmd's documented quote rule, more
+# than two quotes mean that the outer pair is stripped. It works on the PC since 2026-10-23, and
+# Microsoft Defender does not object to "pwsh -EncodedCommand" started by sshd.
 remote_command() { # the command line the PC's SSH shell (cmd.exe /d /c) runs; fails if too long
     local line
     line=$(printf '%s&' "${CLEAN_START[@]}")
