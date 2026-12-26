@@ -82,5 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The setup and undo commands are pasted into a Command Prompt (`cmd /d`) instead of a PowerShell window, which loads a module from the owner's Documents before anything is pasted, and both scripts load modules only from Windows' own folder (#46).
 - `pc build` ends when cargo does. Microsoft's compiler starts a usage-data helper that stays for about 15 minutes, and the build waited for it (#54).
 - The testbed's `--activate` waits at most 205 s before it asks for the foreground. Current Windows builds can report a foreground lock of 24.8 days, and a run then waited until its job's time limit. `kairo-verify log` says of an empty log that its program was stopped before it logged anything, instead of calling it another version's (#57).
+- The testbed's window, and the windows of `kairo-capture`'s tests, are topmost from the moment they are made. While another program's window is in front, Windows lets a program lift a window only in about its first half minute, and later says yes without doing it (#66).
 
 [Unreleased]: https://github.com/Maty3k/Kairo/commits/main

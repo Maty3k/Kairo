@@ -314,7 +314,12 @@ fn go(config: &Config, log: &mut Log) -> Result<(), Stop> {
             rect.height() as i32,
         ),
     };
-    let window = Window::create(WINDOW_CLASS, WINDOW_TITLE, frame, left, top, width, height)
+    let create = if config.topmost {
+        Window::create_on_top
+    } else {
+        Window::create
+    };
+    let window = create(WINDOW_CLASS, WINDOW_TITLE, frame, left, top, width, height)
         .map_err(|e| Stop(exit::DEVICE, e))?;
     if config.mode == Mode::Windowed {
         // The framed window, still hidden, must sit inside the monitor, so the pattern never
@@ -354,12 +359,6 @@ fn go(config: &Config, log: &mut Log) -> Result<(), Stop> {
     let stdin_eof = Arc::new(AtomicBool::new(false));
     if config.stop_on_stdin_eof {
         kairo_window::stdin::watch_eof(Arc::clone(&stdin_eof));
-    }
-    if config.topmost && !window.keep_on_top() {
-        return Err(Stop(
-            exit::DEVICE,
-            "the window can't be kept on top".to_owned(),
-        ));
     }
     if config.activate {
         if !wait_for_foreground_lock(&window, &stdin_eof, log) {
