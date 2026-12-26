@@ -358,29 +358,9 @@ Cr =  0.439215686 R - 0.398942163 G - 0.040273524 B + 128/255
 ```
 Pixel test (±1 code): black 16/128/128 · white 235/128/128 · 75% yellow 168/44/136 · 75% blue 28/212/120.
 
-### 3.3 HLSL (not compiled here; the Windows `#[test]` compiles every entry point)
+### 3.3 HLSL
 
-```hlsl
-// kairo_nv12.hlsl. Portions derived from OBS Studio libobs/data/color.effect and format_conversion.effect,
-// GPL-2.0-or-later, used under GPL-3.0; modified for Kairo 2026-10 (keep this notice; list in THIRD_PARTY_NOTICES).
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VSOut VSMain(uint id : SV_VertexID) { VSOut o; float2 t = float2((id << 1) & 2, id & 2);
-    o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = t; return o; }
-Texture2D<float4> src : register(t0); SamplerState linear_clamp : register(s0);
-cbuffer Tone : register(b0) { float scrgb_to_pq_unit; float lw_nits; float lmax_nits; float rel_scale; }; // 80/10000, Lw, Lmax, 10000/Lmax
-float4 PS_ScaleSdr(VSOut i) : SV_Target { return float4(src.SampleLevel(linear_clamp, i.uv, 0).rgb, 1); }
-float4 PS_ScaleHdrToSdr(VSOut i) : SV_Target {           // helpers ported from OBS color.effect (EETF: research 09 §3.4)
-    float3 c = max(rec709_to_rec2020(src.SampleLevel(linear_clamp, i.uv, 0).rgb * scrgb_to_pq_unit), 0.0);
-    if (lw_nits > lmax_nits) c = maxRGB_eetf_linear_to_linear(c, lw_nits, lmax_nits);
-    return float4(srgb_linear_to_nonlinear(saturate(rec2020_to_rec709(c) * rel_scale)), 1);
-}
-cbuffer Yuv : register(b1) { float4 cy; float4 cu; float4 cv; float2 texel; float2 pad; }; // xyz = row, w = offset; texel = 1/W, 1/H
-float  PS_Y (VSOut i) : SV_Target { return dot(cy.xyz, src.Load(int3(i.pos.xy, 0)).rgb) + cy.w; }
-float2 PS_UV(VSOut i) : SV_Target {                      // "left" siting: [1 2 1]/4 horizontally, [1 1]/2 vertically
-    float3 c = 0.5 * (src.SampleLevel(linear_clamp, float2(i.uv.x - texel.x, i.uv.y), 0).rgb + src.SampleLevel(linear_clamp, i.uv, 0).rgb);
-    return float2(dot(cu.xyz, c) + cu.w, dot(cv.xyz, c) + cv.w);
-}
-```
+*Changed 2026-12-26.* A listing stood here whose helpers were derived from OBS Studio's shaders. Decision 32 keeps such code out of Kairo, so it is gone, and nothing was ever built from it. Kairo's shaders are written new, from the formulas in §3.2 and §3.4 (M3's build plan, PR 3). They need these entry points: a full-screen triangle; a scaling pass, plain for SDR and with §3.4's curve for HDR; Y; and UV with "left" siting, which weighs three neighbours 1:2:1 across and two rows 1:1 down.
 
 Compile at engine start **[CK]**: `D3DCompile(src.as_ptr().cast(), src.len(), s!("kairo_nv12.hlsl"), None, None::<&ID3DInclude>, entry, s!("ps_5_0"), D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &mut code, Some(&mut errs as *mut _))`. `windows` 0.62.2 links `d3dcompiler_47.dll` via raw-dylib, so cargo-xwin needs no import lib; fxc is not available on the Mac. Optional cache: `%LOCALAPPDATA%\io.github.maty3k.kairo\cache\shaders\<hash>.cso`.
 
@@ -1202,7 +1182,7 @@ Prerequisites (M0/M1, outside the exit-rule clock): Mac `cargo xwin check` of th
 
 The PC-side budget sums to ≈6.25 days against a ~7-day exit rule, so do every Mac-only piece (task 1, the ring, aligner, mixer, cut maths) before the clock starts or in parallel, and stop gold-plating at the gate.
 
-Exit rule (plan, decision 26): log every engine day; count PC-available days only; exclude problems that reproduce with the FFmpeg CLI or a C++ sample. Same Rust/COM error class unresolved after 3 attempts, or an `unsafe` crash unresolved after a day, is a loop signal. Day 4 without an end-to-end hard path → draft the C# plan; ~7 counted days without the gate for Rust reasons → C#/.NET 10 NativeAOT (UI, contract, fixtures, mock and harness stay).
+Exit rule (plan, decisions 26 and 39): log every engine day; count PC-available days only; exclude problems that reproduce with the FFmpeg CLI or a C++ sample. Same Rust/COM error class unresolved after 3 attempts, or an `unsafe` crash unresolved after a day, is a loop signal. Day 4 without an end-to-end hard path → draft the C# plan; 7 counted days, or 14 calendar days after M3 starts, without the gate → stop engine work and ask the owner whether to go on in Rust or switch to C#/.NET 10 NativeAOT (UI, contract, fixtures, mock and harness stay either way). Nothing switches without an answer.
 
 ---
 

@@ -31,7 +31,7 @@ Line numbers refer to FFmpeg **n9.0.2** (`ffmpeg-9.0.2.tar.xz` from ffmpeg.org, 
 3. **AMF has an `av_assert0` trap.** `amfenc.c:411` aborts the process if `frame->hw_frames_ctx->data != avctx->hw_frames_ctx->data`. Frames must come from the exact frames context set on the encoder **[H]**.
 4. **QSV plus texture arrays is broken in FFmpeg's mapping code when `D3D11_BIND_RENDER_TARGET` is set.** The array index is replaced by `MFX_INFINITE`, so slices other than 0 fail to map (`hwcontext_qsv.c:2081-2085, 2164-2170`). Use the dynamic pool, which gives one texture per frame.
    - **[Corrected]** The brief's CLI line `scale_d3d11=format=nv12,hwmap=derive_device=qsv` feeds a 10-slice render-target array (`vf_scale_d3d11.c:376-383`). By this reading it should fail on 9 of every 10 frames **[M: source reading, not run]**.
-5. **NV12 conversion: a two-pass HLSL shader, ported in part from OBS (GPL-2.0-or-later, so allowed in GPL-3.0 Kairo with notices).**
+5. **NV12 conversion: a two-pass HLSL shader of Kairo's own.** (This report planned to port parts of OBS's. Decision 32 rules that out, although the licences would allow it.)
    - Pass A scales the capture into an RGBA intermediate at output size, tone-mapping first when the source is HDR.
    - Pass B writes Y (R8) and UV (R8G8, half size, "left" chroma siting) with the BT.709 limited-range matrix given below.
    - Compile at **runtime with `D3DCompile`**: `windows` 0.62.2 links `d3dcompiler_47.dll` via raw-dylib, so no import library and no fxc are needed under cargo-xwin. OBS does the same, with an on-disk cache **[H]**.
@@ -383,78 +383,17 @@ Expected 8-bit codes, used by the pixel test in §10:
 
 - The SDR desktop is sRGB-encoded. Like OBS and Game Bar, Kairo applies the 709 matrix to those values and signals BT.709 (1/1/1). The difference between the sRGB and 709 transfer curves is ignored by every desktop recorder **[M]**.
 
-### 3.3 HLSL sketch
+### 3.3 HLSL
 
-```hlsl
-// kairo_nv12.hlsl: SDR/HDR → NV12, BT.709 limited range.
-// Portions derived from OBS Studio libobs/data/color.effect and format_conversion.effect,
-// Copyright (C) Lain Bailey <lain@obsproject.com>, jpark37 and OBS contributors,
-// GPL-2.0-or-later; distributed here under GPL-3.0-or-later. Modified for Kairo, 2026-10.
+*Changed 2026-12-26.* A sketch stood here whose helpers were derived from OBS Studio's shaders. Decision 32 keeps such code out of Kairo, so it is gone, and nothing was ever built from it. What Kairo's own shaders need is in §3.2 (matrix, passes, siting), §3.5 (HDR) and the published formulas: SMPTE ST 2084 for PQ, ITU-R BT.2390 for the EETF, BT.2020 and BT.709 for the primaries, IEC 61966-2-1 for sRGB. The notes on it that still hold:
 
-struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-VSOut VSMain(uint id : SV_VertexID) {                    // (0,0) (2,0) (0,2) fullscreen triangle
-    VSOut o; float2 t = float2((id << 1) & 2, id & 2);
-    o.pos = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = t; return o;
-}
-
-Texture2D<float4> src : register(t0);
-SamplerState linear_clamp : register(s0);                // MIN_MAG_MIP_LINEAR, ADDRESS_CLAMP
-
-cbuffer Tone : register(b0) { float scrgb_to_pq_unit; float lw_nits; float lmax_nits; float rel_scale; };
-// scrgb_to_pq_unit = 80/10000 (scRGB 1.0 = 80 nits; PQ helpers use 1.0 = 10000 nits)
-// rel_scale = 10000 / lmax_nits (so the target peak maps to 1.0)
-
-// --- Pass A ---
-float4 PS_ScaleSdr(VSOut i) : SV_Target { return float4(src.SampleLevel(linear_clamp, i.uv, 0).rgb, 1); }
-
-float4 PS_ScaleHdrToSdr(VSOut i) : SV_Target {           // needs rec709_to_rec2020, maxRGB_eetf_linear_to_linear,
-    float3 c = src.SampleLevel(linear_clamp, i.uv, 0).rgb * scrgb_to_pq_unit;   //       rec2020_to_rec709 and
-    c = max(rec709_to_rec2020(c), 0.0);                  //       srgb_linear_to_nonlinear from OBS color.effect
-    if (lw_nits > lmax_nits) c = maxRGB_eetf_linear_to_linear(c, lw_nits, lmax_nits);
-    c = saturate(rec2020_to_rec709(c) * rel_scale);      // gamut clip to 709, 1.0 = target peak
-    return float4(srgb_linear_to_nonlinear(c), 1);       // same transfer as the SDR desktop
-}
-
-// --- Pass B (src = Pass A output, same size as the luma plane) ---
-cbuffer Yuv : register(b0) { float4 cy; float4 cu; float4 cv; float2 texel; float2 pad; }; // texel = (1/W, 1/H)
-
-float PS_Y(VSOut i) : SV_Target {                         // 1:1 texel load
-    float3 c = src.Load(int3(i.pos.xy, 0)).rgb;
-    return dot(cy.xyz, c) + cy.w;
-}
-
-float2 PS_UV(VSOut i) : SV_Target {                       // rendered at W/2 × H/2
-    // i.uv = ((2x+1)/W, (2y+1)/H): the shared edge of luma columns 2x|2x+1 and rows 2y|2y+1.
-    // Two bilinear taps at u-1/W and u give [1 2 1]/4 horizontally around column 2x
-    // ("left" siting, H.264 default) and [1 1]/2 vertically, as OBS's VSTexPos_Left/PS_UV_Wide.
-    float3 a = src.SampleLevel(linear_clamp, float2(i.uv.x - texel.x, i.uv.y), 0).rgb;
-    float3 b = src.SampleLevel(linear_clamp, i.uv, 0).rgb;
-    float3 c = 0.5 * (a + b);
-    return float2(dot(cu.xyz, c) + cu.w, dot(cv.xyz, c) + cv.w);
-}
-```
-
-- **Scaling quality.** Bilinear in Pass A is fine at exactly 2× (4K → 1080p becomes a box filter). At 1440p → 1080p (the user's monitors, 1.333×) it softens and aliases slightly. Port OBS `bicubic_scale.effect` (also GPL-2+) if S2 screenshots show it **[Estimate]**.
+- **Scaling quality.** Bilinear in Pass A is fine at exactly 2× (4K → 1080p becomes a box filter). At 1440p → 1080p (the user's monitors, 1.333×) it softens and aliases slightly. A bicubic pass of Kairo's own if S2 screenshots show it **[Estimate]**.
 - **Gamma-correct scaling (optional).** Copy the WGC frame into a `B8G8R8A8_TYPELESS` texture (`CopyResource` allows the same type group). Sample it through a `B8G8R8A8_UNORM_SRGB` SRV, which linearises, and write Pass A to an `R8G8B8A8_UNORM_SRGB` RTV, which re-encodes. You cannot create an `_SRGB` view on a fully typed `B8G8R8A8_UNORM` texture **[M: D3D11 view-casting rules]**.
 - **Constants.** Pass B's `cy`/`cu`/`cv` are the §3.2 rows: xyz = coefficients, w = offset.
 
-### 3.4 The EETF code being ported (OBS `color.effect`, verbatim logic)
+### 3.4 The EETF
 
-```hlsl
-float eetf_0_Lmax(float maxRGB1_pq, float Lw, float Lmax) {   // ITU-R BT.2390 EETF, PQ domain
-    float Lw_pq = linear_to_st2084_channel(Lw / 10000.);
-    float E1 = saturate(maxRGB1_pq / Lw_pq);
-    float maxLum = linear_to_st2084_channel(Lmax / 10000.) / Lw_pq;
-    float KS = (1.5 * maxLum) - 0.5;
-    float E2 = E1;
-    if (E1 > KS) {
-        float T = (E1 - KS) / (1. - KS), T2 = T * T, T3 = T2 * T;
-        E2 = (2.*T3 - 3.*T2 + 1.) * KS + (T3 - 2.*T2 + T) * (1. - KS) + (-2.*T3 + 3.*T2) * maxLum;
-    }
-    return E2 * Lw_pq;
-}
-// maxRGB_eetf_linear_to_linear(rgb, Lw, Lmax) scales rgb by EETF(maxRGB)/maxRGB, with maxRGB floored at 6.10352e-5
-```
+*Changed 2026-12-26.* The listing here was OBS's, and is gone for the same reason. The curve is BT.2390's: in the PQ domain, relative to the source's peak, unchanged below the knee `1.5 × maxLum − 0.5`, a Hermite spline above it, scaled by the brightest of the three channels so that hues keep. `kairo_core::testsig::bt2390_eetf` is Kairo's own, written from the formula, and the shader's test compares with it.
 
 ### 3.5 HDR → SDR: parameters and numbers
 
@@ -498,6 +437,8 @@ float eetf_0_Lmax(float maxRGB1_pq, float Lw, float Lmax) {   // ITU-R BT.2390 E
 - QSV cannot take this path, so QSV falls back to `h264_mf`.
 
 ### 3.7 Licence check of the OBS shaders [H]
+
+*Kept as the record; Kairo uses none of it (decision 32).*
 
 - **`libobs/data/format_conversion.effect`** carries the header "Copyright (C) 2023 by Lain Bailey … GNU General Public License … either version 2 of the License, or (at your option) any later version."
 - **`libobs/data/color.effect`** has **no** file header. It is covered by the repository licence: README.rst says "distributed under the GNU General Public License v2 (or any later version)", and COPYING is the GPLv2 text.
@@ -877,7 +818,6 @@ FFMPEG_DIR=~/kairo-deps/ffmpeg-9.0-lgpl-shared cargo xwin check --target x86_64-
 | `bindgen` (transitive) | 0.73.2 | via the sys crate (needs libclang) | BSD-3 |
 | `cargo-xwin` (tool) | 0.23.1 | Mac compile check | MIT |
 | FFmpeg | 9.0.2 line (BtbN `n9.0.2-29-g6dfaba896f` lgpl-shared for the beta) | DLLs | LGPLv3 |
-| OBS shader code | `color.effect`, `format_conversion.effect` (master, 2024-11-11 last change to color.effect) | ported HLSL | GPL-2.0-or-later |
 
 ---
 
@@ -1017,7 +957,7 @@ ffprobe -v error -show_entries format_tags -of json clip.mp4          # title, c
    - Gate each with a real 5-frame probe.
 4. **Default `bf=0` and `use_editlist=0` in v1.** This replaces "B-frames 2 where supported" in brief D3 and §2.8. Add an S2 VMAF test for `bf=2` and the edit-list player matrix before changing it.
 5. **HDR.** Change the brief's HDR note: OBS uses Reinhard for display capture, and the EETF is a Kairo choice. Add an S1 task comparing the EETF, clip and Reinhard on the HDR OLED, and expose the result as a setting.
-6. **Shaders.** Runtime `D3DCompile` with embedded HLSL. No `build.rs` shader step. A Windows-only shader test. OBS attribution files go in `THIRD_PARTY_NOTICES`.
+6. **Shaders.** Runtime `D3DCompile` with embedded HLSL. No `build.rs` shader step. A Windows-only shader test.
 7. **NV12 output check.** A capability check plus the bad-NV12 self-test at startup, with a BGRA-into-encoder fallback.
 8. **Device.** Kairo creates its own D3D11 device on the encode adapter, with multithread protection. Reconcile this with the capture plan: windows-capture creates its own device.
 9. **Save path.** A per-save muxer with `+faststart`, timestamps rescaled after the header, dts-ordered writes from `av_packet_ref` snapshots, mixed track default, track titles, iTunes tags plus a JSON `description`, `colr` checked. Store `codec::Parameters` per encoder session. **No save across sessions.**
