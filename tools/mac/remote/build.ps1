@@ -155,9 +155,23 @@ if (-not $what) { $what = '(no commit)' }
 if ($dirty) { $what += ' with uncommitted changes on the PC' }
 Say ('building ' + $what + ' as job ' + $id + ' in the owner''s session: cargo ' + ($cargoArgs -join ' '))
 
+# Microsoft's compiler and linker start VCTIP.EXE, their usage-data helper, which stays for about 15
+# minutes. The kairo-devrun that has been on the PC since October waits for every process of a job, so a
+# build would seem to take that long. This ends the helper once cargo has finished, if it started after
+# the job did. Processes are looked up by name only, so no other one is opened.
+function Stop-CompilerHelper([DateTime]$Since) {
+    if (@(Get-Process -Name 'cargo' -ErrorAction SilentlyContinue).Count -gt 0) { return }
+    foreach ($helper in @(Get-Process -Name 'vctip' -ErrorAction SilentlyContinue)) {
+        try {
+            if ($helper.StartTime.ToUniversalTime() -ge $Since) { Stop-Process -Id $helper.Id -Force -ErrorAction Stop }
+        } catch { } # it has just ended by itself
+    }
+}
+
 # A fullscreen window means the owner is back (a game, a video): stop, as builds always have. This
 # runs only while this session is connected; kairo-devrun's own input stop doesn't need it.
 $stopWhen = {
+    Stop-CompilerHelper $run.Started
     if ($Pc['Force']) { return '' }
     $watch = Get-KairoWatch
     if ($watch.State -eq 'busy') { return $watch.Reason }
@@ -242,10 +256,12 @@ Write-BuildRecord $id ([ordered]@{
 $seconds = [int]($ended - $run.Started).TotalSeconds
 $tail = 60
 if ($Pc['Tail']) { $tail = [int]$Pc['Tail'] }
-if ($stoppedFor -or ($aborted -and $reason -ceq 'input')) {
+# kairo-devrun's stops for the owner: their input, a game, another program's fullscreen window, or no
+# answer about one of these. The PC is busy then; the build itself didn't fail.
+if ($stoppedFor -or ($aborted -and (@('input', 'game', 'fullscreen', 'blind') -ccontains $reason))) {
     $why = $reason
     if ($stoppedFor) { $why = $stoppedFor }
-    Say ('STOPPED after ' + $seconds + ' s: the owner became active (' + $why + '). Nothing was deployed.')
+    Say ('STOPPED after ' + $seconds + ' s: the PC is no longer free (' + $why + '). Nothing was deployed.')
     Show-Tail $run.ErrFile 10 -Since $run.Started
     Exit-Pc 3
 }

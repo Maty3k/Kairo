@@ -629,7 +629,8 @@ pub fn recipes(encoder: Encoder) -> Vec<Recipe> {
             .fails(&["content.bars_lines"], &["content.bars"]),
         R::mux("unreadable", Video::Defect(Defect::Unreadable), None)
             .fails(&["content.barcode"], &[]),
-        R::mux("cue", Video::Good, Some(Defect::Cue)).fails(&["audio.cue"], &[]),
+        // A cue is sound between the track's own beeps too; another track's beep, found as one, isn't.
+        R::mux("cue", Video::Good, Some(Defect::Cue)).fails(&["audio.cue"], &["audio.tone_snr"]),
         R::mux("leak", Video::Good, Some(Defect::Leak)).fails(&["audio.routing"], &[]),
         R::mux("noisy", Video::Good, Some(Defect::Noisy)).fails(&["audio.tone_snr"], &[]),
         R {
@@ -637,6 +638,13 @@ pub fn recipes(encoder: Encoder) -> Vec<Recipe> {
             ..R::mux("curve-swap", Video::Hdr(Curve::MatchSdrApps), None)
                 .fails(&["hdr.curve_levels"], &[])
         },
+        R::mux("av1000", Video::Good, Some(Defect::Av1000))
+            .fails(&["av.offset", "audio.routing"], &[]),
+        R::mux("voice-stops", Video::Good, Some(Defect::VoiceStops)).fails(&["audio.routing"], &[]),
+        R::mux("dead-right", Video::Good, Some(Defect::DeadRight)).fails(&["audio.routing"], &[]),
+        R::mux("bottom-edge", Video::Defect(Defect::BottomEdge), None)
+            .fails(&["content.picture"], &[]),
+        R::mutate("rotated", Op::Rotate, &["tracks.layout"]),
     ];
     if encoder == Encoder::Ipcm {
         out.retain(|r| r.name != "bframes");

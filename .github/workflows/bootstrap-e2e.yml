@@ -417,9 +417,13 @@ jobs:
             $line = $template[0].Replace('<COMMIT-SHA>', $env:COMMIT).Replace('<public key>', [IO.File]::ReadAllText("$env:USERPROFILE\.ssh\$Mac.pub").Trim())
             $line = $line.Replace(' -NoProfile ', ' -NoProfile -InputFormat None ') -replace '"$', ' -SshOnly"'
             [IO.File]::WriteAllText("$env:RUNNER_TEMP\paste.txt", "$line`r`n$Answer`r`n")
-            $screen = @(cmd.exe /d /c 'C:\Windows\System32\cmd.exe /d <paste.txt 2>&1')
-            $screen | Out-Host
-            return ($screen -join "`n")
+            for ($try = 1; $try -le 4; $try++) {
+              $screen = @(cmd.exe /d /c 'C:\Windows\System32\cmd.exe /d <paste.txt 2>&1') -join "`n"
+              $screen | Out-Host
+              if ($screen -notmatch 'Exception calling "DownloadString"') { break }
+              Start-Sleep -Seconds 20 # GitHub's download server is down for a moment; nothing ran
+            }
+            return $screen
           }
           $failed = 0
           function Assert-That([bool] $Ok, [string] $What) { # the step fails at its end, so one run shows every failure

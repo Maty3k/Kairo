@@ -2,11 +2,12 @@
 //! The content checks on decoded pictures and audio (docs/research/16-verify-testbed/README.md
 //! §6.3, §6.5): `decode.clean`, `content.barcode`, `cadence.drops_dups`, `cadence.judder`,
 //! `content.flash`, `content.bars`, `content.colour_matrix`, `content.bars_lines`,
-//! `content.levels`, `hdr.curve_levels`, `source.stability`, and the audio checks of
-//! [`super::audio`]. With the testbed's log (`--testbed-log`, README §4.9) the rates, the run tag
-//! and the HDR levels come from it, steps the testbed's own misses explain count as the source's
-//! and not the clip's ([`super::source::Excuses`]), `source.stability` judges the testbed, and
-//! A/V is exact where the log has display times.
+//! `content.levels`, `hdr.curve_levels`, `source.stability`, `content.window` (in
+//! [`super::window`]), and the audio checks of [`super::audio`]. With the testbed's log
+//! (`--testbed-log`, README §4.9) the rates, the run tag and the HDR levels come from it, steps
+//! the testbed's own misses explain count as the source's and not the clip's
+//! ([`super::source::Excuses`]), `source.stability` judges the testbed, and A/V is exact where
+//! the log has display times.
 //!
 //! Every picture's and sample's time comes from Kairo's sample tables, never from the decoder.
 
@@ -14,7 +15,9 @@ use std::ops::ControlFlow;
 
 use serde_json::json;
 
+use super::look::{self, Watch};
 use super::source::{Excuses, Source};
+use super::window::window;
 use super::{Ctx, Finding, Outcome, Status, audio, skipped, weigh};
 use crate::analyze::bars::{self, BandSums, Bands, FrameBars};
 use crate::analyze::cadence::{self, Counts, Event, Shows};
@@ -47,6 +50,8 @@ pub struct Decoded {
     bands: Option<Bands>,
     /// Each picture's whole patches, measured when its barcode read.
     patches: Vec<Vec<Patch>>,
+    /// The black and the still stretches of a clip that needn't show the pattern.
+    watch: Watch,
     /// Each audio track as decoded, in file order.
     pub audio: Vec<DecodedAudio>,
 }
@@ -56,6 +61,8 @@ pub struct Decoded {
 pub struct DecodedAudio {
     /// Its (L+R)/2 at 48 kHz, at most [`profile::AUDIO_MAX_SECONDS`].
     pub samples: Vec<f32>,
+    /// Its (L−R)/2, as long; empty unless it is stereo.
+    pub side: Vec<f32>,
     /// How its decode went, in sample frames.
     pub stats: Result<DecodeStats, DecodeError>,
     /// Whether it was cut at [`profile::AUDIO_MAX_SECONDS`].
@@ -64,11 +71,11 @@ pub struct DecodedAudio {
 
 /// How many unreadable pictures' band sums may wait for the barcode line. A picture is scored as
 /// soon as the next readable one shows its neighbours at most 64 frames apart, so only long or
-/// out-of-order unreadable runs wait: about 169 KB each at 1440p, 20 MB at most.
+/// out-of-order unreadable runs wait: about 215 KB each at 1440p, 26 MB at most.
 const PENDING_MAX: usize = 120;
 
 /// The checks this build runs.
-pub(crate) const RUNS: [&str; 17] = [
+pub(crate) const RUNS: [&str; 20] = [
     "decode.clean",
     "content.barcode",
     "cadence.drops_dups",
@@ -80,12 +87,15 @@ pub(crate) const RUNS: [&str; 17] = [
     "content.levels",
     "hdr.curve_levels",
     "source.stability",
+    "content.window",
     "av.offset",
     "av.offset_tight",
     "av.inter_track",
     "audio.tone_snr",
     "audio.routing",
     "audio.cue",
+    "content.picture",
+    "content.look",
 ];
 
 /// The audio checks.
@@ -198,6 +208,7 @@ fn decode_capped(
         pending_dropped: 0,
         bands: None,
         patches: Vec::new(),
+        watch: Watch::default(),
         audio: Vec::new(),
     };
     let mut geometry: Option<(usize, usize, Option<Geometry>)> = None;
@@ -226,6 +237,9 @@ fn decode_capped(
             previous = Some(n);
             n
         });
+        if plan.content == Content::IfPattern {
+            decoded.watch.see(index, planes);
+        }
         let sums = decoded.bands.as_ref().and_then(|b| b.sums(planes));
         let (frame_bars, patches) = match (number.and_then(|n| u64::try_from(n).ok()), sums) {
             (Some(n), Some(sums)) => (
@@ -270,14 +284,18 @@ fn decode_capped(
     });
     decoded.stats = stats;
     for (track, &(channels, packets)) in audio.iter().enumerate() {
-        // AAC gives 1,024 sample frames a packet: room for exactly those, so a 10-minute track
-        // holds 115 MB, not the 134 MB a doubling vector would reach.
-        let mut samples = Vec::with_capacity(cap.min(packets.saturating_mul(1_024)));
+        // AAC gives 1,024 sample frames a packet: room for exactly those, so 10 minutes of a
+        // track's (L+R)/2 hold 115 MB, not the 134 MB a doubling vector would reach.
+        let room = cap.min(packets.saturating_mul(1_024));
+        let mut samples = Vec::with_capacity(room);
+        let mut side = Vec::with_capacity(if channels == 2 { room } else { 0 });
         let mut truncated = false;
         let stats = decoder.audio(track, channels, &mut |chunk| {
             analyze::audio::downmix(chunk, channels, &mut samples);
+            analyze::audio::side(chunk, channels, &mut side);
             if samples.len() >= cap {
                 samples.truncate(cap);
+                side.truncate(cap);
                 truncated = true;
                 return ControlFlow::Break(());
             }
@@ -285,6 +303,7 @@ fn decode_capped(
         });
         decoded.audio.push(DecodedAudio {
             samples,
+            side,
             stats,
             truncated,
         });
@@ -389,9 +408,7 @@ fn analyse(ctx: &Ctx<'_>, decoded: &Decoded) -> Analysis {
         Some(s) => {
             let screen = Some(s.screen(&numbers, &pts, timescale));
             let mut excuses = Excuses::new(s, f, screen);
-            let counts = cadence::count_excluding(&numbers, fs, f, |at, from, to| {
-                excuses.excuse(at, from, to)
-            });
+            let counts = cadence::count_excluding(&numbers, fs, f, |e| excuses.explains(e));
             excused_until = excuses.used_until();
             counts
         }
@@ -560,6 +577,22 @@ fn step_error_p99(line: &Line, numbers: &[Option<i64>], timescale: u64, fps: u32
     Some(errors[rank - 1])
 }
 
+/// `content.look` on the clip's pictures and on its Mix and Game tracks, or an export's one track.
+fn needs_look(ctx: &Ctx<'_>, decoded: &Decoded, a: &Analysis) -> Outcome {
+    let seconds = |ticks: i64| ticks as f64 / a.timescale.max(1) as f64;
+    let last = ctx.samples.last().map_or(0, |s| i64::from(s.duration));
+    let end = a.pts.last().map(|t| t + last);
+    let times: Vec<f64> = a.pts.iter().copied().chain(end).map(seconds).collect();
+    let tracks: Vec<(&str, &[f32], &[f32])> = ctx
+        .audio()
+        .zip(&decoded.audio)
+        .map(|((_, t), a)| (super::tracks::title(t).unwrap_or("the sound"), a))
+        .filter(|(title, _)| decoded.audio.len() == 1 || matches!(*title, "Mix" | "Game"))
+        .map(|(title, a)| (title, a.samples.as_slice(), a.side.as_slice()))
+        .collect();
+    look::look(&decoded.watch, &times, &tracks)
+}
+
 /// The content findings, in the order of [`profile::CONTENT_CHECKS`].
 pub(crate) fn findings(
     ctx: Option<&Ctx<'_>>,
@@ -623,7 +656,16 @@ pub(crate) fn findings(
             ));
             continue;
         }
-        if plan.content == Content::IfPattern && !shows_pattern {
+        let real = plan.content == Content::IfPattern && !shows_pattern;
+        if id == "content.look" {
+            let outcome = match real {
+                true => needs_look(ctx, decoded, &analysis),
+                false => Outcome::skip("the clip shows the testbed pattern, which says more"),
+            };
+            out.push(weigh(id, outcome, mode));
+            continue;
+        }
+        if real {
             out.push(skipped(
                 id,
                 required,
@@ -648,13 +690,32 @@ pub(crate) fn findings(
             ("av.offset_tight", Some(Some(a))) => audio::av_offset_tight(a),
             ("av.inter_track", Some(Some(a))) => audio::av_inter_track(a),
             ("audio.tone_snr", Some(Some(a))) => audio::tone_snr(a, plan),
-            ("audio.routing", Some(Some(a))) => audio::routing(a),
+            ("audio.routing", Some(Some(a))) => {
+                let mut outcome = audio::routing(a);
+                if plan.gate_m3 {
+                    outcome.fails.extend(dead_mic(ctx, decoded));
+                }
+                outcome
+            }
             ("audio.cue", Some(Some(a))) => audio::cue(a),
             _ => video_check(id, plan, decoded, &analysis, hdr),
         };
         out.push(weigh(id, outcome, mode));
     }
     out
+}
+
+/// What is wrong with a gate clip's Mic track when no microphone was heard: a save needn't hold a
+/// mic marker, but a live microphone's own noise is far above one step of 16-bit sound (−90 dBFS).
+fn dead_mic(ctx: &Ctx<'_>, decoded: &Decoded) -> Option<String> {
+    let mic = ctx
+        .audio()
+        .position(|(_, t)| super::tracks::title(t) == Some("Mic"))?;
+    let samples = &decoded.audio.get(mic)?.samples;
+    let peak = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    let silence = analyze::audio::SILENCE_DB;
+    (analyze::audio::db(f64::from(peak)) < silence)
+        .then(|| format!("Mic: never above {silence} dBFS, so no microphone was recorded"))
 }
 
 /// A video content check.
@@ -672,6 +733,12 @@ fn video_check(
             analysis.source.as_ref().map(|s| s.run_tag),
         ),
         "source.stability" => source_stability(analysis),
+        "content.window" => window(
+            plan.press,
+            analysis.source.as_ref(),
+            &analysis.numbers,
+            analysis.fps,
+        ),
         "cadence.drops_dups" => drops_dups(plan, analysis),
         "cadence.judder" => judder(plan, analysis),
         "content.flash" => flash(analysis),
@@ -682,6 +749,7 @@ fn video_check(
             Outcome::skip("the patches are HDR: hdr.curve_levels judges them")
         }
         "content.levels" | "hdr.curve_levels" => patch_levels(decoded, hdr),
+        "content.picture" => look::picture(&decoded.readings, &analysis.bars),
         _ => Outcome::skip("unknown check"),
     }
 }
@@ -712,6 +780,7 @@ fn audio_analysis<'d>(
                 .audio
                 .get(i)
                 .map_or(&[][..], |a| a.samples.as_slice()),
+            side: decoded.audio.get(i).map_or(&[][..], |a| a.side.as_slice()),
             truncated: decoded.audio.get(i).is_some_and(|a| a.truncated),
         })
         .collect();
@@ -755,11 +824,17 @@ fn audio_analysis<'d>(
         .map(|a| a.samples.len())
         .max()
         .unwrap_or(0) as f64;
-    let voice = plan
-        .voice_log
-        .as_ref()
-        .zip(clock)
-        .map(|(log, clock)| audio::voice_from_log(&super::source::voices(log), clock, longest));
+    let tone = plan.voice_log.as_ref();
+    let voice = tone.zip(clock).map(|(log, clock)| {
+        let offset = f64::from(log.header.offset_ms) / 1_000.0;
+        audio::voice_from_log(&super::source::voices(log), offset, clock, longest)
+    });
+    let played = audio::Played {
+        game,
+        voice,
+        voice_db: tone.map_or(kairo_core::testsig::BEEP_PEAK_DBFS, |log| log.header.dbfs),
+        synthetic: plan.profile == Profile::Test,
+    };
     let placeholder;
     let cue = match plan.cue.as_deref() {
         Some(cue) => cue,
@@ -768,14 +843,14 @@ fn audio_analysis<'d>(
             &placeholder
         }
     };
-    Some(audio::Audio::new(tracks, game, voice, cue))
+    Some(audio::Audio::new(tracks, played, cue))
 }
 
 /// A content check this build can't run yet: an error when it is required and the clip must
 /// show the pattern, or does.
 fn not_yet(id: &'static str, mode: Mode, plan: &Plan, shows_pattern: bool) -> Finding {
     let required = mode == Mode::Required;
-    if required && (plan.content == Content::Required || plan.gate_m3 || shows_pattern) {
+    if required && (plan.content == Content::Required || shows_pattern) {
         Finding {
             status: Status::Error,
             detail: "this build can't run it yet (research 16's next PRs)".to_owned(),
@@ -979,9 +1054,19 @@ fn set_aside(counts: &Counts) -> String {
     }
 }
 
-fn describe(e: &Event, what: &str) -> String {
+fn describe(e: &Event) -> String {
+    let what = match e.over {
+        _ if e.to < e.from => "backward",
+        0 => "judder",
+        1.. => "skip",
+        _ => "repeat",
+    };
+    let hidden = match e.frame - e.before {
+        0 | 1 => String::new(),
+        n => format!(", {} unreadable before it", n - 1),
+    };
     format!(
-        "frame {}: testbed frame {} → {} ({what})",
+        "frame {}: testbed frame {} → {} ({what}{hidden})",
         e.frame, e.from, e.to
     )
 }
@@ -1001,7 +1086,10 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
     let ideal = a.ideal.map_or(0.0, |i| i.0);
     let share = counts.drop_dup_share();
     let excess = share - ideal;
-    let test = plan.profile == Profile::Test;
+    let (test, smoke) = (
+        plan.profile == Profile::Test,
+        plan.profile == Profile::Smoke,
+    );
     let mut outcome = Outcome {
         value: json!({"steps": counts.steps, "repeats": counts.repeats, "skipped": counts.skipped,
                       "backwards": counts.backwards, "share": share, "ideal_share": ideal,
@@ -1024,34 +1112,44 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
         ..Outcome::default()
     };
     if let Some((rate, hz)) = a.too_fast {
-        outcome.fails.push(format!(
-            "the barcodes show a {rate:.2} fps testbed, faster than the expect file's {hz} Hz"
-        ));
+        outcome.violation(
+            !smoke,
+            format!(
+                "the barcodes show a {rate:.2} fps testbed, faster than the expect file's {hz} Hz"
+            ),
+        );
     }
-    let events = || {
-        counts.events.iter().map(|e| {
-            let what = if e.to == e.from {
-                "repeat"
-            } else if e.to < e.from {
-                "backward"
-            } else {
-                "skip"
-            };
-            describe(e, what)
-        })
-    };
+    let events = || counts.events.iter().map(describe);
     if test {
         // Gate 1's synthetic clips: not one event (M1:188).
         outcome.fails.extend(events());
     } else {
-        outcome.require(excess <= profile::DROPS_DUPS_MAX_EXCESS, || {
-            format!(
-                "{:.2}% repeated or skipped, {:.2}% above the ideal's {:.2}%",
-                100.0 * share,
-                100.0 * excess,
-                100.0 * ideal
-            )
-        });
+        if smoke {
+            // Whoever held the picture, the testbed's own stalls included: one that stands still
+            // says nothing about the capture.
+            let seen = cadence::count(&a.numbers, fs, fps).unwrap_or_default();
+            let held = seen.repeats as f64 / seen.steps.max(1) as f64;
+            let slower = (1.0 - f64::from(fs) / f64::from(fps)).max(0.0);
+            outcome.value["still_share"] = json!(held);
+            outcome.limit["max_still"] = json!(profile::SMOKE_MAX_REPEATS + slower);
+            outcome.require(held - slower <= profile::SMOKE_MAX_REPEATS, || {
+                format!(
+                    "the picture stands still in {:.1}% of the frames",
+                    100.0 * held
+                )
+            });
+        }
+        if excess > profile::DROPS_DUPS_MAX_EXCESS {
+            outcome.violation(
+                !smoke,
+                format!(
+                    "{:.2}% repeated or skipped, {:.2}% above the ideal's {:.2}%",
+                    100.0 * share,
+                    100.0 * excess,
+                    100.0 * ideal
+                ),
+            );
+        }
         outcome.require(counts.backwards == 0, || {
             format!("{} steps go back in time", counts.backwards)
         });
@@ -1066,35 +1164,18 @@ fn drops_dups(plan: &Plan, a: &Analysis) -> Outcome {
         }
         if !outcome.fails.is_empty() {
             outcome.fails.extend(events());
+        } else if !outcome.warns.is_empty() {
+            outcome.warns.extend(events());
         }
     }
     outcome
 }
 
-/// `cadence.drops_dups` for a clip whose testbed frame number never advances: each step between
-/// readable frames repeats or goes back, at any rate.
+/// `cadence.drops_dups` for a clip whose testbed frame number never advances. It has no rate, but
+/// a picture shown again and a step back are what they are at any.
 fn stalled(numbers: &[Option<i64>], stall: NoLine) -> Outcome {
-    let (mut steps, mut repeats, mut backwards) = (0, 0, 0);
-    let mut events = Vec::new();
-    for (i, pair) in numbers.windows(2).enumerate() {
-        let (Some(from), Some(to)) = (pair[0], pair[1]) else {
-            continue;
-        };
-        steps += 1;
-        if to == from {
-            repeats += 1;
-        } else if to < from {
-            backwards += 1;
-            events.push(describe(
-                &Event {
-                    frame: i + 1,
-                    from,
-                    to,
-                },
-                "backward",
-            ));
-        }
-    }
+    let counts = cadence::count(numbers, 1, 1).unwrap_or_default();
+    let (steps, repeats, backwards) = (counts.steps, counts.repeats, counts.backwards);
     let mut outcome = Outcome {
         value: json!({"steps": steps, "repeats": repeats, "backwards": backwards, "skipped": 0}),
         limit: json!({"advance": "the testbed frame number advances", "source": "README §6.3"}),
@@ -1103,7 +1184,8 @@ fn stalled(numbers: &[Option<i64>], stall: NoLine) -> Outcome {
     outcome.fails.push(format!(
         "{stall}: {repeats} of {steps} steps repeat a picture and {backwards} go back"
     ));
-    outcome.fails.extend(events);
+    let back = counts.events.iter().filter(|e| e.to < e.from);
+    outcome.fails.extend(back.map(describe));
     outcome
 }
 
@@ -1157,7 +1239,7 @@ fn judder(plan: &Plan, a: &Analysis) -> Outcome {
     if !outcome.fails.is_empty() {
         outcome
             .fails
-            .extend(counts.judder_events.iter().map(|e| describe(e, "judder")));
+            .extend(counts.judder_events.iter().map(describe));
     }
     outcome
 }

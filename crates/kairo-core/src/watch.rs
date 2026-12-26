@@ -3,7 +3,9 @@
 //!
 //! `kairo-devrun watch` runs in the owner's session and rewrites the file every second, so
 //! Claude can tell over SSH whether the owner is at the PC before starting anything visible.
-//! The games list comes later; in M0 a fullscreen foreground window stands in for "playing".
+//! A fullscreen window in front stands in for "playing", unless it is the running job's own. A game
+//! in a smaller window doesn't make the PC busy here, but no job starts or goes on beside one that
+//! is on the games list ([`crate::stops`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +24,8 @@ pub struct WatchStatus {
     pub ts_utc: String,
     /// Milliseconds since the last keyboard or mouse input in the session; null if unknown.
     pub last_input_ms_ago: Option<u64>,
-    /// The foreground window covers its whole monitor (a game, a video, a presentation).
+    /// The foreground window covers its whole monitor (a game, a video, a presentation) and isn't
+    /// the running job's own.
     pub foreground_fullscreen: bool,
     /// File name of the foreground window's program while that window is fullscreen, e.g.
     /// `VALORANT-Win64-Shipping.exe`; null otherwise or if unknown. Never a full path, which

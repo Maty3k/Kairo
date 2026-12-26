@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{Ctx, Outcome};
 use crate::aac;
-use crate::mp4::tracks::{SampleEntry, Track};
+use crate::mp4::tracks::{SampleEntry, Track, UPRIGHT};
 use crate::profile::{self, Layout, Length, Role};
 
 /// The audio rate every Kairo track uses (PLAN:191).
@@ -109,7 +109,7 @@ fn enabled(track: &Track) -> bool {
 pub(crate) fn layout(ctx: &Ctx<'_>) -> Outcome {
     let mut outcome = Outcome::default();
     let tracks = &ctx.movie.tracks;
-    // 1. One video track, first, enabled, group 0, avc1.
+    // 1. One video track, first, enabled, group 0, avc1, shown upright.
     let videos: Vec<usize> = tracks
         .iter()
         .enumerate()
@@ -125,6 +125,11 @@ pub(crate) fn layout(ctx: &Ctx<'_>) -> Outcome {
     let group = ctx.video.tkhd.map_or(0, |t| t.alternate_group);
     outcome.require(group == 0, || {
         format!("the video track is in alternate group {group}")
+    });
+    let matrix = ctx.video.tkhd.map_or(UPRIGHT, |t| t.matrix);
+    outcome.require(matrix == UPRIGHT, || {
+        let [a, b, _, c, d, ..] = matrix.map(|v| f64::from(v as i32) / 65_536.0);
+        format!("players turn, flip or scale the picture: its tkhd matrix is ({a} {b} / {c} {d})")
     });
     // 6. Nothing but video and sound.
     for (i, track) in tracks.iter().enumerate() {
