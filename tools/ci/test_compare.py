@@ -477,6 +477,24 @@ class Pc(unittest.TestCase):
         self.assertEqual(calls[-1][0], 'harness-compare')
         self.assertNotIn('Runs', calls[-1][1])
 
+    def test_a_job_stopped_from_outside_leaves_no_trace_session(self):
+        # Its task was ended, kairo-devrun with it: there is no result, and so no report to fetch.
+        started = [line for line in self.plan['run'][0][0] if 'job_' not in line]
+        self.plan['run'] = [[started, 1]]
+        self.plan['harness-fetch'] = [[['error: the job has no result'], 1], [['error: the job has no result'], 1],
+                                      [kv(**{'run2b-1_ffmpeg_log': {'a': 'log'}}), 0]]
+        code, said, calls = self.pc(*self.GAME)
+        self.assertEqual(code, 3, said)
+        self.assertEqual([c[0] for c in calls][-2:], ['harness-compare', 'harness-fetch'], said)
+        self.assertNotIn('Runs', calls[-2][1])
+        self.assertEqual(calls[-1][1]['Logs'], '$true')
+        self.assertTrue((self.kept() / 'run2b-1.ffmpeg.log').is_file())
+        self.assertEqual(said.splitlines()[-1], "VERDICT: can't be judged: the job left no report")
+        # And --judge does the same later.
+        self.plan['harness-fetch'] = [[['error: the job has no result'], 1], [[], 0]]
+        code, said, calls = self.pc('--judge', self.kept().name, '--force')
+        self.assertEqual((code, [c[0] for c in calls]), (3, ['harness-fetch', 'harness-compare', 'harness-fetch']), said)
+
     def test_a_reset_of_the_display_driver_stops_everything(self):
         self.plan['harness-events'] = [[[], 7]]
         code, said, calls = self.pc(*self.GAME)

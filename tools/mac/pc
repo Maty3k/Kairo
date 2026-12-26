@@ -1881,7 +1881,11 @@ harness_compare() {
         err "harness compare: once the job has ended, pc harness compare --judge $stamp fetches and judges it"
         return "$rc"
         ;;
-    1) return 3 ;; # nothing was judged; 1 would say that recording costs too much
+    1)
+        # Without a reset check nothing ran, and 1 would say that recording costs too much. Else the job
+        # was stopped from outside, kairo-devrun with it: it left no result, and maybe its trace session.
+        [ -n "${events_rc:-}" ] || return 3
+        ;;
     *) return "$rc" ;;
     esac
     harness_compare_judge "$id" 1
@@ -1936,7 +1940,7 @@ harness_compare_stats() {
 # Fetches what comparison $1 left, if it isn't here yet, and judges it. $2: --force. Its exit code is the
 # verdict's: 0 at most 5% lost, 1 more, 3 it can't be judged.
 harness_compare_judge() {
-    local id=$1 force=$2 dir="$REPO_ROOT/.dogfood/harness/${1#*-}" rc stats out code
+    local id=$1 force=$2 dir="$REPO_ROOT/.dogfood/harness/${1#*-}" rc reason stats out code
     if [ ! -f "$dir/harness.json" ]; then
         pre_reset
         pre_bool Force "$force"
@@ -1944,12 +1948,16 @@ harness_compare_judge() {
         pre_list Files harness.json
         run_ps harness-fetch
         rc=$?
-        [ "$rc" != 1 ] || rc=3
-        [ "$rc" = 0 ] || return "$rc"
-        harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "compare"'
+        case "$rc" in
+        0) harness_keep "$dir" harness_json harness.json '.kairo_harness == 1 and .verb == "compare"' ;;
+        1) ;; # not even a result
+        *) return "$rc" ;;
+        esac
     fi
     if [ ! -f "$dir/harness.json" ]; then
-        say "no harness.json: the harness didn't finish (job exit $(kv_get result_exit), $(kv_get result_reason))"
+        reason=$(kv_get result_reason)
+        [ -z "$reason" ] || reason="job exit $(kv_get result_exit), $reason"
+        say "no harness.json: the harness didn't finish (${reason:-its job left no result: it was stopped from outside, or still runs})"
         harness_compare_stats "$id" "$force" # for the trace session
         harness_keep_logs "$dir" "$id" "$force"
         say "VERDICT: can't be judged: the job left no report"
