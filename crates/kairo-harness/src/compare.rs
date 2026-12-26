@@ -1066,9 +1066,10 @@ mod tests {
             assert!(total_limit_s(seconds) + 2 * kills + STOP_S < max_seconds(seconds));
         }
         assert_eq!(max_seconds(SECONDS), 20 * 60);
-        // Without a repeat or a wait, about nine minutes.
-        let usual = ORDER.len() as u32 * (GAP_S + 2 + DELAY_S + SECONDS + 3) + 30;
-        assert!((480..=560).contains(&usual), "{usual}");
+        // Without a repeat or a wait, about 8 minutes: 448 s on GitHub's Windows machine, where
+        // FFmpeg was up within 3 s.
+        let usual = ORDER.len() as u32 * (GAP_S + DELAY_S + SECONDS + 2);
+        assert!((420..=480).contains(&usual), "{usual}");
         let names = ["setup", "game", "tone", "runs", "done"];
         assert_eq!(Phase::ALL.map(Phase::name), names);
     }

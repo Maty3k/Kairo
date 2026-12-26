@@ -409,7 +409,7 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                   [--encoder h264_amf|h264_mf] [--seconds N] [--picture game|test]
   harness compare --judge STAMP [--force]
                            SP1's quick look: what recording costs in one of the owner's games, in
-                           about 9 minutes. First the owner starts a single-player game, turns off
+                           about 8 minutes. First the owner starts a single-player game, turns off
                            VSync, frame caps, frame generation and dynamic resolution, and goes
                            where nothing moves, or starts a benchmark loop. One beep: hands off. Then
                            six recordings of the game's frame times, 60 s each, without and with
@@ -1867,8 +1867,8 @@ harness_compare() {
 
     harness_note_pc "$dir"
     say "job $id ($seconds s a run, the game's $target, $encoder, max_seconds $max)"
-    # Six runs, each with its gap, its programs' starts and PresentMon's delay, and half a minute around them.
-    say "the owner has 2 minutes to bring the game to the front; one beep: hands off for about $(((6 * seconds + 180) / 60)) minutes; two beeps: done"
+    # Besides its seconds a run needs about 15: the gap, PresentMon's delay, FFmpeg's start. Rounded.
+    say "the owner has 2 minutes to bring the game to the front; one beep: hands off for about $(((6 * (seconds + 15) + 30) / 60)) minutes; two beeps: done"
     harness_job compare "$id" "$encoded" 1 "$((max + 30))" harness.json
     rc=$?
     case "$rc" in
