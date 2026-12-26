@@ -441,11 +441,11 @@ mod tests {
         // Windows' own form of a path, `\\?\`, too.
         for base in [folder.0.clone(), fs::canonicalize(&folder.0).unwrap()] {
             let deep = base
-                .join("Größe ".repeat(20).trim())
+                .join("Größe ".repeat(30).trim())
                 .join("映像".repeat(30));
             fs::create_dir_all(&deep).unwrap();
             let file = deep.join("Überraschung 🎮.mp4");
-            assert!(file.to_str().unwrap().encode_utf16().count() > 200);
+            assert!(file.to_str().unwrap().encode_utf16().count() > 260);
             write_clip(&file, &tracks(&params), &clip, TAG).unwrap();
             assert_eq!(read(&file).video_samples.len(), 60);
             fs::remove_file(&file).unwrap();

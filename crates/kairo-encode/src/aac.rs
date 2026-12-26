@@ -298,13 +298,9 @@ mod tests {
             let sound = Sound::of(&encoder, places.collect::<Vec<_>>());
             assert!(held.next().is_none(), "a packet off the track's grid");
             assert!(sound.off(2..9, tone).max(sound.off(hole.end + 2..28, tone)) < CLOSE);
-            assert!(
-                sound
-                    .off(9..10, tone)
-                    .max(sound.off(hole.end..hole.end + 1, tone))
-                    < 0.05
-            );
-            assert!(sound.off(hole.clone(), silence) < 0.05);
+            let after = sound.off(hole.end..hole.end + 1, tone);
+            assert!(sound.off(9..10, tone).max(after) < 0.05);
+            assert!(sound.off(hole, silence) < 0.05);
             assert!(missing < 7 || sound.off(11..16, silence) == 0.0);
         }
     }
