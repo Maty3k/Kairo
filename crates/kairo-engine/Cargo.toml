@@ -26,8 +26,11 @@ kairo-window = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",                # handles, HWND, messages' parameters, error codes
     "Win32_Graphics_Direct3D11",       # the captured pictures' textures
+    "Win32_Graphics_Dxgi_Common",      # the format of a texture
     "Win32_Graphics_Gdi",              # the monitor a window is on; WNDCLASSW needs it
     "Win32_Security",                  # the attributes of the mutex and the events
+    "Win32_System_Diagnostics_Debug",  # SetUnhandledExceptionFilter
+    "Win32_System_Kernel",             # what it says about a crash
     "Win32_System_LibraryLoader",      # GetModuleHandleW
     "Win32_System_Power",              # the screens going off and on
     "Win32_System_RemoteDesktop",      # the PC locked and unlocked

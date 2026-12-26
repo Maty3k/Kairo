@@ -48,6 +48,13 @@ pub struct Track<'a> {
     pub params: &'a Params,
 }
 
+/// Keeps FFmpeg's log off standard error for good, since its messages can name a file's path
+/// (CLAUDE.md, Privacy). A program calls it once, at its start. The errors that FFmpeg logs still
+/// become part of ours ([`crate::video`]).
+pub fn quiet() {
+    ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Quiet);
+}
+
 /// Writes `clip` to `file`, replacing what is there. `tracks` are the picture and then the sound
 /// tracks, in the clip's order; players start with the first of these. `tag` names the program that
 /// made the clip.
@@ -154,10 +161,10 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use ffmpeg::media;
+    use ffmpeg::{encoder, media};
     use ffmpeg_sys_next::{
-        AV_INPUT_BUFFER_PADDING_SIZE, AVColorPrimaries, AVColorRange, AVColorSpace,
-        AVColorTransferCharacteristic, av_mallocz,
+        AV_INPUT_BUFFER_PADDING_SIZE, AV_LOG_QUIET, AVColorPrimaries, AVColorRange, AVColorSpace,
+        AVColorTransferCharacteristic, av_log_get_level, av_mallocz,
     };
     use kairo_core::ring::{AAC_FRAME, Ring};
     use kairo_core::timeline::FrameRate;
@@ -171,6 +178,7 @@ mod tests {
     use super::*;
     use crate::aac::{AacEncoder, silent_packet};
     use crate::packet::{Pkt, kept};
+    use crate::video::call;
 
     const TAG: &str = "Kairo 0.1.0";
     const SOUND: [AudioTrack; 3] = [AudioTrack::Mix, AudioTrack::Game, AudioTrack::Mic];
@@ -369,6 +377,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Without an AMD card, AMD's encoder says why in FFmpeg's log, which goes nowhere now, and
+    /// still in our error.
+    #[test]
+    fn a_quiet_ffmpeg_still_says_in_our_errors_what_went_wrong() {
+        if std::env::var_os("KAIRO_CI_DESKTOP").is_none() {
+            eprintln!(
+                "skipped: KAIRO_CI_DESKTOP isn't set, and an AMD card would open its encoder"
+            );
+            return;
+        }
+        quiet();
+        // SAFETY: only reads FFmpeg's level.
+        assert_eq!(unsafe { av_log_get_level() }, AV_LOG_QUIET);
+        let amf = encoder::find_by_name("h264_amf").unwrap();
+        let mut video = codec::Context::new_with_codec(amf)
+            .encoder()
+            .video()
+            .unwrap();
+        video.set_width(640);
+        video.set_height(360);
+        video.set_format(format::Pixel::NV12);
+        video.set_time_base((1, 60));
+        let error = call("AMD's encoder", || video.open_as(amf)).err().unwrap();
+        assert!(error.contains("amfrt64.dll"), "{error}");
     }
 
     #[test]

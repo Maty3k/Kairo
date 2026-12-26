@@ -1,0 +1,1 @@
+{"id":"engine-probe","cmd":["C:\\kairo\\bin\\current\\kairo-engine.exe","--probe","--out","C:\\kairo\\logs\\engine-probe"],"cwd":null,"max_seconds":300,"abort_on_input":true,"window":"hidden"}
