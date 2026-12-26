@@ -64,6 +64,9 @@ jobs:
           python3 tools/ci/test_house_rules.py
           python3 tools/ci/house_rules.py
 
+      - name: What tools/mac/pc says of a run (tools/ci/test_pc.py)
+        run: python3 tools/ci/test_pc.py
+
       # The Mac's half, with jq and a stand-in for the PC; the PC's half is in the bench script tests.
       - name: What pc harness compare makes of its numbers (tools/ci/test_compare.py)
         run: python3 tools/ci/test_compare.py

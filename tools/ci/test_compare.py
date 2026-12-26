@@ -28,6 +28,8 @@ REPORT = json.loads((ROOT / 'crates/kairo-harness/tests/compare-report.json').re
 REPORT['scene']['hdr'] = False
 FLIP, COPY = 'Hardware: Independent Flip', 'Composed: Copy with GPU GDI'
 OVERLAY = 'Hardware Composed: Independent Flip'
+# A program whose video engine idles, as encoder-usage.ps1 lists it.
+IDLE = {'name': 'dwm', 'engtype': 'videocodec', 'avg_pct': 0}
 
 # Frame rates by the runs' places, in the order A B B A A B: 2.5%, 2% and 2.5% lost. The report's screen
 # has 179.96 Hz.
@@ -356,7 +358,7 @@ class Pc(unittest.TestCase):
         self.comparison = Comparison()
         self.plan = {
             'harness-pre': [[kv(ir_replay='0', ir_dvr='0', ffmpeg_asset='test'), 0]],
-            'run': [[kv(encoder_use={'kairo_encoder_usage': 1, 'video': []}, started='2026-12-27T20:15:00.000Z',
+            'run': [[kv(encoder_use={'kairo_encoder_usage': 1, 'video': [IDLE]}, started='2026-12-27T20:15:00.000Z',
                         job_exit='0', job_reason='exited'), 0]],
             'harness-events': [[[], 0]],
             'harness-fetch': [[kv(result_exit='0', result_reason='exited', harness_json=self.comparison.report), 0]],

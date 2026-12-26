@@ -6,15 +6,16 @@
 //! recipe's clip once, with the recipe's rules, and each clip must still have the size and hash
 //! the build recorded, so a clip left out, loosened, swapped or edited is refused (exit 3). The
 //! good clips go first. A PC corpus (AMF or Media Foundation) sets its line-error limit from
-//! them, max(4, 2 × their worst line error), and checks them again under it if it moved; the
-//! Mac and CI corpora keep 4 codes (`check_in_order`). A PC corpus whose `bframes` no encoder
-//! could make is incomplete until the Mac's clip is copied in, and then that clip is judged by
-//! the Mac's rules. Earlier reports are removed first; each clip's report goes next to it as
-//! `<clip>.report.json`, and the judgement into `corpus-report.json` once every clip is done,
-//! with what §7.4 keeps as gate-1 evidence: the line-error limit, the good clips' bars PSNR
-//! floor and line errors, and each good clip's SPS as fields ([`Evidence`]). With `--ffprobe`
-//! every clip is also read by ffprobe and compared with the parser's reading ([`super::ffprobe`]);
-//! a difference is a warning, never a failure.
+//! them, 2 × their worst line error but at least 4 and at most 8 codes, and checks them again
+//! under it if it moved, so a good clip above the ceiling fails by its own name; the Mac and CI
+//! corpora keep 4 codes (`check_in_order`). A PC corpus whose card makes no B-frames is incomplete
+//! until the Mac's `bframes` is copied in, and then that clip is judged by the Mac's rules.
+//! Earlier reports are removed first; each clip's report goes next to it as `<clip>.report.json`,
+//! and the judgement into `corpus-report.json` once every clip is done, with the encoder that made
+//! each clip and its session's log, and what §7.4 keeps as gate-1 evidence: the line-error limit,
+//! the good clips' bars PSNR floor and line errors, and each good clip's SPS as fields
+//! ([`Evidence`]). With `--ffprobe` every clip is also read by ffprobe and compared with the
+//! parser's reading ([`super::ffprobe`]); a difference is a warning, never a failure.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -25,10 +26,11 @@ use std::time::Instant;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::build::encode_log_name;
 use super::ffprobe::{self, CrossCheck};
 use super::{
-    Entry, Judged, LINES_FLOOR_CODES, MANIFEST, Manifest, Missing, Preset, REPORT, VERSION,
-    calibrated_limit, expected, fnv1a64, judge,
+    CALIBRATION, Encoder, Entry, Judged, LINES_FLOOR_CODES, MANIFEST, Manifest, Missing, Preset,
+    REPORT, VERSION, calibrated_limit, expected, fnv1a64, judge, recipes,
 };
 use crate::decode::{DecodeError, Decoder};
 use crate::expect::Expect;
@@ -162,10 +164,10 @@ pub(crate) trait Checker {
 }
 
 /// Checks every clip of `entries` with `checker` in README §7.4's order: the good clips first;
-/// a corpus that `calibrates` (the PC's) then sets its line-error limit from them, max(4, 2 ×
-/// their worst), and checks them again under it if it moved, so they are reported under the
-/// limit the bad clips get; then the bad clips under that limit. The Mac and CI corpora keep 4
-/// codes. Returns each clip's report, the good clips' first, and the limit.
+/// a corpus that `calibrates` (the PC's) then sets its line-error limit from them
+/// ([`calibrated_limit`]) and checks them again under it if it moved, so they are reported under
+/// the limit the bad clips get; then the bad clips under that limit. The Mac and CI corpora keep
+/// 4 codes. Returns each clip's report, the good clips' first, and the limit.
 pub(crate) fn check_in_order(
     calibrates: bool,
     entries: &[&Entry],
@@ -200,8 +202,7 @@ pub(crate) fn check_in_order(
             Some(calibrated).filter(|&l| l != LINES_FLOOR_CODES),
             Lines {
                 limit_codes: calibrated,
-                source: "max(4, 2 × the worst good clip), the PC's calibration (README §7.4)"
-                    .to_owned(),
+                source: CALIBRATION.to_owned(),
                 worst_good_codes: worst,
             },
         )
@@ -245,6 +246,27 @@ pub(crate) fn evidence(good: &[&Entry], reports: &[(String, Report)]) -> Evidenc
     Evidence {
         psnr_floor_db: good.iter().filter_map(|g| g.bars_min_db).reduce(f64::min),
         good,
+    }
+}
+
+/// `entry`'s clip judged on its `report`, with the encoder session its pictures came from: one of
+/// the corpus's own, or for a clip `copied` in, the Mac's (README §7.3), whose log isn't here.
+pub(crate) fn judged(encoder: Encoder, entry: &Entry, copied: bool, report: &Report) -> Judged {
+    let judged = judge(entry, report.verdict, &report.checks);
+    if copied {
+        return Judged {
+            copied_in: true,
+            encoder: Encoder::VideoToolbox.to_string(),
+            ..judged
+        };
+    }
+    let recipe = recipes(encoder)
+        .into_iter()
+        .find(|r| r.file() == entry.file);
+    Judged {
+        encoder: encoder.to_string(),
+        session_log: recipe.map(|r| encode_log_name(r.video(), encoder)),
+        ..judged
     }
 }
 
@@ -346,10 +368,7 @@ impl Check<'_> {
             .iter()
             .filter_map(|(entry, copied)| {
                 let (_, report) = reports.iter().find(|(file, _)| *file == entry.file)?;
-                Some(Judged {
-                    copied_in: *copied,
-                    ..judge(entry, report.verdict, &report.checks)
-                })
+                Some(judged(encoder, entry, *copied, report))
             })
             .collect();
         let complete = missing.is_empty();

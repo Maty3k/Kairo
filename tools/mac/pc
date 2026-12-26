@@ -389,8 +389,9 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            window even with --force, checks the System log as capture does, and
                            keeps the job, harness.json and corpus-report.json (with the good
                            clips' SPS as fields) in .dogfood/; the clips stay on the PC. When a
-                           run doesn't pass, kairo-verify's output and FFmpeg's last log are
-                           fetched too. Exits 1 unless every clip behaves.
+                           run doesn't pass, kairo-verify's output, the FFmpeg log that says why
+                           and the good clips' AMF logs are fetched too. Exits 1 unless every clip
+                           behaves.
   harness probe --monitor ALIAS --seconds N [--force] [-- [--fps 30|60|120]
                 [--interval rule|default|MS] [--device monitor|software]]
                            Gate 3: one hidden job shows the testbed's motion pattern on monitor
@@ -1159,11 +1160,13 @@ harness_note_pc() {
 }
 
 # Which programs used a video engine above 1% on average before the job (encoder-usage.ps1's JSON;
-# AMD's engine counts playing a video too). Only AMD's own programs are named here.
+# AMD's engine counts playing a video too). Only AMD's own programs are named here. A list without any
+# video engine, busy or idle, isn't "none": Windows may just not show them. tools/ci/test_pc.py tests it.
 # shellcheck disable=SC2016 # a jq program: its $users must not expand
 JQ_ENCODER_USE='
 def amds: IN("AMDRSServ", "AMDRSSrcExt", "RadeonSoftware", "amdow");
 if .error then "not measured (\(.error))"
+elif .video == [] then "not measured (Windows listed no video engine)"
 else ([.video[] | select(.avg_pct > 1)] | group_by(.name)) as $users
   | [($users[] | select(.[0].name | amds) | "\(.[0].name) \(map(.avg_pct) | add * 10 | round / 10)%"),
      ($users | map(select(.[0].name | amds | not)) | length | select(. > 0) | "\(.) other\(if . > 1 then "s" else "" end)")]
@@ -1474,8 +1477,8 @@ harness_keep_logs() { # <dir> <id> <force>
         return 0
     }
     for name in harness.json verify.json verify.txt testbed.log ffmpeg.log tone.log testbed.err tone.err verify.err \
-        corpus-report.json build.out build.err check.out check.err probe.json caps.json probe.err caps.err \
-        run{2,3,6}b-{1,2,3}.ffmpeg.log; do
+        corpus-report.json build.out build.err check.out check.err good-h264_amf.log high-h264_amf.log \
+        probe.json caps.json probe.err caps.err run{2,3,6}b-{1,2,3}.ffmpeg.log; do
         value=$(kv_get "${name//./_}")
         [ -n "$value" ] || continue
         { printf '%s' "$value" | /usr/bin/base64 -D >"$dir/.$name" && mv -f "$dir/.$name" "$dir/$name"; } ||
@@ -1508,17 +1511,18 @@ harness_keep_whole() {
 # the adapter that drives the monitor, one encoder session at a time, then judge them, the good
 # clips first so the PC sets its line-error limit from them, with ffprobe cross-checking the
 # parser. Nothing shows on any screen; the monitor only names the adapter, so the OLED is refused
-# as for a capture. The clips stay on the PC (C:\kairo\logs\corpus-<stamp>\, the newest 2 kept);
-# harness.json and corpus-report.json come back into .dogfood/harness/<stamp>/ beside the job's
-# reset-check markers, so a reset found after a corpus run blocks captures too. corpus-report.json
-# carries the good clips' SPS as fields, never bytes (M1:74, M1:195).
+# as for a capture. The clips stay on the PC (C:\kairo\logs\corpus-<stamp>\, a run keeps the
+# newest 2 before its own); harness.json and corpus-report.json come back into
+# .dogfood/harness/<stamp>/ beside the job's reset-check markers, so a reset found after a corpus
+# run blocks captures too. corpus-report.json carries the good clips' SPS as fields, never bytes
+# (M1:74, M1:195).
 
 # The job's max_seconds for the presets $1, as crates/kairo-harness/src/corpus.rs's max_seconds()
 # computes them: change both together (its test the_limits_fit_the_job reads these lines).
 corpus_max_seconds() {
     case "$1" in
-    1080p60,1440p60) printf '2300\n' ;;
-    1080p60) printf '2110\n' ;;
+    1080p60,1440p60) printf '2240\n' ;;
+    1080p60) printf '2050\n' ;;
     1440p60) printf '380\n' ;;
     *) return 1 ;;
     esac

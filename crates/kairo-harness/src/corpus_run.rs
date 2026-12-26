@@ -5,9 +5,10 @@
 //! made the folder leaves `harness.json` in it. kairo-verify runs with no console window, its
 //! output in files in the folder, and is killed at its phase's limit or after
 //! [`crate::corpus::STALL_S`] without a line; its FFmpeg, one session at a time, reads its
-//! frames from kairo-verify, so it ends when kairo-verify does unless AMF itself hangs, which
-//! `kairo-devrun`'s `max_seconds` then ends. It shows nothing on any screen and holds no display
-//! on: a corpus encodes `synth`'s frames, never the testbed's.
+//! frames from kairo-verify, so it ends when kairo-verify does unless AMF itself hangs. The
+//! harness then ends all the same, and `kairo-devrun`, which gives what a job leaves behind 10 s,
+//! ends that FFmpeg with the job. It shows nothing on any screen and holds no display on: a corpus
+//! encodes `synth`'s frames, never the testbed's.
 
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -200,10 +201,9 @@ impl Ctx<'_> {
         result
     }
 
-    /// Phase 0: pruning, the disk, no other FFmpeg, the programs, the pin and the adapter.
+    /// Phase 0: the disk, no other FFmpeg, the programs, the pin, the adapter, then pruning.
     fn setup(&mut self) -> Result<(), Outcome> {
         platform::no_error_dialogs();
-        self.report.prune = prune::prune(&self.paths.logs, prune::KEEP_CORPUS, prune::Kind::Corpus);
         let refuse = |reason| Err(Outcome::new(exit::REFUSED, reason));
         match platform::free_bytes(&self.paths.logs) {
             Ok(free) if free >= FREE_MIN => {}
@@ -254,6 +254,8 @@ impl Ctx<'_> {
         if self.request.finishing && !has_h264_metadata(&self.paths.ffmpeg) {
             return refuse("this FFmpeg has no h264_metadata filter for --finishing");
         }
+        // Last: a run that is refused makes no corpus, so it removes none.
+        self.report.prune = prune::prune(&self.paths.logs, prune::KEEP_CORPUS, prune::Kind::Corpus);
         Ok(())
     }
 
@@ -323,12 +325,13 @@ impl Ctx<'_> {
         let (ended, facts) = self.kairo_verify("build", args, limit)?;
         let message = facts.message.clone();
         self.report.build = Some(facts);
-        let failed = self.read_sessions();
+        let failed = self.read_sessions(ended.code == Some(0));
         corpus::build_outcome(ended, message.as_deref(), failed)
     }
 
-    /// The AMF sessions' logs, checked against the monitor's adapter; whether any lacks a line.
-    fn read_sessions(&mut self) -> bool {
+    /// The AMF sessions' logs, checked against the monitor's adapter and, if the build ended
+    /// `well`, their number against the presets'; whether the read-back failed.
+    fn read_sessions(&mut self, well: bool) -> bool {
         let folder = self.paths.corpus().join("logs");
         let names: Vec<String> = fs::read_dir(&folder)
             .map(|entries| {
@@ -337,12 +340,14 @@ impl Ctx<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let logs: Vec<String> = corpus::amf_session_logs(&names)
+        let logs: Vec<Option<String>> = corpus::amf_session_logs(&names)
             .iter()
-            .filter_map(|name| read_capped(&folder.join(name), LOG_MAX))
+            .map(|name| read_capped(&folder.join(name), LOG_MAX))
             .collect();
-        let (sessions, named, matches) = corpus::sessions(&logs, self.adapter_index, &self.device);
-        let failed = sessions.failed > 0;
+        let expected = well.then(|| corpus::session_count(&self.request.presets));
+        let (sessions, named, matches) =
+            corpus::sessions(&logs, expected, self.adapter_index, &self.device);
+        let failed = !sessions.problems.is_empty();
         if let Some(adapter) = self.report.adapter.as_mut() {
             adapter.log_device = named;
             adapter.matches = matches;
@@ -484,6 +489,109 @@ mod tests {
         );
         assert!(!quick.killed);
         drop(quick);
+        // Lines all along, for longer than the stall wait: each starts its clock again, so the
+        // child ends by itself. PowerShell may take seconds to start, so the wait begins once its
+        // first line is there.
+        let mut healthy = child(&dir, 9, 0);
+        let start = Instant::now();
+        while fs::metadata(&progress).map_or(0, |m| m.len()) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(60), "no first line");
+            std::thread::sleep(PROGRESS_POLL);
+        }
+        let stall = Duration::from_secs(6);
+        let start = Instant::now();
+        let ended = wait_with_progress(&mut healthy, &progress, Duration::from_secs(60), stall);
+        assert_eq!(
+            ended,
+            Ended {
+                code: Some(0),
+                ..Ended::default()
+            }
+        );
+        assert!(!healthy.killed);
+        assert!(start.elapsed() > stall, "{:?}", start.elapsed());
+        drop(healthy);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A run for 1440p60's one session, in its new folder in a new `logs` folder; none of the
+    /// programs is where it looks.
+    fn run_in<'a>(logs: &Path, request: &'a CorpusRequest) -> Ctx<'a> {
+        let _ = fs::remove_dir_all(logs);
+        let folder = logs.join(&request.run_id);
+        fs::create_dir_all(&folder).unwrap();
+        let nothing = logs.join("nothing.exe");
+        Ctx {
+            request,
+            paths: Paths {
+                logs: logs.to_owned(),
+                folder,
+                ffmpeg: nothing.clone(),
+                ffprobe: nothing.clone(),
+                pin: nothing.clone(),
+                verify: nothing,
+            },
+            report: CorpusReport::new(
+                &request.run_id,
+                String::new(),
+                Asked {
+                    presets: Vec::new(),
+                    finishing: false,
+                },
+            ),
+            adapter_index: 0,
+            device: String::new(),
+            no_ffmpeg_since: None,
+        }
+    }
+
+    fn request() -> CorpusRequest {
+        CorpusRequest {
+            run_id: "corpus-20261123-120000".to_owned(),
+            monitor: String::new(),
+            presets: vec![crate::cli::Output::P1440],
+            finishing: false,
+            oled: false,
+        }
+    }
+
+    #[test]
+    fn a_refused_run_removes_no_corpus() {
+        let logs =
+            std::env::temp_dir().join(format!("kairo-harness-refused-{}", std::process::id()));
+        let request = request();
+        let mut run = run_in(&logs, &request);
+        // One whole corpus more than a run keeps, so pruning before the refusal removes one.
+        let old = [20, 21, 22].map(|day| logs.join(format!("corpus-202611{day}-120000")));
+        for folder in &old {
+            fs::create_dir_all(folder.join(CORPUS)).unwrap();
+            fs::write(folder.join(CORPUS).join(corpus::MANIFEST), "{}").unwrap();
+        }
+        assert_eq!(run.setup().map_err(|o| o.code), Err(exit::REFUSED));
+        assert_eq!(run.report.prune, prune::Pruned::default());
+        assert!(old.iter().all(|folder| folder.is_dir()));
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
+    #[test]
+    fn a_session_log_missing_or_unreadable_fails_the_read_back() {
+        let logs =
+            std::env::temp_dir().join(format!("kairo-harness-sessions-{}", std::process::id()));
+        let request = request();
+        let mut run = run_in(&logs, &request);
+        let folder = run.paths.corpus().join("logs");
+        fs::create_dir_all(&folder).unwrap();
+        let mut problems = |well| {
+            let failed = run.read_sessions(well);
+            (failed, run.report.sessions.clone().unwrap().problems)
+        };
+        // No log: a build that ended well had a session, one that stopped may not have got there.
+        assert_eq!(problems(true), (true, vec!["session_count"]));
+        assert_eq!(problems(false), (false, vec![]));
+        // One that is there but isn't a file that reads.
+        fs::create_dir(folder.join("high-h264_amf.log")).unwrap();
+        assert_eq!(problems(true), (true, vec!["log_unreadable"]));
+        assert_eq!(problems(false), (true, vec!["log_unreadable"]));
+        fs::remove_dir_all(&logs).unwrap();
     }
 }

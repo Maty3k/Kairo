@@ -73,6 +73,17 @@ pub const AV_TOLERANCE_MS: f64 = 1.0;
 /// The line-error limit the Mac and CI corpora keep, and the floor of the PC's calibration.
 pub const LINES_FLOOR_CODES: f64 = crate::profile::BARS_LINES_MAX_CODES;
 
+/// The most the PC's calibration may allow, twice the floor. A defect in every encoder session is
+/// in the good clips too, and without a ceiling it raises the limit it is judged by: gridlines of
+/// 10 codes in every clip passed. Healthy clips read 2.3 to 2.5 codes on the Mac, so AMF's may be
+/// three times worse and still pass, while `bars-sparse`, the defect this check is for, reads 27.
+/// Provisional: chosen before any AMF clip was measured, until gate 2's data settles it.
+pub const LINES_CEILING_CODES: f64 = 8.0;
+
+/// How a PC corpus's limit is set, in words, for the manifest and the reports.
+pub const CALIBRATION: &str =
+    "the PC's calibration: 2 × its worst good clip, at least 4 and at most 8 codes (README §7.4)";
+
 /// The check the PC corpus calibrates.
 pub const CALIBRATED: &str = "content.bars_lines";
 
@@ -155,9 +166,6 @@ pub struct Entry {
     /// `dup1`), so the two can't stand in for each other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skips_repeats: Option<[u64; 2]>,
-    /// The encoder that made it, where it isn't the corpus's (`bframes` on `h264_mf`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub encoder: Option<String>,
     /// The clip's size, as built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
@@ -255,7 +263,8 @@ pub fn parse_presets(text: &str) -> Result<Vec<Preset>, String> {
 pub enum Encoder {
     /// AMD's AMF on the PC, from NV12 in system memory on the chosen adapter.
     Amf,
-    /// Media Foundation, the PC's fallback for `bframes`.
+    /// Media Foundation, for a corpus built with it by hand. It never stands in for AMF: it takes
+    /// the first hardware encoder that opens, and FFmpeg can't show on which adapter (README §7.2).
     Mf,
     /// The Mac's VideoToolbox, standing in for AMF.
     VideoToolbox,
@@ -554,9 +563,16 @@ impl Recipe {
                 } => Some([0, 1]),
                 _ => None,
             },
-            encoder: None,
             bytes: None,
             fnv1a64: None,
+        }
+    }
+
+    /// The video its pictures come from: a box edit's are the good clip's.
+    pub fn video(&self) -> Video {
+        match self.make {
+            Make::Mux { video, .. } => video,
+            Make::Mutate(_) => Video::Good,
         }
     }
 
@@ -605,8 +621,7 @@ pub fn fnv1a64(reader: &mut dyn std::io::Read) -> std::io::Result<String> {
 /// every recipe of those presets exactly once, nothing else, and each entry's rules as this
 /// build's recipe gives them, so a corpus with a clip left out, added or loosened, or built by
 /// another version, isn't judged as complete. Only `bframes` on the PC may be missing instead. A
-/// manifest entry's `encoder` and its size and hash are taken from it; everything else from the
-/// recipe.
+/// manifest entry's size and hash are taken from it; everything else from the recipe.
 pub fn expected(manifest: &Manifest) -> Result<(Encoder, Vec<Entry>), String> {
     let encoder: Encoder = manifest
         .encoder
@@ -641,7 +656,6 @@ pub fn expected(manifest: &Manifest) -> Result<(Encoder, Vec<Entry>), String> {
         match listed.as_slice() {
             [] if missing && recipe.is_bframes() && encoder.calibrates() => {
                 // The Mac's VideoToolbox clip stands in (README §7.3).
-                want.encoder = Some(Encoder::VideoToolbox.to_string());
                 want.may_fail = recipes(Encoder::VideoToolbox)
                     .iter()
                     .find(|r| r.is_bframes())
@@ -651,7 +665,6 @@ pub fn expected(manifest: &Manifest) -> Result<(Encoder, Vec<Entry>), String> {
             [] => return Err(format!("{file}: missing from the manifest")),
             [entry] => {
                 let mut rules = (*entry).clone();
-                rules.encoder = want.encoder.clone();
                 rules.bytes = None;
                 rules.fnv1a64 = None;
                 if rules != want {
@@ -659,13 +672,6 @@ pub fn expected(manifest: &Manifest) -> Result<(Encoder, Vec<Entry>), String> {
                         "{file}: its manifest entry isn't this build's recipe; rebuild the corpus"
                     ));
                 }
-                let made_by_mf = entry.encoder.as_deref() == Some("h264_mf")
-                    && recipe.is_bframes()
-                    && encoder == Encoder::Amf;
-                if entry.encoder.is_some() && !made_by_mf {
-                    return Err(format!("{file}: made by another encoder"));
-                }
-                want.encoder = entry.encoder.clone();
                 want.bytes = entry.bytes;
                 want.fnv1a64 = entry.fnv1a64.clone();
             }
@@ -774,6 +780,13 @@ pub struct Judged {
     /// Whether it was copied in from another corpus (the PC's `bframes` from the Mac's).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub copied_in: bool,
+    /// The encoder that made its pictures: the corpus's, or the Mac's for a clip copied in.
+    /// `corpus check` fills this and `session_log`; [`judge`] knows neither.
+    pub encoder: String,
+    /// The log of the encoder session its pictures came from, in the corpus folder. A clip copied
+    /// in has none here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_log: Option<String>,
 }
 
 /// Judges one clip's findings against its entry (README §7.4): a good clip passes; a bad clip
@@ -868,10 +881,13 @@ pub fn judge(entry: &Entry, verdict: Verdict, checks: &[Finding]) -> Judged {
         failed,
         problems,
         copied_in: false,
+        encoder: String::new(),
+        session_log: None,
     }
 }
 
-/// The PC's line-error limit from its good clips' worst line error (README §7.4).
+/// The PC's line-error limit from its good clips' worst line error (README §7.4). A good clip
+/// above [`LINES_CEILING_CODES`] fails under it, by its own name.
 pub fn calibrated_limit(worst_good_codes: f64) -> f64 {
-    LINES_FLOOR_CODES.max(2.0 * worst_good_codes)
+    (2.0 * worst_good_codes).clamp(LINES_FLOOR_CODES, LINES_CEILING_CODES)
 }
