@@ -14,7 +14,6 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use kairo_core::layout::{DEFAULT_ROOT, Layout};
-use kairo_core::testbed_log::TestbedLog;
 use kairo_window::platform::KeepDisplayOn;
 use serde_json::Value;
 
@@ -26,12 +25,9 @@ use crate::outcome::{self, Outcome};
 use crate::phases::{Phase, exit, testbed_seconds};
 use crate::platform::{self, CREATE_NO_WINDOW};
 use crate::readback;
-use crate::ready::{Expected, Ready};
-use crate::report::{
-    AdapterFacts, Asked, ChildFacts, DisplayFacts, PhaseOutcome, Report, VerifyFacts, WarmupFacts,
-    last_line,
-};
-use crate::warmup::{self, Next, WarmUp};
+use crate::report::{Asked, ChildFacts, PhaseOutcome, Report, VerifyFacts, last_line};
+use crate::testbed::{Picture, Start};
+use crate::testbed_run::{Monitor, Testbed, end_reason, run_tag};
 use crate::{prune, report};
 
 /// The least free space in the logs folder: a 30 s capture is about 100 MB, debug logs are tens
@@ -42,7 +38,7 @@ pub(crate) const LOG_MAX: u64 = 256 << 20;
 /// The most of kairo-verify's report the harness reads.
 pub(crate) const REPORT_MAX: u64 = 64 << 20;
 /// How often a waiting phase looks again.
-const POLL: Duration = Duration::from_millis(50);
+pub(crate) const POLL: Duration = Duration::from_millis(50);
 /// How often a `ddagrab` capture looks for windows over the testbed's: a notification stays for
 /// seconds.
 const LOOK: Duration = Duration::from_millis(250);
@@ -155,8 +151,7 @@ struct Ctx<'a> {
     source: Option<Source>,
     output_index: Option<u32>,
     monitor_rect: (i32, i32, i32, i32),
-    testbed: Option<Guarded>,
-    testbed_stdin: Option<ChildStdin>,
+    testbed: Option<Testbed>,
     tone: Option<Guarded>,
     tone_stdin: Option<ChildStdin>,
     /// Whether kairo-tone still ran when FFmpeg ended, once the capture has run.
@@ -212,7 +207,6 @@ pub fn run(request: &Request) -> u8 {
         output_index: None,
         monitor_rect: (0, 0, 0, 0),
         testbed: None,
-        testbed_stdin: None,
         tone: None,
         tone_stdin: None,
         tone_alive: None,
@@ -292,7 +286,7 @@ impl Ctx<'_> {
     fn stop_phase(&mut self) {
         let start = Instant::now();
         self.stop();
-        let killed = self.report.testbed.as_ref().is_some_and(|t| t.killed)
+        let killed = self.testbed.as_ref().is_some_and(|t| t.facts.killed)
             || self.report.tone.as_ref().is_some_and(|t| t.killed);
         let how = if killed {
             PhaseOutcome::Timeout
@@ -309,11 +303,7 @@ impl Ctx<'_> {
         kairo_display::make_dpi_aware();
         self.report.prune = prune::prune(&self.paths.logs, prune::KEEP, prune::Kind::Run);
         let refuse = |reason| Err(Outcome::new(exit::REFUSED, reason));
-        match platform::free_bytes(&self.paths.logs) {
-            Ok(free) if free >= FREE_MIN => {}
-            Ok(_) => return refuse("less than 2 GB free for the logs"),
-            Err(_) => return refuse("the free space for the logs can't be read"),
-        }
+        room_for_logs(&self.paths.logs)?;
         match platform::count_processes_named("ffmpeg.exe") {
             Ok(0) => {}
             Ok(_) => return refuse("another FFmpeg is running: one encoder session at a time"),
@@ -342,33 +332,13 @@ impl Ctx<'_> {
             return refuse("kairo-tone.exe isn't deployed beside the harness");
         }
         self.read_pin();
-        let targets = kairo_display::targets()
-            .map_err(|_| Outcome::new(exit::FAILED, "the displays can't be listed"))?;
-        let Some(target) = kairo_display::find_by_path(&targets, &self.request.monitor) else {
-            return refuse("the monitor isn't connected or active");
-        };
-        if target.cloned {
-            return refuse("the monitor mirrors another");
-        }
-        let Some(refresh_mhz) = target.refresh.millihertz() else {
-            return refuse("the monitor's refresh rate is unknown");
-        };
-        if target.hdr.active || target.hdr.mode == Some(kairo_display::ColorMode::Hdr) {
-            return refuse("the monitor is in HDR");
-        }
-        let fps = self
-            .request
-            .testbed_fps
-            .unwrap_or(((refresh_mhz + 500) / 1_000) as u32);
-        let Some(k) = target.refresh.fits_vsync(fps) else {
-            return refuse("the monitor can't show the testbed's rate with vsync");
-        };
-        let adapter = kairo_display::adapter_for_luid(target.adapter_luid)
-            .map_err(|_| Outcome::new(exit::REFUSED, "the monitor's adapter can't be found"))?;
-        (self.fps, self.k, self.refresh_mhz) = (fps, k, refresh_mhz);
-        self.luid = target.adapter_luid.to_string();
+        let monitor = Monitor::find(&self.request.monitor, self.request.testbed_fps, false)?;
+        (self.fps, self.k, self.refresh_mhz) = (monitor.fps, monitor.k, monitor.refresh_mhz);
+        let adapter = monitor.adapter_facts();
+        self.luid = adapter.luid.clone();
         self.adapter_index = adapter.dxgi_index;
-        self.device = format!("{:04x}:{:04x}", adapter.vendor_id, adapter.device_id);
+        self.device = adapter.device.clone();
+        let target = &monitor.target;
         let r = target.rect;
         self.monitor_rect = (r.left, r.top, r.right, r.bottom);
         if self.request.capture == Capture::Dda {
@@ -378,23 +348,9 @@ impl Ctx<'_> {
                 )?,
             );
         }
-        self.report.request.testbed_fps = fps;
-        self.report.display = Some(DisplayFacts {
-            refresh_mhz,
-            source_hz: (refresh_mhz + 500) / 1_000,
-            vsync_k: k,
-            color_mode: target
-                .hdr
-                .mode
-                .map(|m| format!("{m:?}").to_ascii_lowercase()),
-        });
-        self.report.adapter = Some(AdapterFacts {
-            luid: self.luid.clone(),
-            dxgi_index: self.adapter_index,
-            device: self.device.clone(),
-            log_device: None,
-            matches: None,
-        });
+        self.report.request.testbed_fps = self.fps;
+        self.report.display = Some(monitor.display_facts());
+        self.report.adapter = Some(adapter);
         if self.request.finishing && !self.has_h264_metadata() {
             return refuse("this FFmpeg has no h264_metadata filter for --finishing");
         }
@@ -403,7 +359,7 @@ impl Ctx<'_> {
         let expect = Expect::new(
             self.request.output.size(),
             self.request.output.fps(),
-            refresh_mhz,
+            self.refresh_mhz,
             self.request.seconds,
             self.run_tag,
         );
@@ -426,52 +382,30 @@ impl Ctx<'_> {
     /// Phase 1: the testbed starts, with `kairo-tone` beside it when asked, and writes its
     /// ready file.
     fn start_testbed(&mut self) -> Result<(), Outcome> {
-        let seconds = testbed_seconds(self.request.seconds).to_string();
-        let tag = self.run_tag.to_string();
-        let fps = self.fps.to_string();
-        let beep = if self.request.voice { "on" } else { "off" };
-        let err = output_file(&self.paths.folder, "testbed.err")?;
-        let mut testbed = Command::new(&self.paths.testbed)
-            .args([
-                "--monitor",
-                &self.request.monitor,
-                "--mode",
-                "borderless",
-                "--topmost",
-                "--fps",
-                &fps,
-                "--seconds",
-                &seconds,
-                "--stop-on-stdin-eof",
-                "--run-tag",
-                &tag,
-                "--log",
-                "testbed.log",
-                "--ready",
-                "ready.json",
-                "--beep",
-                beep,
-            ])
-            .current_dir(&self.paths.folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(err)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(Guarded::new)
-            .map_err(|_| Outcome::new(exit::FAILED, "the testbed didn't start"))?;
-        self.testbed_stdin = testbed.child.stdin.take();
-        let pid = testbed.child.id();
-        self.testbed = Some(testbed);
+        let seconds = testbed_seconds(self.request.seconds);
+        let testbed = self.testbed.insert(Testbed::start(
+            &self.paths.testbed,
+            &self.paths.folder,
+            &Start {
+                monitor: &self.request.monitor,
+                oled: self.request.oled,
+                picture: Picture::Full {
+                    beep: self.request.voice,
+                },
+                fps: self.fps,
+                seconds,
+                run_tag: self.run_tag,
+            },
+        )?);
         if self.request.voice {
             let err = output_file(&self.paths.folder, "tone.err")?;
             let mut tone = Command::new(&self.paths.tone)
                 .args([
                     "beeps",
                     "--seconds",
-                    &seconds,
+                    &seconds.to_string(),
                     "--run-tag",
-                    &tag,
+                    &self.run_tag.to_string(),
                     "--log",
                     "tone.log",
                     "--stop-on-stdin-eof",
@@ -487,37 +421,7 @@ impl Ctx<'_> {
             self.tone_stdin = tone.child.stdin.take();
             self.tone = Some(tone);
         }
-        let ready_path = self.paths.folder.join("ready.json");
-        let deadline = Instant::now() + Duration::from_secs(Phase::Testbed.limit_s(0).into());
-        let ready = loop {
-            if let Some(text) = read_capped(&ready_path, 1 << 16) {
-                break Ready::parse(&text).map_err(|r| Outcome::new(r.code, r.reason))?;
-            }
-            if let Some(testbed) = self.testbed.as_mut()
-                && let Some(status) = testbed.ended()
-            {
-                self.note_testbed(Some(status));
-                return Err(self
-                    .reason_of_end()
-                    .unwrap_or_else(|| outcome::testbed_before_ready(code(Some(status)))));
-            }
-            if Instant::now() >= deadline {
-                return Err(Outcome::new(
-                    exit::FAILED,
-                    "the testbed wasn't ready within its limit",
-                ));
-            }
-            std::thread::sleep(POLL);
-        };
-        ready
-            .check(&Expected {
-                pid,
-                luid: &self.luid,
-                refresh_mhz: self.refresh_mhz,
-                mode: "borderless",
-                fps: self.fps,
-            })
-            .map_err(|r| Outcome::new(r.code, r.reason))?;
+        let ready = testbed.wait_ready(&self.luid, self.refresh_mhz, false)?;
         self.hwnd = ready.hwnd;
         self.source = Some(match self.request.capture {
             Capture::Gfx => Source::Window { hwnd: ready.hwnd },
@@ -535,66 +439,15 @@ impl Ctx<'_> {
                 }
             }
         });
-        // The log's header is written before the ready file: it must be this run's.
-        let log = self
-            .testbed_log()
-            .ok_or(Outcome::new(exit::FAILED, "the testbed's log doesn't read"))?;
-        let h = &log.header;
-        let size_ok = i64::from(h.width) == i64::from(ready.client.width)
-            && i64::from(h.height) == i64::from(ready.client.height);
-        if h.run_tag != self.run_tag || h.hdr || h.fps != self.fps || !size_ok {
-            return Err(Outcome::new(
-                exit::INTERNAL,
-                "the testbed's log isn't the run the harness started",
-            ));
-        }
-        Ok(())
-    }
-
-    fn testbed_log(&self) -> Option<TestbedLog> {
-        read_capped(&self.paths.folder.join("testbed.log"), LOG_MAX)
-            .and_then(|t| TestbedLog::parse(&t).ok())
-    }
-
-    /// The outcome the ended testbed's `e end` reason has of its own, if any (an HDR toggle):
-    /// it decides whichever phase sees the testbed gone.
-    fn reason_of_end(&self) -> Option<Outcome> {
-        self.testbed_log()
-            .and_then(|l| end_reason(&l))
-            .and_then(|r| outcome::testbed_reason(&r))
+        testbed.check_log(&ready)
     }
 
     /// Phase 2: the testbed settles until a second of its frames is steady.
     fn warm_up(&mut self) -> Result<(), Outcome> {
-        let start = Instant::now();
-        let mut warm_up = WarmUp::default();
-        loop {
-            if let Some(testbed) = self.testbed.as_mut()
-                && let Some(status) = testbed.ended()
-            {
-                self.note_testbed(Some(status));
-                return Err(self.reason_of_end().unwrap_or_else(|| {
-                    Outcome::new(exit::FAILED, "the testbed ended during the warm-up")
-                }));
-            }
-            let elapsed = start.elapsed();
-            let judgement = self.testbed_log().map(|l| warmup::judge(&l, self.k));
-            match warm_up.next(elapsed, judgement) {
-                Next::Wait => std::thread::sleep(Duration::from_millis(100)),
-                Next::Stop(outcome) => return Err(outcome),
-                Next::Capture(s) => {
-                    self.report.warmup = Some(WarmupFacts {
-                        basis: s.basis.name(),
-                        frames: s.frames,
-                        display_share: s.display_share,
-                        median_step_hns: s.median_step_hns,
-                        step_hns: s.step_hns,
-                        misses: s.misses,
-                    });
-                    return Ok(());
-                }
-            }
-        }
+        let no_testbed = Outcome::new(exit::INTERNAL, "no testbed");
+        let testbed = self.testbed.as_mut().ok_or(no_testbed)?;
+        self.report.warmup = Some(testbed.warm_up(self.k)?);
+        Ok(())
     }
 
     /// Whether `ddagrab`, which records what is in front, would now show more than the testbed's
@@ -659,15 +512,10 @@ impl Ctx<'_> {
             .ok()
             .filter(|_| !covered)
             .map(|m| m.len());
-        let testbed_alive = self.testbed.as_mut().is_some_and(|t| t.ended().is_none());
+        let testbed_alive = self.testbed.as_mut().is_some_and(Testbed::alive);
         self.tone_alive = self.tone.as_mut().map(|t| t.ended().is_none());
-        if let Some(testbed) = self.report.testbed.as_mut() {
-            testbed.alive_through_capture = testbed_alive;
-        } else {
-            self.report.testbed = Some(ChildFacts {
-                alive_through_capture: testbed_alive,
-                ..ChildFacts::default()
-            });
+        if let Some(testbed) = self.testbed.as_mut() {
+            testbed.facts.alive_through_capture = testbed_alive;
         }
         if covered && !deleted {
             return Err(Outcome::new(
@@ -683,7 +531,7 @@ impl Ctx<'_> {
         }
         // A testbed that ended for a reason of its own (an HDR toggle) explains whatever FFmpeg
         // then did.
-        if !testbed_alive && let Some(o) = self.reason_of_end() {
+        if !testbed_alive && let Some(o) = self.testbed.as_ref().and_then(Testbed::reason_of_end) {
             return Err(o);
         }
         if covered {
@@ -723,7 +571,8 @@ impl Ctx<'_> {
             return Err(Outcome::new(exit::FAILED, "FFmpeg wrote no clip"));
         }
         if !testbed_alive {
-            let end = self.testbed_log().and_then(|l| end_reason(&l));
+            let log = self.testbed.as_ref().and_then(Testbed::log);
+            let end = log.and_then(|l| end_reason(&l));
             return Err(outcome::testbed_ended(end.as_deref().unwrap_or("")));
         }
         Ok(())
@@ -733,17 +582,10 @@ impl Ctx<'_> {
     /// at the limit. A testbed alive through the capture is judged even if it was killed here:
     /// its log covers the clip.
     fn stop(&mut self) {
-        drop(self.testbed_stdin.take());
         drop(self.tone_stdin.take());
         let deadline = Instant::now() + Duration::from_secs(Phase::Stop.limit_s(0).into());
-        if let Some(mut testbed) = self.testbed.take() {
-            let status = testbed.wait_until(deadline).or_else(|| testbed.kill());
-            let killed = testbed.killed;
-            drop(testbed);
-            self.note_testbed(status);
-            if let Some(t) = self.report.testbed.as_mut() {
-                t.killed |= killed;
-            }
+        if let Some(testbed) = self.testbed.as_mut() {
+            testbed.end_by(deadline);
         }
         if let Some(mut tone) = self.tone.take() {
             let status = tone.wait_until(deadline).or_else(|| tone.kill());
@@ -762,17 +604,6 @@ impl Ctx<'_> {
                 message,
             });
         }
-    }
-
-    /// What the testbed's end was.
-    fn note_testbed(&mut self, status: Option<ExitStatus>) {
-        let message = read_capped(&self.paths.folder.join("testbed.err"), 1 << 20)
-            .and_then(|e| last_line(&e));
-        let end = self.testbed_log().and_then(|l| end_reason(&l));
-        let facts = self.report.testbed.get_or_insert_with(ChildFacts::default);
-        facts.exit_code = code(status);
-        facts.end = end;
-        facts.message = message;
     }
 
     /// Phase 5: kairo-verify judges the clip against the testbed's log.
@@ -853,14 +684,8 @@ impl Ctx<'_> {
     fn finish(mut self, outcome: Outcome) -> u8 {
         use std::io::Write;
         if let Some(mut testbed) = self.testbed.take() {
-            drop(self.testbed_stdin.take());
-            let status = testbed.kill();
-            let killed = testbed.killed;
-            drop(testbed);
-            self.note_testbed(status);
-            if let Some(t) = self.report.testbed.as_mut() {
-                t.killed |= killed;
-            }
+            testbed.end_by(Instant::now());
+            self.report.testbed = Some(testbed.facts);
         }
         if let Some(mut tone) = self.tone.take() {
             drop(self.tone_stdin.take());
@@ -901,18 +726,6 @@ impl Ctx<'_> {
     }
 }
 
-/// The log's `e end` reason, if it has one.
-fn end_reason(log: &TestbedLog) -> Option<String> {
-    log.records.iter().rev().find_map(|r| match r {
-        kairo_core::testbed_log::TestbedRecord::Event(e) if e.name() == "end" => e
-            .fields()
-            .iter()
-            .find(|(k, _)| k == "reason")
-            .map(|(_, v)| v.clone()),
-        _ => None,
-    })
-}
-
 /// Deletes a file; false if it is still there after [`REAP`], held by another program.
 fn delete(path: &Path) -> bool {
     let deadline = Instant::now() + REAP;
@@ -923,13 +736,6 @@ fn delete(path: &Path) -> bool {
         std::thread::sleep(POLL);
     }
     true
-}
-
-/// A run tag, 0 to 127, that differs from run to run.
-fn run_tag() -> u8 {
-    use std::hash::BuildHasher;
-    let hash = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
-    (hash & 0x7F) as u8
 }
 
 /// Whether the FFmpeg at `ffmpeg` has the `h264_metadata` bitstream filter `--finishing` adds.
@@ -957,6 +763,16 @@ pub(crate) fn output_file(folder: &Path, name: &str) -> Result<File, Outcome> {
                 "a log file in the run folder couldn't be made",
             )
         })
+}
+
+/// Whether the disk has room for a run's files.
+pub(crate) fn room_for_logs(logs: &Path) -> Result<(), Outcome> {
+    let refuse = |reason| Err(Outcome::new(exit::REFUSED, reason));
+    match platform::free_bytes(logs) {
+        Ok(free) if free >= FREE_MIN => Ok(()),
+        Ok(_) => refuse("less than 2 GB free for the logs"),
+        Err(_) => refuse("the free space for the logs can't be read"),
+    }
 }
 
 /// Writes a new file; it must not exist yet.
@@ -1034,6 +850,5 @@ mod tests {
         assert!(delete(&path) && !path.exists());
         assert!(delete(&path), "gone already");
         fs::remove_dir_all(&dir).unwrap();
-        assert!(run_tag() < 128);
     }
 }

@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::probe;
+
 /// The usage text.
 pub const USAGE: &str =
     "usage: kairo-harness run --run-id harness-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
@@ -11,6 +13,9 @@ pub const USAGE: &str =
            [--loglevel debug|verbose] [--finishing h264_metadata] [--voice] [--oled]
        kairo-harness corpus --run-id corpus-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
            [--presets 1080p60,1440p60] [--finishing h264_metadata] [--oled]
+       kairo-harness probe --run-id probe-<yyyyMMdd-HHmmss> --monitor <monitorDevicePath>
+           --seconds 1..600 [--oled] [-- [--fps 30|60|120] [--interval rule|default|MS]
+           [--device monitor|software]]
        kairo-harness displays --out FILE
        kairo-harness --version | --help
 run starts the testbed on the monitor, records it with FFmpeg into AMF and has kairo-verify judge
@@ -18,10 +23,15 @@ the clip, all in the folder <logs>\\<run id>. --run-id is the job's own id. Only
 in this version. corpus has kairo-verify build gate 1's PC corpus with AMF on the adapter that
 drives the monitor, then judge it, ffprobe cross-checking its parser, all in <logs>\\<run id>;
 it shows nothing on any screen. --oled is refused by both: the OLED shows moving content only.
+probe is the one that takes it. It shows the testbed's motion pattern, silently, has
+kairo-wgc-probe trace when Windows.Graphics.Capture delivers the frames, replays that trace and
+compares it with the probe's own summary, and keeps the probe's capability report, all in
+<logs>\\<run id>; with --oled the pattern is gone after 600 s, warm-up included. What follows --
+goes to kairo-wgc-probe.
 Exit codes: 0 a report exists (whatever its verdict), 1 a step failed or timed out, 2 usage,
 3 the PC refused (monitor, OLED, HDR, rate, disk, another FFmpeg, display off, unsteady frames,
 a window over the testbed's with ddagrab, a missing program), 4 the encoder's read-back failed,
-5 internal.";
+or the testbed or the probe used another adapter than the monitor's, 5 internal.";
 
 /// The verify profile the clip is judged by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +178,29 @@ pub struct CorpusRequest {
     pub oled: bool,
 }
 
+/// What `probe` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRequest {
+    /// `probe-<yyyyMMdd-HHmmss>`: the job's id and the run folder's name.
+    pub run_id: String,
+    /// The monitor's `monitorDevicePath`.
+    pub monitor: String,
+    /// How long to trace: at most [`probe::SECONDS_MAX`] on any monitor, so that a forgotten
+    /// `--oled` can't wear it.
+    pub seconds: u32,
+    /// The monitor is the OLED.
+    pub oled: bool,
+    /// kairo-wgc-probe's own arguments, checked here.
+    pub probe_args: Vec<String>,
+}
+
+impl ProbeRequest {
+    /// Whether the probe captures with Windows' software renderer instead of the monitor's adapter.
+    pub fn software(&self) -> bool {
+        self.probe_args.iter().any(|a| a == "software")
+    }
+}
+
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -175,6 +208,8 @@ pub enum Command {
     Run(Request),
     /// Gate 1's PC corpus.
     Corpus(CorpusRequest),
+    /// Gate 3's trace.
+    Probe(ProbeRequest),
     /// The displays and adapters, written to a file.
     Displays {
         /// Where.
@@ -210,6 +245,11 @@ pub fn valid_corpus_id(id: &str) -> bool {
     stamped(id, "corpus-")
 }
 
+/// The probe run id's shape: `probe-` and a UTC stamp, `yyyyMMdd-HHmmss`.
+pub fn valid_probe_id(id: &str) -> bool {
+    stamped(id, "probe-")
+}
+
 /// The value after flag `name` at `i`: a missing, empty or `--` value is an error.
 fn value<'a>(args: &'a [String], i: usize, name: &str) -> Result<&'a str, String> {
     match args.get(i + 1) {
@@ -231,6 +271,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     match args.first().map(String::as_str) {
         Some("run") => parse_run(&args[1..]).map(Command::Run),
         Some("corpus") => parse_corpus(&args[1..]).map(Command::Corpus),
+        Some("probe") => parse_probe(&args[1..]).map(Command::Probe),
         Some("displays") => match &args[1..] {
             [flag, out] if flag == "--out" && !out.is_empty() => Ok(Command::Displays {
                 out: PathBuf::from(out),
@@ -405,6 +446,71 @@ fn parse_corpus(args: &[String]) -> Result<CorpusRequest, String> {
         finishing: finishing.unwrap_or(false),
         oled,
     })
+}
+
+fn parse_probe(args: &[String]) -> Result<ProbeRequest, String> {
+    let own = args.split(|a| a == "--").next().unwrap_or_default();
+    let probe_args = parse_probe_args(args.get(own.len() + 1..).unwrap_or_default())?;
+    let (mut run_id, mut monitor, mut seconds, mut oled) = (None, None, None, None);
+    let mut i = 0;
+    while i < own.len() {
+        let flag = own[i].as_str();
+        match flag {
+            "--run-id" => once(&mut run_id, value(own, i, flag)?.to_owned(), flag)?,
+            "--monitor" => once(&mut monitor, value(own, i, flag)?.to_owned(), flag)?,
+            "--seconds" => {
+                let given = value(own, i, flag)?.parse().ok();
+                let s = given.filter(|s| (1..=probe::SECONDS_MAX).contains(s));
+                let s = s.ok_or("--seconds takes 1 to 600: no OLED shows it for longer")?;
+                once(&mut seconds, s, flag)?;
+            }
+            "--oled" => {
+                once(&mut oled, true, flag)?;
+                i += 1;
+                continue;
+            }
+            _ => return Err(format!("unknown argument: {flag}\n{USAGE}")),
+        }
+        i += 2;
+    }
+    let run_id = run_id.ok_or("--run-id is required")?;
+    if !valid_probe_id(&run_id) {
+        return Err("--run-id takes probe-<yyyyMMdd-HHmmss>, the job's id".to_owned());
+    }
+    Ok(ProbeRequest {
+        run_id,
+        monitor: monitor.ok_or("--monitor is required")?,
+        seconds: seconds.ok_or("--seconds is required")?,
+        oled: oled.unwrap_or(false),
+        probe_args,
+    })
+}
+
+/// kairo-wgc-probe's arguments that `probe` passes on, each with a value it takes. The monitor, the
+/// length and the trace's file are the harness's own to give.
+fn parse_probe_args(words: &[String]) -> Result<Vec<String>, String> {
+    for (i, pair) in words.chunks(2).enumerate() {
+        let flag = pair[0].as_str();
+        let given = value(pair, 0, flag);
+        let takes = |values: &[&str]| given.as_ref().is_ok_and(|v| values.contains(v));
+        let ms = |v: &str| v.parse().is_ok_and(|ms| (0.0..=1_000.0).contains(&ms));
+        let ok = match flag {
+            "--fps" => takes(&["30", "60", "120"]),
+            "--interval" => takes(&["rule", "default"]) || given.as_ref().is_ok_and(|v| ms(v)),
+            "--device" => takes(&["monitor", "software"]),
+            _ => return Err("only --fps, --interval and --device go after --".to_owned()),
+        };
+        given?;
+        if !ok {
+            return Err(format!(
+                "kairo-wgc-probe's {flag} doesn't take that\n{USAGE}"
+            ));
+        }
+        if words.chunks(2).take(i).any(|before| before[0] == flag) {
+            return Err(format!("{flag} given twice"));
+        }
+    }
+    Ok(words.to_vec())
 }
 
 #[cfg(test)]
@@ -590,8 +696,97 @@ mod tests {
         );
     }
 
+    const PROBE: &str =
+        "probe --run-id probe-20261226-201500 --monitor \\\\?\\DISPLAY#X --seconds 60";
+
+    #[test]
+    fn a_probe_with_its_defaults_and_with_everything() {
+        let probe = |line: &str| match parse(&args(line)) {
+            Ok(Command::Probe(r)) => r,
+            other => panic!("{line}: {other:?}"),
+        };
+        let r = probe(PROBE);
+        assert_eq!(r.run_id, "probe-20261226-201500");
+        assert_eq!((r.monitor.as_str(), r.seconds), ("\\\\?\\DISPLAY#X", 60));
+        assert!(!r.oled && !r.software() && r.probe_args.is_empty());
+        assert_eq!(probe(&format!("{PROBE} --")), r, "nothing after --");
+        let extra = "--fps 120 --interval 2.7 --device software";
+        let r = probe(&format!("{PROBE} --oled -- {extra}"));
+        assert!(r.oled && r.software());
+        assert_eq!(r.probe_args, args(extra));
+        for extra in [
+            "--fps 30",
+            "--device monitor",
+            "--interval rule",
+            "--interval default",
+            "--interval 0",
+            "--interval 1000",
+        ] {
+            let r = probe(&format!("{PROBE} -- {extra}"));
+            assert!(!r.software() && r.probe_args == args(extra));
+        }
+        for seconds in [1, 600] {
+            let line = PROBE.replace("--seconds 60", &format!("--seconds {seconds}"));
+            assert_eq!(probe(&line).seconds, seconds);
+        }
+    }
+
+    #[test]
+    fn probe_refusals() {
+        let mut bad = vec!["probe".to_owned()];
+        for flag in ["--run-id", "--monitor", "--seconds"] {
+            let mut words = args(PROBE);
+            let at = words.iter().position(|w| w == flag).unwrap();
+            words.drain(at..at + 2);
+            bad.push(words.join(" "));
+        }
+        // Longer than an OLED may show it, whichever monitor it is said to be.
+        for seconds in ["0", "601", "3600", "x", "-1", "60.5"] {
+            let line = PROBE.replace("--seconds 60", &format!("--seconds {seconds}"));
+            bad.extend([format!("{line} --oled"), line]);
+        }
+        for extra in [
+            "--oled --oled",
+            "--seconds 30",
+            "--pattern full",
+            "--pattern motion",
+            "--voice",
+            "--fps 60",
+            // What the harness gives kairo-wgc-probe itself, and what would undo it.
+            "-- --monitor x",
+            "-- --window 1234",
+            "-- --seconds 3600",
+            "-- --trace C:\\x",
+            "-- --stop-on-stdin-eof",
+            "-- --pattern full",
+            "-- caps",
+            "-- -- --fps 60",
+            // A value it doesn't take, none, or two.
+            "-- --fps 50",
+            "-- --fps",
+            "-- --fps --device software",
+            "-- --interval 1000.1",
+            "-- --interval -1",
+            "-- --interval NaN",
+            "-- --interval fast",
+            "-- --device warp",
+            "-- --device software --device monitor",
+        ] {
+            bad.push(format!("{PROBE} {extra}"));
+        }
+        for id in ["harness-20261226-201500", "probe-2026122-201500", "probe-x"] {
+            bad.push(PROBE.replace("probe-20261226-201500", id));
+        }
+        for line in bad {
+            assert!(parse(&args(&line)).is_err(), "{line}");
+        }
+    }
+
     #[test]
     fn run_ids_are_stamps() {
+        assert!(valid_probe_id("probe-20261226-201500"));
+        assert!(!valid_probe_id("harness-20261226-201500"));
+        assert!(!valid_run_id("probe-20261226-201500"));
         assert!(valid_corpus_id("corpus-20261124-101500"));
         assert!(!valid_corpus_id("harness-20261124-101500"));
         assert!(!valid_run_id("corpus-20261124-101500"));

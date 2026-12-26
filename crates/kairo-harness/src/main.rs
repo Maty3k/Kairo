@@ -9,11 +9,11 @@
 //! owner's monitors and GPU, so it stays local (CLAUDE.md), and standard output, which
 //! `kairo-devrun` keeps as the job's `.out.log` and `pc` prints, gets only a count. `run` is gate
 //! 2's capture, started by `pc harness capture` (`kairo_harness::run`); `corpus` is gate 1's PC
-//! corpus, started by `pc harness corpus` (`kairo_harness::corpus_run`); `probe` comes with
-//! research 16's PR 9c.
+//! corpus, started by `pc harness corpus` (`kairo_harness::corpus_run`); `probe` is gate 3's
+//! trace, started by `pc harness probe` (`kairo_harness::probe_run`).
 //!
-//! Exit codes: `displays` 0 ok, 1 failed, 2 usage; `run` and `corpus` as
-//! `kairo_harness::phases::exit`. On other systems all three fail.
+//! Exit codes: `displays` 0 ok, 1 failed, 2 usage; the others as `kairo_harness::phases::exit`. On
+//! other systems all four fail.
 
 #![deny(unsafe_code)]
 
@@ -92,6 +92,21 @@ fn corpus(_: &cli::CorpusRequest) -> u8 {
     kairo_harness::phases::exit::FAILED
 }
 
+#[cfg(windows)]
+fn probe(request: &cli::ProbeRequest) -> u8 {
+    kairo_harness::probe_run::run(request)
+}
+
+#[cfg(not(windows))]
+fn probe(_: &cli::ProbeRequest) -> u8 {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "kairo-harness: probe runs on the Windows PC"
+    );
+    kairo_harness::phases::exit::FAILED
+}
+
 fn main() -> ExitCode {
     use std::io::Write;
 
@@ -99,6 +114,7 @@ fn main() -> ExitCode {
     match cli::parse(&args) {
         Ok(Command::Run(request)) => ExitCode::from(run(&request)),
         Ok(Command::Corpus(request)) => ExitCode::from(corpus(&request)),
+        Ok(Command::Probe(request)) => ExitCode::from(probe(&request)),
         Ok(Command::Displays { out }) => {
             match displays().and_then(|doc| write_displays(&doc, &out)) {
                 Ok(line) => {

@@ -1,0 +1,1 @@
+{"id":"wgc-caps","cmd":["C:\\Windows\\System32\\cmd.exe","/d","/c","C:\\kairo\\bin\\current\\kairo-wgc-probe.exe caps | C:\\Windows\\System32\\findstr.exe borderless"],"cwd":null,"max_seconds":120,"abort_on_input":false,"window":"hidden"}

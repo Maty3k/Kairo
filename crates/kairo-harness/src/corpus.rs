@@ -23,7 +23,6 @@
 //! or vendor:device. `corpus_run` ties them together on Windows.
 
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -37,7 +36,7 @@ use crate::outcome::{DLL_NOT_FOUND, Outcome};
 use crate::phases::exit;
 use crate::prune::Pruned;
 use crate::readback::{self, Counts, Row};
-use crate::report::{AdapterFacts, PhaseOutcome, PhaseRecord, Pin, REPORT};
+use crate::report::{AdapterFacts, PhaseOutcome, PhaseRecord, Pin, summary_head, write_report};
 
 /// The folder `kairo-verify corpus build` makes in the run folder: the clips, their expect
 /// files and reports, `logs\`, `manifest.json` and [`CORPUS_REPORT`].
@@ -602,33 +601,15 @@ impl CorpusReport {
         serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
     }
 
-    /// Writes the report into `folder` through a temporary file and a rename, so a reader never
-    /// sees half a file.
+    /// Writes the report into `folder`, whole or not at all.
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
-        let temporary = folder.join(format!("{REPORT}.tmp"));
-        fs::write(&temporary, self.json())?;
-        fs::rename(&temporary, folder.join(REPORT)).inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })
+        write_report(folder, &self.json())
     }
 
     /// The summary for standard output: phases, counts, the verdict and file names; no path,
     /// device, LUID, index or log line.
     pub fn summary(&self) -> String {
-        let mut text = format!(
-            "{}: exit {} ({})\n",
-            self.run_id, self.exit_code, self.reason
-        );
-        for p in &self.phases {
-            let outcome = match p.outcome {
-                PhaseOutcome::Ok => "ok",
-                PhaseOutcome::Refused => "refused",
-                PhaseOutcome::Failed => "failed",
-                PhaseOutcome::Timeout => "timed out",
-                PhaseOutcome::Skipped => "skipped",
-            };
-            let _ = writeln!(text, "  {:<8} {:>7.1} s  {outcome}", p.name, p.seconds);
-        }
+        let mut text = summary_head(&self.run_id, self.exit_code, &self.reason, &self.phases);
         if let (Some(a), Some(s)) = (&self.adapter, &self.sessions)
             && let Some(matches) = a.matches
         {
@@ -688,7 +669,9 @@ impl CorpusReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::REPORT;
     use serde_json::json;
+    use std::fs;
 
     const BOTH: [Output; 2] = [Output::P1080, Output::P1440];
 

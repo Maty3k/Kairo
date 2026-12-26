@@ -6,14 +6,16 @@
 #  - Files: a run folder's reports, from a fixed list, with the job's result (exit code, reason,
 #    seconds): a capture's harness-<stamp> folder holds harness.json, verify.json and verify.txt;
 #    a corpus run's corpus-<stamp> folder holds harness.json, and corpus-report.json in its
-#    corpus folder. A corpus's clips never leave the PC (README section 7.5).
+#    corpus folder. A corpus's clips never leave the PC (README section 7.5). A probe run's
+#    probe-<stamp> folder holds harness.json, probe.json, caps.json and probe.trace, which is sent
+#    as a clip is.
 #  - Clip: a capture's capture.mp4 in 48 KiB blocks, with its size and SHA-256.
 # A copy older than the job's start (from C:\kairo\logs\<Id>.result.json) is refused, so a failed
 # job never passes off an earlier run's file. Nothing in the logs folder is created, renamed or
 # deleted. Refuses while the PC is busy unless --force.
 # A fourth mode, Logs: a run's reports and what its programs wrote, for a run that didn't pass and
 # for pc logs. The names are a fixed list too, and each file is checked as a report is; one over
-# 1 MiB loses its middle.
+# 1 MiB loses its middle, but a trace is always sent whole.
 
 Assert-PcIdle 'harness fetch'
 
@@ -57,8 +59,9 @@ if ($Pc.ContainsKey('File')) {
 }
 
 # A run folder: the job's own id names it.
-if ($id -cnotmatch '^(harness|corpus)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus)-<yyyyMMdd>-<HHmmss>$' 2 }
+if ($id -cnotmatch '^(harness|corpus|probe)-[0-9]{8}-[0-9]{6}\z') { Fail 'a run folder''s id must match ^(harness|corpus|probe)-<yyyyMMdd>-<HHmmss>$' 2 }
 $corpusRun = $id -cmatch '^corpus-'
+$probeRun = $id -cmatch '^probe-'
 $folder = Join-Path $Kairo.Logs $id
 Send-KV 'result_exit' ([string](Get-Field $result 'exit_code'))
 Send-KV 'result_reason' ([string](Get-Field $result 'reason'))
@@ -67,15 +70,11 @@ if ([DateTime]::TryParse([string](Get-Field $result 'ended_utc'), [Globalization
     Send-KV 'result_seconds' ([string][Math]::Round(($ended - $started).TotalSeconds, 1))
 }
 
-if ($Pc['Clip']) {
-    if ($corpusRun) { Fail 'a corpus run''s clips stay on the PC' 2 }
-    $path = Join-Path $folder 'capture.mp4'
-    if (-not (Assert-Fresh $path 'capture.mp4')) { Fail 'the run wrote no capture.mp4' }
-    $limit = 512MB
-    $stream = $null
+function Send-Whole([string]$Path, [string]$Name, [string]$Key, [long]$Limit) {
+    # The whole file in 48 KiB blocks, as Base64 under $Key, then its SHA-256 and its size.
+    $stream = Open-ReadFile $Path
     try {
-        $stream = Open-ReadFile $path
-        if ($stream.Length -gt $limit) { Fail 'capture.mp4 is larger than 512 MiB' }
+        if ($stream.Length -gt $Limit) { throw ('larger than ' + $Limit + ' bytes') }
         $sha = [Security.Cryptography.SHA256]::Create()
         $buffer = [byte[]]::new(49152)
         $total = 0
@@ -88,19 +87,28 @@ if ($Pc['Clip']) {
             }
             if ($count -le 0) { break }
             $total += $count
-            if ($total -gt $limit) { Fail 'capture.mp4 grew past 512 MiB while it was read' }
+            if ($total -gt $Limit) { throw ('grew past ' + $Limit + ' bytes while it was read') }
             [void]$sha.TransformBlock($buffer, 0, $count, $null, 0)
-            Send-KV 'clip' ([Convert]::ToBase64String($buffer, 0, $count))
+            Send-KV $Key ([Convert]::ToBase64String($buffer, 0, $count))
             if ($count -lt $buffer.Length) { break }
         }
         [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
-        Send-KV 'clip_sha256' (([BitConverter]::ToString($sha.Hash)).Replace('-', '').ToLowerInvariant())
-        Send-KV 'clip_bytes' ([string]$total)
-        Say ('fetched capture.mp4 (' + $total + ' bytes)')
+        Send-KV ($Key + '_sha256') (([BitConverter]::ToString($sha.Hash)).Replace('-', '').ToLowerInvariant())
+        Send-KV ($Key + '_bytes') ([string]$total)
+        Say ('fetched ' + $Name + ' (' + $total + ' bytes)')
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+if ($Pc['Clip']) {
+    if ($corpusRun -or $probeRun) { Fail 'only a capture has a clip to fetch' 2 }
+    $path = Join-Path $folder 'capture.mp4'
+    if (-not (Assert-Fresh $path 'capture.mp4')) { Fail 'the run wrote no capture.mp4' }
+    try {
+        Send-Whole $path 'capture.mp4' 'clip' 512MB
     } catch {
         Fail ('capture.mp4 not read: ' + $_.Exception.Message)
-    } finally {
-        if ($null -ne $stream) { $stream.Dispose() }
     }
     Exit-Pc 0
 }
@@ -117,6 +125,10 @@ function Read-Part($Stream, [long]$From, [int]$Count) {
     }
     return $Utf8NoBom.GetString($buffer, 0, $read)
 }
+
+# A probe run's trace: at most about 9 MB (600 s at 360 Hz).
+$Trace = 'probe.trace'
+$TraceLimit = 64MB
 
 if ($Pc['Logs']) {
     # One that isn't there (the run didn't get that far) or can't be read doesn't stop the rest.
@@ -135,6 +147,9 @@ if ($Pc['Logs']) {
             Where-Object { $_.Name -cmatch '^[A-Za-z0-9_-]{1,80}\.log\z' } | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
         if ($null -ne $last) { $elsewhere['ffmpeg.log'] = $last.FullName }
     }
+    if ($probeRun) {
+        $names = @('harness.json', $Trace, 'probe.json', 'caps.json', 'testbed.log', 'testbed.err', 'probe.err', 'caps.err')
+    }
     foreach ($name in $names) {
         $path = Join-Path $folder $name
         $step = ''
@@ -145,6 +160,11 @@ if ($Pc['Logs']) {
         if (-not (Assert-Fresh $path $name)) { continue }
         $stream = $null
         try {
+            if ($name -ceq $Trace) {
+                Send-Whole $path $name 'probe_trace' $TraceLimit
+                $fetched++
+                continue
+            }
             $stream = Open-ReadFile $path
             $size = $stream.Length
             $note = 'whole'
@@ -178,6 +198,7 @@ if ($corpusRun) {
     $allowed = @('harness.json', 'corpus-report.json')
     $inCorpus = @('corpus-report.json')
 }
+if ($probeRun) { $allowed = @('harness.json', $Trace, 'probe.json', 'caps.json') }
 $fetched = 0
 foreach ($name in @($Pc['Files'])) {
     if ($allowed -cnotcontains [string]$name) { Fail ('not a file this run folder holds: ' + $name) 2 }
@@ -188,6 +209,11 @@ foreach ($name in @($Pc['Files'])) {
         continue
     }
     try {
+        if ($name -ceq $Trace) {
+            Send-Whole $path $name 'probe_trace' $TraceLimit
+            $fetched++
+            continue
+        }
         $text = Read-SharedText $path 1048576
     } catch {
         Say ('not read: ' + $name + ' (' + $_.Exception.Message + ')')

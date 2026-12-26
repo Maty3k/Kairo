@@ -213,8 +213,10 @@ dependencies = [
 name = "kairo-harness"
 version = "0.1.0"
 dependencies = [
+ "kairo-capture",
  "kairo-core",
  "kairo-display",
+ "kairo-testbed",
  "kairo-window",
  "serde",
  "serde_json",

@@ -167,6 +167,14 @@ fn shown(window: HWND) -> bool {
     read.is_err() || cloaked == 0
 }
 
+/// The desktop, for one test at a time: one test's windows would lie over another's.
+#[cfg(test)]
+pub(crate) fn desktop() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::{Mutex, PoisonError};
+    static DESKTOP: Mutex<()> = Mutex::new(());
+    DESKTOP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +182,7 @@ mod tests {
 
     #[test]
     fn only_shown_windows_above_and_over_it_count() {
+        let _alone = desktop();
         kairo_display::make_dpi_aware();
         let display = kairo_display::targets()
             .ok()
