@@ -138,7 +138,7 @@ function Open-OwnedFile([string]$Path) {
     try {
         if (-not $stream.CanSeek) { throw ('not a file: ' + $Path) }
         $owner = [IO.FileSystemAclExtensions]::GetAccessControl($stream).GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($owner -cne $OwnerSid) { throw ('not a file the owner''s account made: ' + $Path) }
+        if (@($OwnerSid, 'S-1-5-32-544') -cnotcontains $owner) { throw ('not a file the owner''s account made: ' + $Path) }
     } catch {
         $stream.Dispose()
         throw

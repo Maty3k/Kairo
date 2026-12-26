@@ -74,7 +74,7 @@ function Copy-OwnedFile([string]$Source, [string]$Destination) {
     try {
         $owner = ''
         if ($in.CanSeek) { $owner = [IO.FileSystemAclExtensions]::GetAccessControl($in).GetOwner([Security.Principal.SecurityIdentifier]).Value }
-        if ($owner -cne $ownerSid) { return ($Source + ' is not a file the owner''s account made (owner: ' + $owner + ')') }
+        if (@($ownerSid, 'S-1-5-32-544') -cnotcontains $owner) { return ($Source + ' is not a file the owner''s account made (owner: ' + $owner + ')') }
         $out = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try { $in.CopyTo($out) } finally { $out.Dispose() }
         return ''
