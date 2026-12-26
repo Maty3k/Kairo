@@ -1,0 +1,21 @@
+# Which circumstances make one older window test fail? Throwaway.
+name: The window test
+on:
+  push:
+    branches: [scratch/compare]
+permissions:
+  contents: read
+jobs:
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo test -p kairo-harness --lib --locked --no-run
+      - name: Every 10 s, for 7 minutes
+        env:
+          KAIRO_CI_DESKTOP: "1"
+        run: cargo test -p kairo-harness --lib --locked -- zz_diagnose --nocapture
