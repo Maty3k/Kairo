@@ -145,11 +145,11 @@ fn rises(x: &[f32], hz: f64, from: usize, to: usize) -> Vec<f64> {
             }
             let armed = quiet >= QUIET;
             quiet = 0;
-            if armed && let Some(at) = rise(&env, i, trigger) {
+            if armed && let Some((at, plateau)) = rise(&env, i, trigger) {
                 let consistent = level_db(x, hz, from + i + steady, ramp - steady)
-                    .is_some_and(|level| (db(at.1) - level).abs() <= STEADY_DB);
+                    .is_some_and(|level| (db(plateau) - level).abs() <= STEADY_DB);
                 if consistent {
-                    out.push(from as f64 + at.0);
+                    out.push(from as f64 + at);
                 }
             }
         }

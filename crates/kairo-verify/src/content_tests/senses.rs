@@ -561,15 +561,16 @@ const ROOM: &[&str] = &["Mix", "Mic"];
 #[test]
 fn a_room_that_covers_the_beeps_is_no_fault() {
     // Louder than the beeps, less loud, and so quiet that it hides none.
-    for (voices, down, hides) in [
-        (true, 0.0, true),
-        (false, 0.0, true),
-        (false, 10.0, true),
-        (true, 40.0, false),
-        (false, 40.0, false),
+    use Profile::{Engine, Original};
+    for (profile, voices, down, hides) in [
+        (Engine, true, 0.0, true),
+        (Engine, false, 0.0, true),
+        (Original, false, 10.0, true),
+        (Engine, true, 40.0, false),
+        (Engine, false, 40.0, false),
     ] {
-        let (fails, json) = with_talk(&saved(voices), Profile::Engine, down, ROOM);
-        let case = format!("voices {voices}, {down} dB down");
+        let (fails, json) = with_talk(&saved(voices), profile, down, ROOM);
+        let case = format!("{profile}, voices {voices}, {down} dB down");
         assert_eq!(fails, [""; 0], "{case}: {json}");
         assert_eq!(json.contains("hidden by the room"), hides, "{case}: {json}");
     }
@@ -588,11 +589,10 @@ fn a_room_doesnt_cover_for_a_fault() {
     leak[0] = saved(true)[0].clone();
     let routing: &[&str] = &["audio.routing"];
     let both: &[&str] = &["av.offset", "audio.routing"];
-    for (name, tracks, profile, down, on, fails, says) in [
+    for (name, tracks, down, on, fails, says) in [
         (
             "the Mix without any game sound",
             mix(&|_| None),
-            Profile::Engine,
             0.0,
             ROOM,
             routing,
@@ -601,7 +601,6 @@ fn a_room_doesnt_cover_for_a_fault() {
         (
             "a Mix that loses the game sound for three seconds",
             mix(&lost_in(4.0, 7.0)),
-            Profile::Engine,
             10.0,
             ROOM,
             both,
@@ -610,7 +609,6 @@ fn a_room_doesnt_cover_for_a_fault() {
         (
             "a Mix with its game sound 45 ms late",
             mix(&|s| Some((s.0, s.1 + 0.045, s.2))),
-            Profile::Engine,
             10.0,
             ROOM,
             &["av.offset", "av.inter_track", "audio.routing"],
@@ -619,7 +617,6 @@ fn a_room_doesnt_cover_for_a_fault() {
         (
             "a Mix with its game sound 6 dB quieter",
             mix(&|s| Some((s.0, s.1, s.2 - 6.0))),
-            Profile::Engine,
             10.0,
             ROOM,
             routing,
@@ -628,7 +625,6 @@ fn a_room_doesnt_cover_for_a_fault() {
         (
             "voices in the Mix that nobody agreed to",
             leak,
-            Profile::Engine,
             10.0,
             ROOM,
             routing,
@@ -637,7 +633,6 @@ fn a_room_doesnt_cover_for_a_fault() {
         (
             "a room that only the Mix has",
             saved(false),
-            Profile::Engine,
             10.0,
             &["Mix"],
             both,
@@ -646,14 +641,13 @@ fn a_room_doesnt_cover_for_a_fault() {
         (
             "a room on the Game track",
             saved(false),
-            Profile::Engine,
             10.0,
             &["Mix", "Game", "Mic"],
             &["av.offset", "audio.tone_snr", "audio.routing"],
             "Game carries the voice beep at up to -",
         ),
     ] {
-        let (failed, json) = with_talk(&tracks, profile, down, on);
+        let (failed, json) = with_talk(&tracks, Profile::Engine, down, on);
         assert_eq!(failed, fails, "{name}: {json}");
         assert!(json.contains(says), "{name}: {json}");
     }
