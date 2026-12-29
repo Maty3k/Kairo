@@ -10,9 +10,9 @@
 # With Windows PowerShell 5.1 add -ExecutionPolicy Bypass: powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...
 #
 # Exit code (when run as a file): 0 = green, 1 = problems (listed in "problems"), 2 = the doctor itself failed.
-# Everything is read-only except -TestPresentMon: it registers a temporary task \Kairo\DoctorPresentMon (S4U logon,
-# limited token, no window on your desktop), runs PresentMon for 2 seconds (the task itself deletes the CSV, as you),
-# deletes the task again, and skips itself while C:\kairo\state\watch.json says you are busy.
+# Everything is read-only except -TestPresentMon: it registers a temporary task \Kairo\DoctorPresentMon (in your
+# session, limited token, a window for about 3 seconds), runs PresentMon for 2 seconds (the task itself deletes the
+# CSV, as you), deletes the task again, and skips itself while C:\kairo\state\watch.json says you are busy.
 #
 # Names and checks mirror tools/pc/bootstrap.ps1; keep the two in step. Windows PowerShell 5.1 syntax, ASCII only.
 
@@ -436,9 +436,12 @@ function Get-SmartAppControl {
 }
 
 function Test-PresentMonUnelevated {
-    # Proves that PresentMon can start its ETW session with your limited token, as PLAN M0 exit 4 asks. An S4U task
-    # gets a fresh token from the account database (so it already reflects Performance Log Users) and runs without a
-    # window on your desktop. It worked on the PC on 2026-10-23.
+    # Proves that PresentMon can start its ETW session with your limited token, as PLAN M0 exit 4 asks. The task
+    # starts as \Kairo\Run does, in the session you are signed in to, so a window shows for about 3 seconds, and it
+    # notes whether its token really is the limited one ("limited": integrity level medium). Until 2026-12-29 this
+    # was an S4U task, which needs no sign-in: that kind has administrator rights even when it asks for limited
+    # ones, so what it showed on 2026-10-23 proves nothing about yours. Your session knows that you are in
+    # Performance Log Users only after you have signed out and in.
     $res = [ordered]@{ status = 'not-run'; detail = ''; exit_code = $null; output = $null }
     if (-not $IsElevated) {
         $res.status = 'skipped'
@@ -458,9 +461,10 @@ function Test-PresentMonUnelevated {
     # delayed expansion) and "csv-ok" if this run wrote a non-empty CSV, and deletes the CSV (it lists every
     # program that drew frames in those 2 seconds; nothing needs it). Paths have no spaces, so no quotes.
     $cmdArgs = ('/d /v:on /c del /q {1} 2>nul & {0} --session_name KairoDoctor --stop_existing_session --timed 2 --terminate_after_timed --no_console_stats --output_file {1} > {2} 2>&1' +
-        ' & echo pm-exit=!errorlevel!>> {2} & (if exist {1} for %A in ({1}) do @if %~zA GTR 0 echo csv-ok>> {2}) & del /q {1} 2>nul') -f $exe, $csv, $log
+        ' & echo pm-exit=!errorlevel!>> {2} & (if exist {1} for %A in ({1}) do @if %~zA GTR 0 echo csv-ok>> {2}) & del /q {1} 2>nul' +
+        ' & ({3}\whoami.exe /groups | {3}\findstr.exe /c:S-1-16-8192 >nul && echo limited>> {2})') -f $exe, $csv, $log, (Join-Path $env:SystemRoot 'System32')
     $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') -Argument $cmdArgs -WorkingDirectory $LogsDir
-    $principal = New-ScheduledTaskPrincipal -UserId $Me.Name -LogonType S4U -RunLevel Limited
+    $principal = New-ScheduledTaskPrincipal -UserId $Me.Name -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     try {
         $null = Register-ScheduledTask -TaskPath $TaskPath -TaskName $name -Action $action -Principal $principal -Settings $settings -Description 'Kairo doctor: temporary PresentMon test (deleted right after).' -Force
@@ -479,19 +483,23 @@ function Test-PresentMonUnelevated {
         if ((Test-Path -LiteralPath $log) -and ((Get-Item -LiteralPath $log).LastWriteTime -ge $started.AddSeconds(-2))) { $text = [string] (Read-OwnedText $log) }
         $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() })
         $csvOk = $lines -contains 'csv-ok'
+        $limited = $lines -contains 'limited'
         # PresentMon's own exit code: the task's result is the last command's.
         $exitLine = @($lines | Where-Object { $_ -match '^pm-exit=(-?\d+)\s*$' }) | Select-Object -Last 1
         if ($exitLine -and ($exitLine -match '^pm-exit=(-?\d+)')) { $res.exit_code = [int] $Matches[1] }
-        $res.output = (@($lines | Where-Object { ($_ -ne 'csv-ok') -and ($_ -notmatch '^pm-exit=') }) | Select-Object -First 6) -join ' | '
+        $res.output = (@($lines | Where-Object { (@('csv-ok', 'limited') -notcontains $_) -and ($_ -notmatch '^pm-exit=') }) | Select-Object -First 6) -join ' | '
         if (-not $finished) {
             $res.status = 'failed'
-            $res.detail = 'The test task did not finish within 45 seconds.'
+            $res.detail = 'The test task did not finish within 45 seconds. Windows runs it only while you are signed in.'
+        } elseif ($lines.Count -and -not $limited) {
+            $res.status = 'failed'
+            $res.detail = 'The test task did not have your limited token, so it proves nothing (is User Account Control off?).'
         } elseif ($res.exit_code -eq 0 -and $csvOk) {
             $res.status = 'passed'
             $res.detail = 'PresentMon recorded 2 seconds with a limited token.'
         } elseif ($text -match '(?i)access denied|Performance Log Users') {
             $res.status = 'failed'
-            $res.detail = 'Access denied: the account is not (yet) in Performance Log Users.'
+            $res.detail = 'Access denied: the account is not in Performance Log Users, or you have not signed out and in since the setup added it.'
         } else {
             $res.status = 'failed'
             $res.detail = ('PresentMon exit code {0}.' -f $res.exit_code)

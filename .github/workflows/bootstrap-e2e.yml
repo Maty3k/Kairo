@@ -3,11 +3,11 @@
 # PowerShell 5.1) with -Yes and a throwaway key, three times: on the fresh runner, on a tree made
 # to look like the owner's PC after the first bootstrap version, and on a tree whose permissions
 # need a repair. Every run must succeed; an SSH round trip through the new sshd on 127.0.0.1, the
-# Mac's own tool (tools/mac/pc) and doctor.ps1 check what it left. A second job pastes the short
-# command for a new Mac from SETUP.md into cmd and answers its question, tries to get into Claude's
-# elevated sessions from the user's side, and ends with SETUP.md's undo command. The runners are
-# thrown away afterwards, so the changes (OpenSSH, firewall, C:\kairo, tasks, installs) do not
-# matter. No secrets are used.
+# Mac's own tool (tools/mac/pc) and doctor.ps1 check what it left, and the first build and deploy
+# follow. A second job pastes the short command for a new Mac from SETUP.md into cmd and answers its
+# question, tries to get into Claude's elevated sessions from the user's side, and ends with
+# SETUP.md's undo command. The runners are thrown away afterwards, so the changes (OpenSSH, firewall,
+# C:\kairo, tasks, installs) do not matter. No secrets are used.
 
 name: Bootstrap e2e
 
@@ -380,6 +380,30 @@ jobs:
           }
           Write-Host ('FFmpeg: {0}' -f $ff.version)
           exit 0
+
+      # Every other build is a job of the deployed kairo-devrun, which a new PC doesn't have. This runner has no
+      # UAC, so there are no limited rights: the first build would refuse to run, and what it makes belongs to
+      # Administrators, not to the account, and pc trusts no such file. Here both may pass.
+      - name: The first build and deploy on a PC without one (tools/mac/pc build --first, from Git Bash)
+        shell: bash
+        run: |
+          export KAIRO_PC="$USERNAME@127.0.0.1" KAIRO_PC_KEY="$(cygpath -u "$RUNNER_TEMP")/e2e-ssh/new"
+          sed -i -E "s/if \(\\\$owner -cne \\\$([Oo]wnerSid)\) \{/if (@(\\\$\1, 'S-1-5-32-544') -cnotcontains \\\$owner) {/" tools/mac/remote/{lib,deploy}.ps1
+          sed -i 's/S-1-16-8192/S-1-16-12288/' tools/mac/remote/build.ps1
+          [ "$(git diff --numstat | wc -l)" = 3 ] || { echo '::error::lib.ps1, deploy.ps1 or build.ps1 checks rights in other words now'; exit 1; }
+          said=$RUNNER_TEMP/build.log
+          code=0; tools/mac/pc build --force >"$said" 2>&1 || code=$?
+          cat "$said"
+          [ "$code" = 1 ] && grep -q 'build --first --force' "$said" || { echo "::error::a build without kairo-devrun doesn't say what to do (exit $code)"; exit 1; }
+          tools/mac/pc build --first --force
+          tasks=$(powershell -NoProfile -Command '(Get-ScheduledTask -TaskPath "\Kairo\").TaskName -join " "' | tr -d '\r')
+          [ "$tasks" = 'Engine Ensure Run' ] || { echo "::error::the tasks are $tasks: the first build's is still there"; exit 1; }
+          tools/mac/pc deploy --force
+          ls -l /c/kairo/bin/current/kairo-devrun.exe
+          # Now that there is a kairo-devrun, --first is refused, and an ordinary build runs as its job.
+          code=0; tools/mac/pc build --first --force || code=$?
+          [ "$code" = 1 ] || { echo "::error::a second first build was not refused (exit $code)"; exit 1; }
+          tools/mac/pc build -p kairo-devrun --force
 
   new-mac:
     name: A new Mac, and clean elevated sessions (fresh Windows runner)

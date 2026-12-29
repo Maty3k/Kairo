@@ -336,6 +336,11 @@ when its state is unknown (exit 4); --force overrides that, only with the owner'
                            cargo build --release (--workspace unless -p) of C:\kairo\src as a hidden,
                            below-normal \Kairo\Run job in the owner's session, never elevated, into
                            C:\kairo\build\target; stops if the owner becomes active (unless --force).
+  build --first --force    Once on a new or wiped PC, with the owner's OK: builds kairo-devrun, which
+                           runs every other build and job, through a temporary task in their session,
+                           also with their limited token. They can close its window; nothing else stops
+                           it for them but its limit of 20 minutes. Then deploy --force, then build and
+                           deploy as usual.
   deploy [--force]         Copy the last successful build to C:\kairo\bin\<build-id>, with the
                            pinned FFmpeg's DLLs beside kairo-verify.exe, point C:\kairo\bin\current
                            at it, restart the watch agent, keep 3 builds.
@@ -639,10 +644,11 @@ cmd_sync() {
 
 # --- build, deploy, rollback --------------------------------------------------------------
 cmd_build() {
-    local force=0 tail='' packages=()
+    local force=0 first=0 tail='' packages=()
     while [ $# -gt 0 ]; do
         case "$1" in
         --force) force=1 ;;
+        --first) first=1 ;;
         -p | --package)
             need_value "$1" $#
             is_package "$2" || usage_error "build: not a package name: $2"
@@ -659,8 +665,12 @@ cmd_build() {
         esac
         shift
     done
+    if [ "$first" = 1 ] && [ ${#packages[@]} -gt 0 ]; then
+        usage_error "build: --first builds kairo-devrun alone, so it takes no -p"
+    fi
     pre_reset
     pre_bool Force "$force"
+    pre_bool First "$first"
     [ -z "$tail" ] || pre_int Tail "$tail"
     pre_list Packages ${packages[@]+"${packages[@]}"}
     run_ps build

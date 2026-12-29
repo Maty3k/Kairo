@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pc harness engine --microphone-agreed`, M3's gate on the PC: the testbed, `kairo-engine` on its window, up to 20 saves through `kairo-cli`, and `kairo-verify --gate m3`'s word on each clip. All 20 clips have to pass, 19 have to be ready less than 1 s after the press, and the engine has to end well. What the testbed, a locked PC or a muted microphone spoiled isn't judged. The microphone is in every clip, so each is deleted once it is judged and none leaves the PC. `pc cli` learns `status`, `save` and `shutdown` (#78).
 - `kairo-engine.exe` records: it finds the window that fills the screen, keeps the last minutes of its picture and sound, saves a clip when asked, and can still save a match for a minute after its window has closed; holds, sleep, a closed window, a broken capture, a lost card and a failed encoder each have a rule, the engine's end waits for a clip that is being written, and the log says what happened (#93).
 - `pc run record`, the recorder in a game of the owner's: hidden, an hour at most, and neither their input nor the game stops it (#94).
+- `pc build --first`: the first build on a new or wiped PC, which has no `kairo-devrun` to run builds. A temporary task with the owner's limited token builds `kairo-devrun` alone, once and with their OK; every build after it goes the usual way (#95).
 
 ### Changed
 

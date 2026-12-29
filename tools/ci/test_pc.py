@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests of tools/mac/pc: what it says of a run, by the jq programs in it, and pc harness engine and pc
+"""Tests of tools/mac/pc: what it says of a run, by the jq programs in it, and pc harness engine, build and
 cli from start to end, with a stand-in for the PC.
 
     python3 tools/ci/test_pc.py
@@ -204,6 +204,26 @@ class Engine(test_compare.StandIn):
         code, said, calls = self.engine()
         self.assertEqual((code, calls), (7, []), said)
         self.assertIn('during engine-' + self.kept().name, said)
+
+
+class Build(test_compare.StandIn):
+    """pc build: a new PC's first build goes another way, so only its own flag may ask for it."""
+
+    def test_only_first_asks_for_a_first_build(self):
+        self.plan['build'] = [[[], 0]]
+        for args, first, force, packages in (
+                ([], '$false', '$false', '@()'),
+                (['-p', 'kairo-devrun', '--force'], '$false', '$true', "@('kairo-devrun')"),
+                (['--first', '--force'], '$true', '$true', '@()')):
+            with self.subTest(args=args):
+                code, said, calls = self.pc('build', *args)
+                sent = calls[0][1]
+                self.assertEqual((code, sent['First'], sent['Force'], sent['Packages']), (0, first, force, packages), said)
+
+    def test_a_first_build_takes_no_package(self):
+        code, said, calls = self.pc('build', '--first', '-p', 'kairo-engine')
+        self.assertEqual((code, calls), (2, []), said)
+        self.assertIn('it takes no -p', said)
 
 
 class Cli(test_compare.StandIn):

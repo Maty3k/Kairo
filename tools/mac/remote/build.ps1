@@ -13,6 +13,8 @@
 # one), and recorded in the admin-only C:\kairo\bin\last-build.json for "pc deploy": first as running,
 # so a build that never finishes can't leave the last success in place. This session writes and
 # deletes nothing in logs, state or build (lib.ps1).
+# With --first (a new or wiped PC, which has no kairo-devrun yet): kairo-devrun alone, through a task that
+# exists only for this one build, in the owner's session and with the same limited token; see Invoke-FirstBuild.
 # Exit code: 0 built, 1 failed (a time-out included), 3 stopped because the owner became active.
 
 Assert-PcIdle 'build'
@@ -102,10 +104,16 @@ function Assert-CargoConfig {
     }
 }
 
-# Builds run as kairo-devrun jobs, so they need a deployed kairo-devrun. A new or wiped PC has none:
-# its first build needs the one-time step in the M1 contract (Builds), with the owner's OK.
-if (-not [IO.File]::Exists((Join-Path $Kairo.Current 'kairo-devrun.exe'))) {
-    Fail 'no kairo-devrun is deployed (C:\kairo\bin\current), so builds cannot run as the owner yet; a new or wiped PC needs the one-time first build in the M1 contract (Builds): ask the owner'
+# Builds run as kairo-devrun jobs, so they need a deployed kairo-devrun. A new or wiped PC has none: there
+# "pc build --first" builds kairo-devrun alone, once, through a task of its own (Invoke-FirstBuild below).
+$first = ($Pc['First'] -eq $true)
+$elevatedExit = 77      # how the first build's task ends if Windows gave it administrator rights
+$hasDevrun = [IO.File]::Exists((Join-Path $Kairo.Current 'kairo-devrun.exe'))
+if ($first -and $hasDevrun) {
+    Fail 'a kairo-devrun is deployed, so builds run as its jobs: run tools/mac/pc build without --first'
+}
+if (-not $first -and -not $hasDevrun) {
+    Fail 'no kairo-devrun is deployed (C:\kairo\bin\current), so builds cannot run as its jobs yet; a new or wiped PC needs, once and with the owner''s OK: tools/mac/pc build --first --force, then tools/mac/pc deploy --force'
 }
 $repo = $Kairo.Src
 if (-not [IO.File]::Exists((Join-Path $repo 'Cargo.toml'))) {
@@ -133,6 +141,7 @@ Initialize-BuildFolder
 $targetDir = $Kairo.Target
 $cargoArgs = @('build', '--release', '--locked', '--target-dir', $targetDir)
 $packages = @($Pc['Packages'] | Where-Object { $_ })
+if ($first) { $packages = @('kairo-devrun') }
 if ($packages.Count -gt 0) {
     foreach ($package in $packages) { $cargoArgs += @('-p', $package) }
 } else {
@@ -153,7 +162,11 @@ $job = [ordered]@{
 $what = $commit
 if (-not $what) { $what = '(no commit)' }
 if ($dirty) { $what += ' with uncommitted changes on the PC' }
-Say ('building ' + $what + ' as job ' + $id + ' in the owner''s session: cargo ' + ($cargoArgs -join ' '))
+if ($first) {
+    Say ('building kairo-devrun of ' + $what + ' as ' + $id + ' through the temporary task \Kairo\FirstBuild, in a window in the owner''s session: cargo ' + ($cargoArgs -join ' '))
+} else {
+    Say ('building ' + $what + ' as job ' + $id + ' in the owner''s session: cargo ' + ($cargoArgs -join ' '))
+}
 
 # Microsoft's compiler and linker start VCTIP.EXE, their usage-data helper, which stays for about 15
 # minutes. The kairo-devrun that has been on the PC since October waits for every process of a job, so a
@@ -182,10 +195,97 @@ function Write-BuildRecord($Id, $Fields) {
     foreach ($key in $Fields.Keys) { $record[$key] = $Fields[$key] }
     Write-TextFileAtomic $Kairo.LastBuild ($record | ConvertTo-Json -Compress -Depth 4)
 }
+
+function Invoke-FirstBuild([int]$MaxSeconds) {
+    # kairo-devrun runs every job, so without one nothing runs a job. This build gets a task that exists only for
+    # it, and that starts as \Kairo\Run does: in the session the owner is signed in to, with its limited token.
+    # A task that needs no sign-in (S4U) would show no window, but it has administrator rights even when it asks
+    # for the limited ones (seen on the owner's PC on 2026-12-29; GitHub's machines have no UAC and can't show
+    # it). So the task looks at its own rights first, and as an administrator it builds nothing.
+    # Below-normal priority, ended after $MaxSeconds even if this session is gone, or when the owner closes its
+    # window. It doesn't stop for their input or a game, since kairo-devrun is what sees them. That is why it
+    # builds kairo-devrun alone and needs the owner's OK.
+    $name = 'FirstBuild'
+    $running = 4                            # TASK_STATE_RUNNING
+    $unfinished = @(0x41301, 0x41303)       # SCHED_S_TASK_RUNNING, SCHED_S_TASK_HAS_NOT_RUN
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $service = New-Object -ComObject 'Schedule.Service'
+    $service.Connect()
+    $folder = $service.GetFolder('\Kairo')
+    $left = Get-KairoTask $name             # from a session that dropped
+    if ($left.State -eq 'running') { Fail ('the first build that started at ' + $left.LastRun + ' is still running; wait for it, then try again') }
+    if ($left.Exists) { $folder.DeleteTask($name, 0) }
+
+    $definition = $service.NewTask(0)
+    $definition.RegistrationInfo.Description = 'Kairo dev: the first build on a PC without one (deleted right after).'
+    $definition.Principal.UserId = $me
+    $definition.Principal.LogonType = 3     # TASK_LOGON_INTERACTIVE_TOKEN
+    $definition.Principal.RunLevel = 0      # TASK_RUNLEVEL_LUA: the limited token
+    $definition.Settings.Priority = 7       # below normal
+    $definition.Settings.ExecutionTimeLimit = 'PT' + [int]($MaxSeconds / 60) + 'M'
+    $definition.Settings.MultipleInstances = 2 # TASK_INSTANCES_IGNORE_NEW
+    $definition.Settings.DisallowStartIfOnBatteries = $false
+    $definition.Settings.StopIfGoingOnBatteries = $false
+    $action = $definition.Actions.Create(0) # TASK_ACTION_EXEC
+    $system = Join-Path $env:SystemRoot 'System32'
+    $action.Path = Join-Path $system 'cmd.exe'
+    # The task's result is cmd's exit code: cargo's, or $elevatedExit without the integrity level "medium", which
+    # is what the limited token has. With /s cmd takes off only the outer quotes. The owner's cmd writes the logs
+    # and clears what an earlier try left, which may belong to someone else: this session changes nothing there.
+    $action.Arguments = '/d /s /c "title Kairo: the first build' +
+        '& echo Kairo is building its helper program. That takes about a minute, and this window closes by itself.' +
+        '& (' + $system + '\whoami.exe /groups | ' + $system + '\findstr.exe /c:S-1-16-8192 >nul || exit ' + $elevatedExit + ')' +
+        '& rd /s /q ' + $targetDir + ' 2>nul' +
+        '& "' + $cargo + '" ' + ($cargoArgs -join ' ') + ' >' + $run.OutFile + ' 2>' + $run.ErrFile + '"'
+    $action.WorkingDirectory = $repo
+
+    $task = $folder.RegisterTaskDefinition($name, $definition, 6, $me, $null, 3) # TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN
+    try {
+        $run.Started = [DateTime]::UtcNow
+        $null = $task.Run($null)
+        $nextNote = 60
+        $idle = 0
+        while ($true) {
+            Start-Sleep -Milliseconds 500
+            Stop-CompilerHelper $run.Started
+            $now = $folder.GetTask($name)
+            if ([int]$now.State -eq $running) {
+                $idle = 0
+            } elseif ($unfinished -notcontains [int]$now.LastTaskResult) {
+                return [ordered]@{ exit_code = [int]$now.LastTaskResult; aborted = $false; reason = 'exited' }
+            } else {
+                $idle += 1                      # 20 s of this: nobody is signed in, so Windows doesn't start it
+                if ($idle -ge 40) { return [ordered]@{ exit_code = $null; aborted = $true; reason = 'not started' } }
+            }
+            $elapsed = ([DateTime]::UtcNow - $run.Started).TotalSeconds
+            if ($elapsed -ge $MaxSeconds) {
+                $task.Stop(0)
+                return [ordered]@{ exit_code = $null; aborted = $true; reason = 'timeout' }
+            }
+            if ($elapsed -ge $nextNote) {
+                Say ('... still building (' + [int]$elapsed + ' s)')
+                $nextNote += 60
+            }
+        }
+    } finally {
+        try { $folder.DeleteTask($name, 0) } catch { Say ('warning: could not delete the task \Kairo\' + $name + ': ' + $_.Exception.Message) }
+    }
+}
+
 # Running until this script records how it ended: pc deploy refuses anything but a finished success.
 Write-BuildRecord $id ([ordered]@{ exit_code = $null; aborted = $false; reason = 'running' })
-$run = Start-KairoJob ($job | ConvertTo-Json -Compress)
-$waited = Wait-KairoJob $run ($job.max_seconds + 30) $stopWhen
+if ($first) {
+    $job.max_seconds = 1200
+    $run = [pscustomobject]@{
+        Started = [DateTime]::UtcNow
+        OutFile = Join-Path $Kairo.Logs ($id + '.out.log')
+        ErrFile = Join-Path $Kairo.Logs ($id + '.err.log')
+    }
+    $waited = [pscustomobject]@{ Result = (Invoke-FirstBuild $job.max_seconds); StoppedFor = '' }
+} else {
+    $run = Start-KairoJob ($job | ConvertTo-Json -Compress)
+    $waited = Wait-KairoJob $run ($job.max_seconds + 30) $stopWhen
+}
 $result = $waited.Result
 if (($null -ne $result) -and ([string](Get-Field $result 'reason') -ceq 'invalid_job')) {
     $why = ''
@@ -265,11 +365,22 @@ if ($stoppedFor -or ($aborted -and (@('input', 'game', 'fullscreen', 'blind') -c
     Show-Tail $run.ErrFile 10 -Since $run.Started
     Exit-Pc 3
 }
+if ($first -and ($reason -ceq 'not started')) {
+    Fail 'the temporary task did not start: Windows runs it only while the owner is signed in'
+}
 if ($aborted) {
-    Say ('BUILD STOPPED by kairo-devrun after ' + $seconds + ' s (' + $reason + '; the limit is ' + $job.max_seconds + ' s). Nothing was deployed.')
+    $by = 'kairo-devrun'
+    if ($first) { $by = 'this session' }
+    Say ('BUILD STOPPED by ' + $by + ' after ' + $seconds + ' s (' + $reason + '; the limit is ' + $job.max_seconds + ' s). Nothing was deployed.')
     Show-Tail $run.OutFile $tail -Since $run.Started
     Show-Tail $run.ErrFile $tail -Since $run.Started
     Exit-Pc 1
+}
+if ($first -and ($exitCode -eq $elevatedExit)) {
+    Fail 'Windows gave the temporary task administrator rights, so it built nothing (is User Account Control off?)'
+}
+if ($first -and ($exitCode -ne 0) -and -not [IO.File]::Exists($run.ErrFile)) {
+    Fail ('the temporary task did not get as far as cargo (its result: 0x' + ([int]$exitCode).ToString('X8') + ')')
 }
 if (($reason -cne 'exited') -or ($exitCode -ne 0)) {
     Say ('BUILD FAILED (' + $reason + ', cargo exit ' + $exitCode + ') after ' + $seconds + ' s')
@@ -279,5 +390,9 @@ if (($reason -cne 'exited') -or ($exitCode -ne 0)) {
 }
 Show-Tail $run.ErrFile ([Math]::Min($tail, 12)) -Since $run.Started
 Say ('built ' + $commit + ' in ' + $seconds + ' s; executables in ' + $artifacts)
-Say 'next: tools/mac/pc deploy'
+if ($first) {
+    Say 'next: tools/mac/pc deploy --force; after that, tools/mac/pc build and deploy bring the rest as usual'
+} else {
+    Say 'next: tools/mac/pc deploy'
+}
 Exit-Pc 0

@@ -634,7 +634,7 @@ PresentMon in the job versus in the elevated session:
 | SSH drop or a sleeping Mac | No effect | The run, and the rest of the session, are lost; the ETW session is orphaned [Unverified: whether OpenSSH ends the children] |
 | Your input | devrun kills loadgen and PresentMon together | PresentMon runs on to its `--timed` end |
 | Privilege | A limited token without SeDebugPrivilege. Either way PresentMon opens processes with `PROCESS_QUERY_LIMITED_INFORMATION` only (PM/OutputThread.cpp:303) | SeDebugPrivilege enabled (PM/Privilege.cpp:27–68) |
-| Evidence | M0 recorded 2 s with a limited token, from an S4U task (doctor:438–505, M0:166) | Sketches only |
+| Evidence | M0 recorded 2 s from an S4U task (doctor:438–505, M0:166). Such a task has administrator rights (seen 2026-12-29), so not yet shown with a limited token | Sketches only |
 
 ### 4.3 The job
 
