@@ -193,6 +193,7 @@ AMF may land elsewhere: the first PC run re-measures the clean floor before the 
   2. Envelope = 2|z|.
   3. Plateau = 95th percentile in a ±250 ms search window.
   4. Coarse onset = the first upward crossing of 50 % of the plateau, after ≥ 4 ms below 25 %, interpolated linearly, minus the template's own crossing time (0.953 ms at 1 kHz, 0.986 ms at 2 kHz).
+     - As built, a rise is looked for after 4 ms under a trigger: four times the window's noise, then every 6 dB above that [2026-12-29]. With the first trigger alone, a syllable at −75 dBFS that ran right up to a −30 dBFS beep hid it.
   5. Fine onset = carrier phase over [onset + 10, onset + 90] ms: `τ = −(arg Σx·e^(−i2πf₀t) + π/2)/(2πf₀) mod 1/f₀`, wrapped to the cycle nearest the coarse estimate.
   6. A beep counts only if the narrowband level is ≥ −60 dBFS and the frequency is f₀ ± 1 Hz. A tone 217 Hz away (the cue's second note) tripped the wideband envelope, so frequency is checked.
 

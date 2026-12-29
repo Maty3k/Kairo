@@ -227,6 +227,10 @@ pub const TONE_HZ_TOLERANCE: f64 = 1.0;
 /// at, and one it shouldn't at this level or less, both proposed (README §2 item 16).
 pub const ROUTING_LEVEL_TOLERANCE_DB: f64 = 3.0;
 pub const ROUTING_ABSENT_DB: f64 = -70.0;
+/// `audio.routing`: how far under a room's sound a tone in a save's Mix may be the encoder's own
+/// noise, proposed. At the recorder's bitrates that noise stayed 26 dB or more under talk, typing,
+/// music and hiss from −70 to −20 dBFS, over 124,000 windows of 80 ms (measured on the Mac).
+pub const ROUTING_ROOM_NOISE_DB: f64 = 20.0;
 /// `audio.cue`: present at this NCC and level or more, possible from the second NCC,
 /// proposed (README §6.3).
 pub const CUE_PRESENT_NCC: f64 = 0.5;
