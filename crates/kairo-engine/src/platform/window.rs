@@ -48,12 +48,19 @@ pub(super) const CLASS: PCWSTR = w!("KairoEngine");
 pub(super) const KEY: i32 = 1;
 /// The message of [`Window::waker`].
 const WOKEN: u32 = WM_APP + 1;
+/// The message of [`Window::seer`], with the time of the press.
+const SEEN: u32 = WM_APP + 2;
 
 /// What the window hears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {
     /// The key was pressed.
     Pressed {
+        /// When, QPC time in 100 ns.
+        at_hns: i64,
+    },
+    /// The engine saw it go down: another thread used the [`Window::seer`].
+    Seen {
         /// When, QPC time in 100 ns.
         at_hns: i64,
     },
@@ -148,14 +155,24 @@ impl Window {
 
     /// Wakes the window's thread, from any thread: the listener hears [`Message::Woken`].
     pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
+        let post = self.poster(WOKEN);
+        move || post(0)
+    }
+
+    /// Tells the window's thread, from any thread, that the key went down at this time, QPC time in
+    /// 100 ns: the listener hears [`Message::Seen`].
+    pub fn seer(&self) -> impl Fn(i64) + Send + Sync + 'static {
+        self.poster(SEEN)
+    }
+
+    fn poster(&self, message: u32) -> impl Fn(i64) + Send + Sync + 'static {
         let window = Arc::clone(&self.shared);
-        move || {
+        move |number| {
             let window = window.load(Ordering::Acquire);
             if window != 0 {
-                // SAFETY: posts a number of our own to our own window. No pointer is passed.
-                let _ = unsafe {
-                    PostMessageW(Some(HWND(window as *mut _)), WOKEN, WPARAM(0), LPARAM(0))
-                };
+                let (window, number) = (HWND(window as *mut _), LPARAM(number as isize));
+                // SAFETY: posts numbers of our own to our own window. No pointer is passed.
+                let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), number) };
             }
         }
     }
@@ -314,6 +331,9 @@ unsafe fn read(message: u32, wparam: WPARAM, lparam: LPARAM, now_hns: i64) -> Op
         WM_ENDSESSION if wparam.0 != 0 => Message::WindowsEnds,
         WM_ENDSESSION => Message::WindowsStays,
         WOKEN => Message::Woken,
+        SEEN => Message::Seen {
+            at_hns: lparam.0 as i64,
+        },
         _ => return None,
     })
 }

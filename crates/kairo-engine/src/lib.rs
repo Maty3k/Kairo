@@ -22,6 +22,7 @@
 
 pub mod cli;
 pub mod encoder;
+pub mod key;
 pub mod log;
 pub mod parts;
 pub mod pipeline;

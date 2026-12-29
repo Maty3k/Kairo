@@ -38,7 +38,7 @@ windows = { workspace = true, features = [
     "Win32_System_SystemInformation",  # GetLocalTime, for the clips' names
     "Win32_System_SystemServices",     # the names of those power events
     "Win32_System_Threading",          # one engine at a time, waits, the saver's priority
-    "Win32_UI_Input_KeyboardAndMouse", # RegisterHotKey
+    "Win32_UI_Input_KeyboardAndMouse", # RegisterHotKey, GetAsyncKeyState
     "Win32_UI_WindowsAndMessaging",    # the hidden window and its messages, the window in front
 ] }
 

@@ -148,6 +148,11 @@ pub enum Event {
         /// Packets of the picture and the sound that didn't fit into the buffer.
         refused: u64,
     },
+    /// The engine saw its key go down, when it looked for itself ([`crate::key`]).
+    KeySeen {
+        /// Whether Windows told of this press too. If it didn't, a save begins because of this.
+        told: bool,
+    },
     /// A save has begun.
     SaveBegan {
         /// Which one, counted from the engine's start.
