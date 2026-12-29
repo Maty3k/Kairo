@@ -74,6 +74,9 @@ const LIMITS: Limits = Limits {
 };
 /// How long the pipe may take after that to send what it still has, and close.
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
+/// What Windows tells and what the engine sees of the key are the same press if there is less than
+/// this between them, in 100 ns.
+const SAME_PRESS_HNS: u64 = 500 * 10_000;
 /// How often the news' thread looks at the clock.
 const LOOK: Duration = Duration::from_millis(500);
 /// The most that counts between two looks at the clock. If it was longer, the PC slept: its clocks
@@ -213,6 +216,10 @@ struct State {
     begun: u64,
     /// The ones that haven't ended.
     saves: Vec<Save>,
+    /// When Windows last told of a press.
+    told_hns: Option<i64>,
+    /// The last press that only the engine saw.
+    seen_hns: Option<i64>,
     sight: Sight,
     recorder: Option<EngineState>,
     /// Once the engine ends.
@@ -285,10 +292,46 @@ impl Control {
         self.wake();
     }
 
-    /// The key was pressed at this moment, QPC time in 100 ns.
+    /// Windows tells that the key was pressed at this moment, QPC time in 100 ns.
     pub(crate) fn pressed(&self, at_hns: i64) {
+        let known = {
+            let mut state = self.state();
+            state.told_hns = Some(at_hns);
+            // Told so late that the save has begun without it.
+            state.seen_hns.take_if(|seen| is_same_press(*seen, at_hns))
+        };
+        if known.is_none() {
+            self.save_at(at_hns);
+        }
+    }
+
+    /// The engine saw it go down at this moment ([`crate::key`]), a little while ago. If Windows
+    /// hasn't told of that, the save begins now.
+    pub(crate) fn seen(&self, at_hns: i64) {
+        let told = {
+            let mut state = self.state();
+            let told = state
+                .told_hns
+                .is_some_and(|told| is_same_press(told, at_hns));
+            if !told {
+                state.seen_hns = Some(at_hns);
+            }
+            told
+        };
+        self.log.write(Event::KeySeen { told });
+        if !told {
+            self.save_at(at_hns);
+        }
+    }
+
+    fn save_at(&self, pressed_hns: i64) {
         // An engine that ends refuses it. Nobody waits for the answer, and the log has it.
-        let _ = self.begin(SAVE_KEY.seconds, Some(at_hns), By::Key);
+        let _ = self.begin(SAVE_KEY.seconds, Some(pressed_hns), By::Key);
+    }
+
+    /// Whether the recorder records, so that a press would give a clip.
+    pub(crate) fn records(&self) -> bool {
+        self.state().recorder == Some(EngineState::Recording)
     }
 
     /// Windows said something about the session or the screens. The recorder hears of it if that
@@ -410,6 +453,7 @@ impl Control {
                 let state = status.state;
                 if self.state().recorder.replace(state) != Some(state) {
                     self.log.write(Event::Recorder { state });
+                    self.wake();
                 }
                 None
             }
@@ -550,16 +594,21 @@ fn press_time(pressed: Option<i64>, now: i64) -> i64 {
     pressed.map_or(now, |at| at.min(now).max(0))
 }
 
+fn is_same_press(a_hns: i64, b_hns: i64) -> bool {
+    a_hns.abs_diff(b_hns) < SAME_PRESS_HNS
+}
+
 /// Now, in the clock of [`Pipeline::save`]. Only Windows has QPC; elsewhere it is a clock for the
-/// tests.
-fn now_hns() -> i64 {
+/// tests, which has run for an hour at the start, since a PC's has run for a while too.
+pub(crate) fn now_hns() -> i64 {
     #[cfg(windows)]
     let now = kairo_window::platform::now_hns();
     #[cfg(not(windows))]
     let now = {
         static START: OnceLock<Instant> = OnceLock::new();
         let start = START.get_or_init(Instant::now);
-        i64::try_from(start.elapsed().as_nanos() / 100).unwrap_or(i64::MAX)
+        let ran = Duration::from_secs(3_600) + start.elapsed();
+        i64::try_from(ran.as_nanos() / 100).unwrap_or(i64::MAX)
     };
     now
 }
@@ -826,6 +875,48 @@ mod tests {
         assert_eq!(status.saves_in_flight, 3);
         assert!(status.session_locked && status.display_on);
         assert_eq!(status.buffer.bytes, 3);
+    }
+
+    /// However the engine hears of a press, it is one save that ends at the press.
+    #[test]
+    fn a_press_that_windows_doesnt_tell_of_is_a_save_too() {
+        let test = test(LIMITS);
+        const SECOND: i64 = 10_000_000;
+        let ms = |ms: i64| 10 * SECOND + ms * 10_000;
+        let saves = || {
+            let asked = test.recorder.asked().into_iter();
+            let at = asked.map(|asked| match asked {
+                Asked::Save(_, 30, at) => at,
+                asked => panic!("{asked:?}"),
+            });
+            at.collect::<Vec<_>>()
+        };
+        // Windows tells of it, and the engine has seen it too.
+        test.control.pressed(ms(0));
+        test.control.seen(ms(7));
+        assert_eq!(saves(), [ms(0)]);
+        // Only the engine sees it: a new one, however soon.
+        test.control.seen(ms(600));
+        test.control.seen(ms(900));
+        assert_eq!(saves(), [ms(0), ms(600), ms(900)]);
+        // Windows tells of that one after all, and then of a new one.
+        test.control.pressed(ms(1_050));
+        assert_eq!(saves().len(), 3);
+        test.control.pressed(ms(1_300));
+        test.control.seen(ms(1_299));
+        assert_eq!(saves()[3..], [ms(1_300)]);
+
+        test.control.end(End::Asked);
+        test.control.seen(ms(9_000));
+        assert_eq!(test.recorder.asked().len(), 5, "four saves and the stop");
+        let events = test.folder.events(&test.control.log);
+        let seen = events.iter().filter_map(|event| match event {
+            Event::KeySeen { told } => Some(*told),
+            _ => None,
+        });
+        assert_eq!(seen.collect::<Vec<_>>(), [true, false, false, true, false]);
+        let refused = Event::SaveRefused { by: By::Key };
+        assert!(events.contains(&refused), "{events:?}");
     }
 
     /// As `kairo-cli` and the interface see the engine: over the real pipe.

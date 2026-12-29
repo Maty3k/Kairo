@@ -39,8 +39,10 @@ use std::time::Duration;
 use kairo_rpc::Notification;
 
 use crate::cli::exit;
+use crate::key::{KeyWatch, Keys};
 use crate::log::{Event, Need};
 use crate::pipeline::News;
+use crate::platform::Keyboard;
 use crate::platform::window::{self, Message, Window};
 use crate::service::{self, Change, Clients, Control, End, SAVE_KEY};
 
@@ -53,13 +55,21 @@ const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 /// The first thread, once it has its window.
 pub struct Shell {
     window: Window,
+    /// Tells the window of the presses that Windows doesn't.
+    watch: KeyWatch,
 }
 
 impl Shell {
     /// Makes the hidden window. [`Shell::run`] then belongs on the same thread.
     pub fn new() -> Result<Shell, String> {
+        Shell::with_keys(Keyboard)
+    }
+
+    pub(crate) fn with_keys(keys: impl Keys) -> Result<Shell, String> {
         let window = Window::new()?;
-        Ok(Shell { window })
+        let watch = KeyWatch::new(keys, window.seer());
+        let watch = watch.map_err(|error| format!("the key's thread: {}", error.kind()))?;
+        Ok(Shell { window, watch })
     }
 
     /// Runs the engine until it ends, and gives its exit code. `news` comes from the recorder, and
@@ -70,7 +80,7 @@ impl Shell {
         news: Receiver<News>,
         clients: Option<Box<dyn Clients>>,
     ) -> u8 {
-        let first = First::new(self.window, control);
+        let first = First::new(self, control);
         if clients.is_none() {
             control.end(End::Pipe);
         }
@@ -94,15 +104,17 @@ impl Clients for Nobody {
 /// What the window's messages lead to.
 pub(crate) struct First {
     window: Window,
+    watch: KeyWatch,
     control: Arc<Control>,
     /// What Windows said last about each [`Need`].
     got: [Cell<Option<Result<(), u32>>>; 3],
 }
 
 impl First {
-    pub(crate) fn new(window: Window, control: &Arc<Control>) -> Rc<First> {
+    pub(crate) fn new(shell: Shell, control: &Arc<Control>) -> Rc<First> {
         let first = Rc::new(First {
-            window,
+            window: shell.window,
+            watch: shell.watch,
             control: Arc::clone(control),
             got: Default::default(),
         });
@@ -120,6 +132,7 @@ impl First {
         let control = &self.control;
         match message {
             Message::Pressed { at_hns } => control.pressed(at_hns),
+            Message::Seen { at_hns } => control.seen(at_hns),
             Message::Changed(change) => control.changed(change),
             Message::Awake => {
                 control.changed(Change::Asleep(false));
@@ -148,7 +161,8 @@ impl First {
         }
     }
 
-    /// Asks Windows for whatever the engine doesn't have yet.
+    /// Asks Windows for whatever the engine doesn't have yet. It looks at the key itself while it
+    /// records, if the key is its own: another program's press is none of its business.
     pub(crate) fn ask(&self) {
         self.need(Need::Key, || self.window.take_key(SAVE_KEY));
         self.need(Need::Lock, || {
@@ -158,6 +172,8 @@ impl First {
             Ok(())
         });
         self.need(Need::Screens, || self.window.hear_screens());
+        let has_key = self.got[Need::Key as usize].get() == Some(Ok(()));
+        self.watch.set(has_key && self.control.records());
     }
 
     fn need(&self, what: Need, ask: impl FnOnce() -> Result<(), u32>) {

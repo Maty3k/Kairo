@@ -8,13 +8,14 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kairo_pipe::Service;
-use kairo_rpc::{ClipSaveParams, Notification};
+use kairo_rpc::{ClipSaveParams, EngineState, EngineStatus, Notification};
 use kairo_window::platform::now_hns;
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Shutdown::ShutdownBlockReasonQuery;
@@ -29,12 +30,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, PWSTR};
 
-use super::OnlyEngine;
 use super::window::{CLASS, KEY, Message, Window, dispatch, window_proc};
+use super::{Keyboard, OnlyEngine};
 use crate::cli::exit;
+use crate::key::Keys;
+use crate::key::testing::MadeUpKeys;
 use crate::log::testing::Folder;
 use crate::log::{Event, Log, Need};
-use crate::pipeline::{Hold, Pipeline};
+use crate::pipeline::{Hold, News, Pipeline};
 use crate::service::testing::{Asked, Listening, MadeUp, clip};
 use crate::service::{Change, Control, End, SAVE_KEY};
 use crate::shell::{First, Shell};
@@ -125,6 +128,10 @@ struct Engine {
 
 /// Starts one whose saves take this long, and waits until it has asked Windows for everything.
 fn engine(takes: Duration) -> Engine {
+    engine_with(takes, Keyboard)
+}
+
+fn engine_with(takes: Duration, keys: impl Keys) -> Engine {
     let folder = Folder::new();
     let log = folder.log();
     let (recorder, news) = MadeUp::new(Some(takes));
@@ -133,7 +140,7 @@ fn engine(takes: Duration) -> Engine {
     let (tell, heard) = mpsc::channel();
     let its = Arc::clone(&control);
     let first = thread::spawn(move || {
-        let shell = Shell::new().unwrap();
+        let shell = Shell::with_keys(keys).unwrap();
         shell.run(&its, news, Some(Box::new(Listening(tell))))
     });
     let engine = Engine {
@@ -195,7 +202,7 @@ fn a_press_is_one_save_that_ends_at_the_press_and_holds_up_nothing() {
     let (recorder, _news) = MadeUp::new(Some(Duration::from_secs(3)));
     let pipeline: Arc<dyn Pipeline> = Arc::clone(&recorder) as _;
     let control = Control::new(pipeline, folder.log());
-    let first = First::new(Window::new().unwrap(), &control);
+    let first = First::new(Shell::new().unwrap(), &control);
     let window = found();
     // SAFETY: this thread's own window, and the message has no pointer.
     let press = |id: i32| unsafe {
@@ -224,6 +231,73 @@ fn a_press_is_one_save_that_ends_at_the_press_and_holds_up_nothing() {
     };
     assert!((before..=after).contains(at));
     assert_eq!(*late, earlier);
+}
+
+/// As in a game that has switched off everybody else's keys.
+#[test]
+fn a_press_that_windows_doesnt_tell_of_is_seen_while_the_engine_records() {
+    let Some(_desktop) = desktop() else { return };
+    let keys = MadeUpKeys::default();
+    let engine = engine_with(Duration::ZERO, keys.clone());
+    let recorder = |state| {
+        let status = engine.recorder.status();
+        let status = News::Status(EngineStatus { state, ..status });
+        engine.recorder.news.send(status).unwrap();
+        engine.wait_for(|event| event == Event::Recorder { state });
+    };
+    recorder(EngineState::Recording);
+    let before = now_hns();
+    keys.tap();
+    engine.recorder.wait_until_asked(1);
+    let after = now_hns();
+    let asked = engine.recorder.asked();
+    let [Asked::Save(_, 30, at)] = &asked[..] else {
+        panic!("{asked:?}");
+    };
+    // The clip ends at the press, not when the engine gave up waiting for Windows.
+    assert!((before..after - 1_000_000).contains(at));
+    engine.wait_for(|event| event == Event::KeySeen { told: false });
+
+    // Without a recording there is nothing to save, and nobody looks.
+    recorder(EngineState::Idle);
+    thread::sleep(Duration::from_millis(500));
+    let looks = keys.looks.load(Ordering::SeqCst);
+    assert!(looks > 0);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(keys.looks.load(Ordering::SeqCst), looks);
+    engine.control.shutdown();
+    assert_eq!(engine.first.join().unwrap(), exit::OK);
+}
+
+/// Another program's press is none of the engine's business.
+#[test]
+fn a_key_that_isnt_the_engines_own_isnt_looked_at() {
+    let Some(_desktop) = desktop() else { return };
+    let other = Window::new().unwrap();
+    other.take_key(SAVE_KEY).unwrap();
+    let keys = MadeUpKeys::default();
+    let engine = engine_with(Duration::ZERO, keys.clone());
+    let status = News::Status(engine.recorder.status());
+    engine.recorder.news.send(status).unwrap();
+    let state = EngineState::Recording;
+    engine.wait_for(|event| event == Event::Recorder { state });
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(keys.looks.load(Ordering::SeqCst), 0);
+    // Until it is.
+    drop(other);
+    engine.wait_for(|event| event == Event::Ready { what: Need::Key });
+    keys.tap();
+    engine.recorder.wait_until_asked(1);
+    engine.control.shutdown();
+    assert_eq!(engine.first.join().unwrap(), exit::OK);
+}
+
+/// Nobody presses a key at GitHub.
+#[test]
+fn the_real_keys_are_up() {
+    let Some(_desktop) = desktop() else { return };
+    assert!(!Keyboard.down());
+    assert_eq!(Keyboard.held(), 0);
 }
 
 #[test]
@@ -315,7 +389,7 @@ fn how_things_are_at_the_start_counts() {
     let control = Control::new(pipeline, folder.log());
     control.changed(Change::Locked(true));
     control.changed(Change::ScreensOn(false));
-    let first = First::new(Window::new().unwrap(), &control);
+    let first = First::new(Shell::new().unwrap(), &control);
     first.ask();
     let began = Instant::now();
     while recorder.asked().len() < 4 && began.elapsed() < LIMIT {
