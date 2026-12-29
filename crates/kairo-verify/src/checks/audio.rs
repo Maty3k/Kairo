@@ -60,6 +60,15 @@ impl Kind {
         }
     }
 
+    /// How much quieter Kairo's mix plays it than its own track, in dB, unless told otherwise
+    /// (`kairo_core::mix`).
+    fn down_db(self) -> f64 {
+        match self {
+            Self::Voice => 3.0,
+            Self::Game | Self::Mic => 0.0,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Game => "game",
@@ -364,6 +373,8 @@ pub(crate) struct Played {
     pub voice_db: f64,
     /// Whether the voice and the mic marker keep to the flashes, as in a synthetic clip.
     pub synthetic: bool,
+    /// Whether the Mic track is a real microphone's, as in a save: the Mix then holds its room too.
+    pub live: bool,
 }
 
 /// The beeps and levels each track shows in every slot, worked out once for all six checks.
@@ -376,11 +387,21 @@ pub(crate) struct Audio<'a> {
     beeps: Vec<BTreeMap<Kind, Vec<Option<Beep>>>>,
     /// Per track, per tone, the levels in each slot ([`Track::levels`]).
     levels: Vec<BTreeMap<Kind, Vec<Option<[f64; 3]>>>>,
-    /// Per track, per tone without slots, the loudest 80 ms window of a sliding scan.
-    scans: Vec<BTreeMap<Kind, f64>>,
+    /// Per track, per tone without slots, the loudest 80 ms window of a sliding scan: of all, and
+    /// of those the microphone doesn't explain ([`Audio::room`]).
+    scans: Vec<BTreeMap<Kind, [f64; 2]>>,
+    /// Per tone the Mix should carry, for each slot, what it can show there [`Beside`] the room;
+    /// empty without one.
+    beside: BTreeMap<Kind, Vec<Beside>>,
+    /// Per tone, for each slot, how loud the room explains the tone in the Mix ([`explained`]).
+    room_db: BTreeMap<Kind, Vec<f64>>,
     /// Per track, the cue's best match, and the cue's length in samples.
     cues: Vec<Option<CueMatch>>,
     cue_len: f64,
+    /// The Mic track of a save, whose room its Mix holds as well: what the Mix shows is held against
+    /// what its own tracks add up to there, since a voice or music in the room covers the beeps and
+    /// has sound at every tone.
+    room: Option<usize>,
     /// Why the pictures place no game beeps, when they don't.
     no_game: Option<String>,
     /// How the game's slots were placed, for the report.
@@ -400,6 +421,83 @@ const EVENT_RADIUS: f64 = 100.0 * MS;
 /// A beep's length, in samples.
 const BEEP_LEN: f64 = testsig::BEEP_MS as f64 * MS;
 
+/// What the Mix can show of one beep beside the sound of the room: the track that carries that beep
+/// by itself and the Mic track, added up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Beside {
+    /// Whether the other track has the beep and the room hides it from the detector, or moves where
+    /// the detector sees it start, so the Mix can't be timed by it. Its level still says it is
+    /// there: one 33 ms from its place on the other track reads 3 dB less.
+    hidden: bool,
+    /// The levels it reads with the room's sound on it, as [`Track::levels`] gives them.
+    levels: Option<[f64; 3]>,
+}
+
+impl Beside {
+    /// The beep at `at` on `carrier`, which `has` it, `down` dB quieter in the mix, beside `room`.
+    fn new(
+        detector: &Detector,
+        (carrier, down): (&Track<'_>, f64),
+        room: &Track<'_>,
+        (at, has): (f64, bool),
+    ) -> Self {
+        let gain = 10_f64.powf(-down / 20.0) as f32;
+        let from = (at - WIDE_RADIUS - BEEP_LEN).max(0.0) as usize;
+        let to = (at + WIDE_RADIUS + 2.0 * BEEP_LEN) as usize;
+        let sample = |x: &[f32], n: usize| x.get(n).copied().unwrap_or(0.0);
+        let shows = |louder_db: f64| {
+            let loud = 10_f64.powf(louder_db / 20.0) as f32;
+            let both: Vec<f32> = (from..to)
+                .map(|n| gain * sample(carrier.samples, n) + loud * sample(room.samples, n))
+                .collect();
+            let at = at - from as f64;
+            search(detector, &both, at)
+                .filter(|b| detector.counts(b))
+                .is_some_and(|b| (b.at - at).abs() <= profile::AV_INTER_TRACK_MS * MS)
+        };
+        // The two tracks' AAC noise differs, so a beep the room all but hides counts as hidden.
+        let hidden = has && !(shows(0.0) && shows(profile::ROUTING_LEVEL_TOLERANCE_DB));
+        let levels = audio::plateau(at).and_then(|(start, len)| {
+            let span = start..start + len;
+            let (own, heard) = (carrier.channels(span.clone())?, room.channels(span)?);
+            let add = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| gain * a + b).collect();
+            let [left, right]: [Vec<f32>; 2] = [add(&own[0], &heard[0]), add(&own[1], &heard[1])];
+            let mid: Vec<f32> = left
+                .iter()
+                .zip(&right)
+                .map(|(l, r)| (l + r) / 2.0)
+                .collect();
+            let level = |x: &[f32]| audio::level_db(x, detector.hz(), 0, len);
+            Some([level(&mid)?, level(&left)?, level(&right)?])
+        });
+        Self { hidden, levels }
+    }
+}
+
+/// The loudest `hz` that `room`, what the microphone heard, explains in the Mix over the `len`
+/// samples from `start`, in dBFS: its own level there and [`profile::ROUTING_LEVEL_TOLERANCE_DB`]
+/// more, or [`profile::ROUTING_ROOM_NOISE_DB`] under all of its sound from 40 ms before to 40 ms
+/// after, since each track's AAC adds its own noise to a loud sound and spreads it over 42.7 ms.
+fn explained(room: &[f32], hz: f64, start: usize, len: usize) -> f64 {
+    let around = (40.0 * MS) as usize;
+    let (from, to) = (start.saturating_sub(around), start + len + around);
+    let near = &room[from.min(room.len())..to.min(room.len())];
+    let power: f64 = near.iter().map(|&v| f64::from(v).powi(2)).sum();
+    let all = audio::db((power / near.len().max(1) as f64).sqrt());
+    let own = audio::level_db(room, hz, start, len).unwrap_or(audio::db(0.0));
+    (own + profile::ROUTING_LEVEL_TOLERANCE_DB).max(all - profile::ROUTING_ROOM_NOISE_DB)
+}
+
+/// The beep of `detector`'s tone nearest its slot at `at` on a track that should carry it. It is
+/// searched for further out where none that counts is near, so a late or slipping one is timed
+/// rather than missed.
+fn search(detector: &Detector, x: &[f32], at: f64) -> Option<Beep> {
+    let near = detector.measure(x, at, NEAR_RADIUS);
+    near.filter(|b| detector.counts(b))
+        .or_else(|| detector.find(x, at, WIDE_RADIUS))
+        .or(near)
+}
+
 /// One beep timed against the pictures.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Timed {
@@ -410,6 +508,8 @@ pub(crate) struct Timed {
     /// How far after its picture it plays, in ms; `None` where a track that carries the beep has
     /// none within [`WIDE_RADIUS`] of its slot.
     pub offset_ms: Option<f64>,
+    /// Whether one that isn't found is hidden by the room ([`Beside::hidden`]).
+    pub hidden: bool,
 }
 
 impl Timed {
@@ -462,12 +562,18 @@ impl<'a> Audio<'a> {
             Err(why) => (None, "game beeps", Some(why)),
         };
         let longest = tracks.iter().map(|t| t.samples.len()).max().unwrap_or(0) as f64;
+        let named = |title: &str| tracks.iter().position(|t| t.title == title);
+        let mix = named("Mix");
+        let room = named("Mic").filter(|_| played.live && mix.is_some());
+        let mut beside = BTreeMap::new();
+        let mut room_db = BTreeMap::new();
         let mut slots = BTreeMap::new();
         let mut beeps: Vec<BTreeMap<Kind, Vec<Option<Beep>>>> =
             tracks.iter().map(|_| BTreeMap::new()).collect();
         let mut levels: Vec<BTreeMap<Kind, Vec<Option<[f64; 3]>>>> =
             tracks.iter().map(|_| BTreeMap::new()).collect();
-        let mut scans: Vec<BTreeMap<Kind, f64>> = tracks.iter().map(|_| BTreeMap::new()).collect();
+        let mut scans: Vec<BTreeMap<Kind, [f64; 2]>> =
+            tracks.iter().map(|_| BTreeMap::new()).collect();
         let mut game_windows: Vec<(f64, f64)> = Vec::new();
         for (&kind, detector) in &detectors {
             let counts = |b: &Beep| detector.counts(b);
@@ -491,16 +597,8 @@ impl<'a> Audio<'a> {
                 }
             };
             placed.retain(|s| fits(s.at, longest));
-            // A track that should carry the tone is searched further out where no beep that
-            // counts is near, so a late or slipping one is timed rather than missed.
             for &i in &carriers {
-                let x = tracks[i].samples;
-                let find = |s: &Slot| {
-                    let near = detector.measure(x, s.at, NEAR_RADIUS);
-                    near.filter(counts)
-                        .or_else(|| detector.find(x, s.at, WIDE_RADIUS))
-                        .or(near)
-                };
+                let find = |s: &Slot| search(detector, tracks[i].samples, s.at);
                 beeps[i].insert(kind, placed.iter().map(find).collect());
             }
             // The others are measured where the first carrying track's beep is.
@@ -524,7 +622,25 @@ impl<'a> Audio<'a> {
                 };
                 levels[i].insert(kind, onsets.iter().zip(&*beeps).map(level).collect());
                 if placed.is_empty() {
-                    scans[i].insert(kind, scan_level(track.samples, kind.hz(), &game_windows));
+                    let heard = room.filter(|_| mix == Some(i)).map(|r| tracks[r].samples);
+                    let scan = scan_level(track.samples, kind.hz(), &game_windows, heard);
+                    scans[i].insert(kind, scan);
+                }
+            }
+            if let (Some(mix), Some(room)) = (mix, room) {
+                let heard = |&at: &f64| {
+                    let (start, len) = audio::plateau(at).unwrap_or_default();
+                    explained(tracks[room].samples, kind.hz(), start, len)
+                };
+                room_db.insert(kind, onsets.iter().map(heard).collect());
+                // What the Mix can show of each beep that another track carries by itself.
+                if carriers.contains(&mix)
+                    && let Some(&own) = carriers.iter().find(|&&i| i != mix && i != room)
+                {
+                    let has = beeps[own][&kind].iter().map(|b| b.filter(counts).is_some());
+                    let own = (&tracks[own], kind.down_db());
+                    let new = |at| Beside::new(detector, own, &tracks[room], at);
+                    beside.insert(kind, onsets.iter().copied().zip(has).map(new).collect());
                 }
             }
             if kind == Kind::Game {
@@ -544,8 +660,11 @@ impl<'a> Audio<'a> {
             beeps,
             levels,
             scans,
+            beside,
+            room_db,
             cues,
             cue_len: cue.len() as f64,
+            room,
             no_game,
             game_via,
             voice_logged: played.voice.is_some(),
@@ -562,6 +681,20 @@ impl<'a> Audio<'a> {
             .map(|(slot, beep)| (slot, beep.filter(|b| detector.counts(b))))
     }
 
+    /// What track `i` can show of the beep of `kind` in slot `j` beside the sound of the room; `None`
+    /// unless it is the Mix of a save.
+    fn beside(&self, i: usize, kind: Kind, j: usize) -> Option<&Beside> {
+        self.beside
+            .get(&kind)
+            .filter(|_| self.holds_room(i))?
+            .get(j)
+    }
+
+    /// Whether track `i` holds the room's sound besides what it was played: the Mix of a save.
+    fn holds_room(&self, i: usize) -> bool {
+        self.room.is_some() && self.tracks[i].title == "Mix"
+    }
+
     /// The beeps of `kind` due on track `i` timed against their slots; `None` on a track that
     /// shouldn't carry them, or has none at all, which is routing's to judge.
     fn timed(&self, i: usize, kind: Kind) -> Option<Vec<Timed>> {
@@ -571,12 +704,14 @@ impl<'a> Audio<'a> {
         let end = self.tracks[i].samples.len() as f64;
         let timed: Vec<Timed> = self
             .counted(i, kind)
+            .enumerate()
             // A beep that would run past the track's end isn't expected in it.
-            .filter(|(slot, beep)| slot.due && (beep.is_some() || slot.at + BEEP_LEN <= end))
-            .map(|(slot, beep)| Timed {
+            .filter(|(_, (slot, beep))| slot.due && (beep.is_some() || slot.at + BEEP_LEN <= end))
+            .map(|(j, (slot, beep))| Timed {
                 flash: (kind == Kind::Game).then_some(slot.second),
                 at_s: slot.at / RATE,
                 offset_ms: beep.map(|b| (b.at - slot.at) / MS),
+                hidden: beep.is_none() && self.beside(i, kind, j).is_some_and(|b| b.hidden),
             })
             .collect();
         timed.iter().any(|t| t.offset_ms.is_some()).then_some(timed)
@@ -629,6 +764,7 @@ impl<'a> Audio<'a> {
                                 flash: None,
                                 at_s: x.at / RATE,
                                 offset_ms: Some(base + (x.at - y.at) / MS),
+                                hidden: false,
                             })
                         })
                         .collect();
@@ -650,14 +786,14 @@ impl<'a> Audio<'a> {
     }
 
     /// The levels a beep of `kind` may read on track `i`, in dBFS: the one it was played at, ±
-    /// [`profile::ROUTING_LEVEL_TOLERANCE_DB`]. Kairo's mix plays voice chat 3 dB down unless told
-    /// otherwise (`kairo_core::mix`) and a synthetic clip's doesn't, so off its own track a voice
-    /// beep may be that much quieter too.
+    /// [`profile::ROUTING_LEVEL_TOLERANCE_DB`]. Kairo's mix plays voice chat quieter
+    /// ([`Kind::down_db`]) and a synthetic clip's doesn't, so off its own track a voice beep may be
+    /// that much quieter too.
     fn level_range(&self, i: usize, kind: Kind) -> (f64, f64) {
         let tolerance = profile::ROUTING_LEVEL_TOLERANCE_DB;
         let (played, down) = match kind {
             Kind::Voice if self.tracks[i].title == kind.own_track() => (self.voice_db, 0.0),
-            Kind::Voice => (self.voice_db, 3.0),
+            Kind::Voice => (self.voice_db, kind.down_db()),
             Kind::Game | Kind::Mic => (testsig::BEEP_PEAK_DBFS, 0.0),
         };
         (played - down - tolerance, played + tolerance)
@@ -701,18 +837,22 @@ impl<'a> Audio<'a> {
 }
 
 /// The loudest narrowband level of `hz` over 80 ms windows every 40 ms, skipping those that
-/// touch `skip`; −240 dBFS for a track too short for one.
-fn scan_level(x: &[f32], hz: f64, skip: &[(f64, f64)]) -> f64 {
+/// touch `skip`: of all, and of those louder than `room`, what the microphone heard, explains.
+/// −240 dBFS for a track too short for one.
+fn scan_level(x: &[f32], hz: f64, skip: &[(f64, f64)], room: Option<&[f32]>) -> [f64; 2] {
     let len = (80.0 * MS) as usize;
     let hop = (40.0 * MS) as usize;
-    let mut loudest = audio::db(0.0);
+    let mut loudest = [audio::db(0.0); 2];
     let mut start = 0;
     while start + len <= x.len() {
         let (a, b) = (start as f64, (start + len) as f64);
         if !skip.iter().any(|&(s, e)| a < e && b > s)
             && let Some(level) = audio::level_db(x, hz, start, len)
         {
-            loudest = loudest.max(level);
+            loudest[0] = loudest[0].max(level);
+            if level > loudest[1] && room.is_none_or(|r| level > explained(r, hz, start, len)) {
+                loudest[1] = level;
+            }
         }
         start += hop;
     }
@@ -735,7 +875,8 @@ fn fmt_ms(v: f64) -> String {
 
 /// `av.offset`: each track's beeps against the pictures, every event within 40 ms, no flash
 /// without its beep on a track that carries the game beep, and no beep in a second the schedule
-/// leaves silent, which is how sound that is whole seconds off shows.
+/// leaves silent, which is how sound that is whole seconds off shows. A beep that the room hides
+/// in a save's Mix is counted, not failed: `audio.routing` still wants it there, at its level.
 pub(crate) fn av_offset(audio: &Audio<'_>) -> Outcome {
     if let Some(why) = &audio.no_game {
         return Outcome::cannot(why.clone());
@@ -759,9 +900,14 @@ pub(crate) fn av_offset(audio: &Audio<'_>) -> Outcome {
                 (a.min(o), b.max(o))
             });
         let mid = median(&offsets).unwrap_or(0.0);
-        medians.push(format!("{} {}", track.title, fmt_ms(mid)));
+        let hidden = timed.iter().filter(|t| t.hidden).count();
+        medians.push(match hidden {
+            0 => format!("{} {}", track.title, fmt_ms(mid)),
+            n => format!("{} {} ({n} hidden by the room)", track.title, fmt_ms(mid)),
+        });
         values.push(json!({"track": track.title, "measured": true, "via": how,
-                           "events": offsets.len(), "missing": timed.len() - offsets.len(),
+                           "events": offsets.len(), "hidden": hidden,
+                           "missing": timed.len() - offsets.len() - hidden,
                            "median_ms": mid, "min_ms": min, "max_ms": max}));
         for t in &timed {
             match t.offset_ms {
@@ -773,6 +919,7 @@ pub(crate) fn av_offset(audio: &Audio<'_>) -> Outcome {
                         fmt_ms(o)
                     )
                 }),
+                None if t.hidden => {}
                 None => outcome.fails.push(match t.flash {
                     Some(m) => format!(
                         "{}: no game beep within {} ms of flash {m} at {:.3} s",
@@ -860,7 +1007,8 @@ pub(crate) fn av_offset_tight(audio: &Audio<'_>) -> Outcome {
 
 /// `av.inter_track`: the same beep on the Mix and on each other track that carries it agrees
 /// within ±0.5 ms. Beeps pair by event, however far apart (each track is searched near the same
-/// flash or onset); a track missing a beep the Mix has is routing's to judge.
+/// flash or onset); a track missing a beep the Mix has is routing's to judge. One the room hides in
+/// a save's Mix isn't compared: the room can move its start by a cycle, 1 ms.
 pub(crate) fn av_inter_track(audio: &Audio<'_>) -> Outcome {
     let limit = profile::AV_INTER_TRACK_MS;
     let mut outcome = Outcome {
@@ -879,10 +1027,13 @@ pub(crate) fn av_inter_track(audio: &Audio<'_>) -> Outcome {
             if i == mix || track.expected.tone(kind) != Tone::Present {
                 continue;
             }
+            let hidden = |j: usize| audio.beside(mix, kind, j).is_some_and(|b| b.hidden);
             let gaps: Vec<f64> = audio
                 .counted(i, kind)
                 .zip(audio.counted(mix, kind))
-                .filter_map(|((_, x), (_, y))| Some((x?.at - y?.at) / MS))
+                .enumerate()
+                .filter(|(j, _)| !hidden(*j))
+                .filter_map(|(_, ((_, x), (_, y)))| Some((x?.at - y?.at) / MS))
                 .collect();
             if gaps.is_empty() {
                 continue;
@@ -999,10 +1150,13 @@ pub(crate) fn tone_snr(audio: &Audio<'_>, plan: &Plan) -> Outcome {
 
 /// `audio.routing`: each tone's narrowband level in each track against what the track should
 /// carry. Present: every beep due in the clip, on both channels, within 3 dB of the level it was
-/// played at ([`Audio::level_range`]). Absent: at ≤−70 dBFS wherever the tone plays elsewhere
-/// (README §2 item 16).
+/// played at ([`Audio::level_range`]). Absent: at ≤−70 dBFS wherever the tone plays elsewhere.
+/// A save's Mix holds the room as well: there a beep may also read within 3 dB of what it does
+/// with the Mic track's sound on it, and a tone may be as loud as the Mic track explains
+/// ([`explained`]; README §2 item 16).
 pub(crate) fn routing(audio: &Audio<'_>) -> Outcome {
     let absent_db = profile::ROUTING_ABSENT_DB;
+    let tolerance = profile::ROUTING_LEVEL_TOLERANCE_DB;
     let mut outcome = Outcome {
         limit: json!({"beep_db": testsig::BEEP_PEAK_DBFS, "within_db": profile::ROUTING_LEVEL_TOLERANCE_DB,
                       "absent_db": absent_db, "source": "README §2 item 16 (proposed)"}),
@@ -1020,16 +1174,32 @@ pub(crate) fn routing(audio: &Audio<'_>) -> Outcome {
             // only one is off.
             let mut due = 0;
             let mut wrong: Vec<(f64, f64, &str)> = Vec::new();
-            let mut loudest = audio.scans[i].get(&kind).copied().unwrap_or(audio::db(0.0));
-            for (slot, levels) in audio.slots[&kind].iter().zip(&audio.levels[i][&kind]) {
+            let scan = audio.scans[i].get(&kind).copied();
+            let [mut loudest, mut leaked] = scan.unwrap_or([audio::db(0.0); 2]);
+            let room_db = audio.room_db.get(&kind).filter(|_| audio.holds_room(i));
+            for (j, (slot, levels)) in audio.slots[&kind]
+                .iter()
+                .zip(&audio.levels[i][&kind])
+                .enumerate()
+            {
                 let Some(levels) = levels else {
                     continue;
                 };
-                loudest = levels.iter().copied().fold(loudest, f64::max);
+                let peak = levels.iter().copied().fold(audio::db(0.0), f64::max);
+                loudest = loudest.max(peak);
+                if room_db.is_none_or(|room| peak > room[j]) {
+                    leaked = leaked.max(peak);
+                }
                 if !slot.due {
                     continue;
                 }
                 due += 1;
+                // Off the level it was played at, and off the one the room gives it.
+                let beside = audio.beside(i, kind, j).and_then(|b| b.levels);
+                let mut channels = levels.iter().zip(beside.unwrap_or([f64::NAN; 3]));
+                if channels.all(|(l, b)| off(*l) <= 0.0 || (l - b).abs() <= tolerance) {
+                    continue;
+                }
                 let worst = levels
                     .iter()
                     .copied()
@@ -1062,8 +1232,8 @@ pub(crate) fn routing(audio: &Audio<'_>) -> Outcome {
                         || format!("{title}: no {name} beep, which it should carry"),
                     );
                 }
-                Tone::Absent => outcome.require(loudest <= absent_db, || {
-                    format!("{title} carries the {name} beep at up to {loudest:.1} dBFS, which it shouldn't")
+                Tone::Absent => outcome.require(leaked <= absent_db, || {
+                    format!("{title} carries the {name} beep at up to {leaked:.1} dBFS, which it shouldn't")
                 }),
                 Tone::Any => {}
             }
@@ -1143,8 +1313,37 @@ mod tests {
             *v =
                 kairo_core::testsig::tone_burst_at(2_000.0, 100, (n - 24_000) as f64 / RATE) as f32;
         }
-        assert!(scan_level(&x, 2_000.0, &[]) > -31.0);
-        assert!(scan_level(&x, 2_000.0, &[(23_000.0, 30_000.0)]) < -200.0);
+        let scan = |skip: &[(f64, f64)], room| scan_level(&x, 2_000.0, skip, room);
+        assert!(scan(&[], None).iter().all(|&l| l > -31.0));
+        let skipped = scan(&[(23_000.0, 30_000.0)], None);
+        assert!(skipped.iter().all(|&l| l < -200.0));
         assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+    }
+
+    #[test]
+    fn the_scan_knows_what_the_microphone_heard() {
+        let tone = |db: f64, from: usize| {
+            let gain = 10_f64.powf(db / 20.0);
+            let sample = |n: usize| (TAU_2K * n as f64).sin() * gain;
+            let mut x = vec![0.0_f32; 96_000];
+            for (n, v) in x.iter_mut().enumerate().skip(from).take(24_000) {
+                *v = sample(n) as f32;
+            }
+            x
+        };
+        const TAU_2K: f64 = std::f64::consts::TAU * 2_000.0 / RATE;
+        let mix = tone(-50.0, 24_000);
+        // What the microphone gives, and the loudest sound left that it doesn't explain.
+        for (heard, from, left) in [
+            (-50.0, 24_000, -240.0),
+            (-52.0, 24_000, -240.0),
+            (-54.0, 24_000, -50.0),
+            // As loud, but at another time.
+            (-50.0, 72_000, -50.0),
+        ] {
+            let [loudest, leaked] = scan_level(&mix, 2_000.0, &[], Some(&tone(heard, from)));
+            assert!((loudest + 50.0).abs() < 0.1, "{heard}: {loudest}");
+            assert!((leaked - left).abs() < 0.1, "{heard}: {leaked}");
+        }
     }
 }

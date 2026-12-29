@@ -120,56 +120,64 @@ fn quantile(values: &[f64], q: f64) -> Option<f64> {
 
 /// Each beep-like rise of `hz` in `from..to`, in order, as the interpolated upward crossing of
 /// half its own plateau after at least 4 ms under a quarter of it (signals.md §3.3 steps 3–4).
-/// A rise starts where the envelope passes a trigger after 4 ms under it: four times the
-/// window's noise, and at least half of 20 dB under the quietest beep that counts, so a beep
-/// too quiet to count is still measured. Its plateau is the median envelope over its steady
-/// part, 10 to 90 ms on, so a louder sound elsewhere in the window can't set it. A rise whose plateau disagrees with the
-/// narrowband level there by more than [`STEADY_DB`] is another sound leaking into the
-/// envelope, and is passed over.
+/// A rise starts where the envelope passes a trigger after 4 ms under it. The lowest trigger is
+/// four times the window's noise, and at least half of 20 dB under the quietest beep that counts,
+/// so a beep too quiet to count is still measured. A voice or music far under the beep can stay
+/// over that right up to it, so each trigger 6 dB further up is tried as well. The rise's plateau
+/// is the median envelope over its steady part, 10 to 90 ms on, so a louder sound elsewhere in the
+/// window can't set it. A rise whose plateau disagrees with the narrowband level there by more
+/// than [`STEADY_DB`] is another sound leaking into the envelope, and is passed over.
 fn rises(x: &[f32], hz: f64, from: usize, to: usize) -> Vec<f64> {
     let (steady, ramp) = ((10.0 * MS) as usize, (90.0 * MS) as usize);
     // The envelope runs on past `to`, so a rise near the window's end has its steady part.
     let env = envelope(x, hz, from, (to + ramp).min(x.len()).max(to));
     let window = &env[..to.saturating_sub(from).min(env.len())];
     let floor = 10_f64.powf((BEEP_MIN_DB - 20.0) / 20.0) / 2.0;
-    let trigger = quantile(window, FLOOR_QUANTILE).map_or(floor, |q| floor.max(4.0 * q));
-    let mut out = Vec::new();
-    let mut quiet = 0;
-    for i in 0..window.len() {
-        if env[i] < trigger {
-            quiet += 1;
-            continue;
+    let mut trigger = quantile(window, FLOOR_QUANTILE).map_or(floor, |q| floor.max(4.0 * q));
+    let loudest = window.iter().copied().fold(0.0, f64::max);
+    let mut out: Vec<f64> = Vec::new();
+    while trigger <= loudest {
+        let mut quiet = 0;
+        for i in 0..window.len() {
+            if env[i] < trigger {
+                quiet += 1;
+                continue;
+            }
+            let armed = quiet >= QUIET;
+            quiet = 0;
+            if armed && let Some((at, plateau)) = rise(&env, i, trigger) {
+                let consistent = level_db(x, hz, from + i + steady, ramp - steady)
+                    .is_some_and(|level| (db(plateau) - level).abs() <= STEADY_DB);
+                if consistent {
+                    out.push(from as f64 + at);
+                }
+            }
         }
-        let armed = quiet >= QUIET;
-        quiet = 0;
-        if !armed {
-            continue;
-        }
-        let Some(plateau) = env.get(i + steady..i + ramp).and_then(|s| quantile(s, 0.5)) else {
-            continue;
-        };
-        let consistent = level_db(x, hz, from + i + steady, ramp - steady)
-            .is_some_and(|level| (db(plateau) - level).abs() <= STEADY_DB);
-        if plateau < 2.0 * trigger || !consistent {
-            continue;
-        }
-        let (half, quarter) = (plateau / 2.0, plateau / 4.0);
-        // The half crossing within 10 ms of the rise, and 4 ms under a quarter before it.
-        let Some(j) =
-            (i.max(1)..(i + steady).min(env.len())).find(|&j| env[j - 1] < half && env[j] >= half)
-        else {
-            continue;
-        };
-        let Some(r) = (0..j).rev().find(|&k| env[k] < quarter) else {
-            continue;
-        };
-        if r + 1 < QUIET || env[r + 1 - QUIET..=r].iter().any(|&v| v >= quarter) {
-            continue;
-        }
-        let fraction = (half - env[j - 1]) / (env[j] - env[j - 1]);
-        out.push((from + j - 1) as f64 + fraction);
+        trigger *= 2.0;
     }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
     out
+}
+
+/// The rise of `env` that passes `trigger` at `i`: where it crosses half its own plateau within
+/// 10 ms, interpolated, and that plateau. `None` without at least 4 ms under a quarter of the
+/// plateau before it, or if the plateau is under twice the trigger.
+fn rise(env: &[f64], i: usize, trigger: f64) -> Option<(f64, f64)> {
+    let (steady, ramp) = ((10.0 * MS) as usize, (90.0 * MS) as usize);
+    let plateau = quantile(env.get(i + steady..i + ramp)?, 0.5)?;
+    if plateau < 2.0 * trigger {
+        return None;
+    }
+    let (half, quarter) = (plateau / 2.0, plateau / 4.0);
+    let j =
+        (i.max(1)..(i + steady).min(env.len())).find(|&j| env[j - 1] < half && env[j] >= half)?;
+    let r = (0..j).rev().find(|&k| env[k] < quarter)?;
+    if r + 1 < QUIET || env[r + 1 - QUIET..=r].iter().any(|&v| v >= quarter) {
+        return None;
+    }
+    let fraction = (half - env[j - 1]) / (env[j] - env[j - 1]);
+    Some(((j - 1) as f64 + fraction, plateau))
 }
 
 /// The first rise in `from..to` (see [`rises`]).
@@ -859,6 +867,24 @@ mod tests {
                 assert!((beep.level_db + 30.0).abs() < 0.05, "{beep:?}");
                 assert!((beep.hz - hz).abs() < 0.1, "{beep:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_quiet_sound_right_up_to_a_beep_doesnt_hide_it() {
+        // One syllable, from 80 ms before the beep to 100 ms after it. The beep is found until that
+        // is over half of it.
+        let detector = Detector::new(1_000.0);
+        for (db, found) in [(-75.0, true), (-60.0, true), (-45.0, true), (-33.0, false)] {
+            let mut x = track(2.0, &[(1_000.0, RATE, 1.0)]);
+            let gain = 10_f64.powf(db / 20.0);
+            for (n, v) in x.iter_mut().enumerate().skip(44_160).take(13_440) {
+                *v += (gain * (TAU * 1_300.0 * n as f64 / RATE).sin()) as f32;
+            }
+            let beep = detector.find(&x, RATE, 500.0 * MS);
+            assert_eq!(beep.is_some(), found, "{db} dBFS: {beep:?}");
+            let off = beep.map_or(0.0, |b| (b.at - RATE).abs());
+            assert!(off < 1.0, "{db} dBFS: {off} samples off");
         }
     }
 

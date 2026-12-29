@@ -168,7 +168,12 @@ fn check(plan: &Plan, tracks: Vec<SyntheticAudio>, hear: Hear<'_>) -> Report {
 /// The clip's plan: under `test`, with the tones each track carries; under `engine` without, as
 /// for a save.
 fn long_plan(profile: Profile) -> Plan {
-    let tracks: Vec<String> = TRACKS
+    plan_of(profile, TRACKS.len())
+}
+
+/// [`long_plan`] for a clip with the first `tracks` tracks.
+fn plan_of(profile: Profile, tracks: usize) -> Plan {
+    let tracks: Vec<String> = TRACKS[..tracks]
         .iter()
         .map(|&(title, channels)| {
             let has = |own: &str| match title == "Mix" || title == own {
@@ -493,6 +498,159 @@ fn sound_between_the_beeps_has_a_limit() {
             "Mix: -4",
         ),
     ]);
+}
+
+/// Someone talking near the microphone, by the sample at 48 kHz: a voice that glides between 95 and
+/// 145 Hz with overtones past 3 kHz, in syllables and with a breath every few seconds, so it has
+/// sound at every tone. Its loudest syllables are at −20 dBFS RMS.
+fn talk() -> &'static [f32] {
+    use std::f64::consts::TAU;
+    static TALK: OnceLock<Vec<f32>> = OnceLock::new();
+    TALK.get_or_init(|| {
+        (0..48_000 * SECONDS as usize)
+            .map(|n| {
+                let t = n as f64 / 48_000.0;
+                let phase = TAU * 120.0 * t - 25.0 / 0.4 * (TAU * 0.4 * t).cos();
+                let syllable = (TAU * 2.1 * t).sin().max(0.0).sqrt();
+                let breath = f64::from(u8::from((0.3 * t).fract() < 0.8));
+                let voice: f64 = (1..=28)
+                    .map(|k| (f64::from(k) * phase + f64::from(k * k)).sin() / f64::from(k))
+                    .sum();
+                (0.11 * syllable * breath * voice) as f32
+            })
+            .collect()
+    })
+}
+
+/// A save with the four tracks, or without Voice chat's, and what fails in it when someone talks in
+/// the room, `down` dB quieter than [`talk`], and `on` lists the tracks that hold the talk.
+fn with_talk(
+    tracks: &[SyntheticAudio],
+    profile: Profile,
+    down: f64,
+    on: &[&str],
+) -> (Vec<&'static str>, String) {
+    let gain = 10_f64.powf(-down / 20.0) as f32;
+    let mut spec = four_tracks(SECONDS);
+    spec.audio.truncate(tracks.len());
+    let plan = plan_of(profile, tracks.len());
+    let hear = |title: &str, channels: usize, x: &mut [f32]| {
+        if on.contains(&title) {
+            for (frame, heard) in x.chunks_mut(channels).zip(talk()) {
+                frame.iter_mut().for_each(|v| *v += gain * heard);
+            }
+        }
+    };
+    let see = |i: usize| pictures()[i].clone();
+    let report = judge(&spec, &plan, tracks.to_vec(), &hear, &see);
+    (failing(&report), report.to_json())
+}
+
+/// A save's tracks, without the mic marker, which only a test plays: with voice chat recorded, or
+/// the first three, without.
+fn saved(voices: bool) -> Vec<SyntheticAudio> {
+    let mut tracks = changed(&["Mix", "Mic"], |s| {
+        (s.0 != MIC && (voices || s.0 != VOICE)).then_some(*s)
+    });
+    tracks.truncate(if voices { 4 } else { 3 });
+    tracks
+}
+
+const ROOM: &[&str] = &["Mix", "Mic"];
+
+#[test]
+fn a_room_that_covers_the_beeps_is_no_fault() {
+    // Louder than the beeps, less loud, and so quiet that it hides none.
+    use Profile::{Engine, Original};
+    for (profile, voices, down, hides) in [
+        (Engine, true, 0.0, true),
+        (Engine, false, 0.0, true),
+        (Original, false, 10.0, true),
+        (Engine, true, 40.0, false),
+        (Engine, false, 40.0, false),
+    ] {
+        let (fails, json) = with_talk(&saved(voices), profile, down, ROOM);
+        let case = format!("{profile}, voices {voices}, {down} dB down");
+        assert_eq!(fails, [""; 0], "{case}: {json}");
+        assert_eq!(json.contains("hidden by the room"), hides, "{case}: {json}");
+    }
+}
+
+#[test]
+fn a_room_doesnt_cover_for_a_fault() {
+    type Played = (Sound, f64, f64);
+    let mix = |change: &dyn Fn(&Played) -> Option<Played>| {
+        let mut tracks = saved(false);
+        tracks[0].sounds = tracks[0].sounds.iter().filter_map(change).collect();
+        tracks
+    };
+    let lost_in = |from: f64, to: f64| move |s: &Played| (!(from..to).contains(&s.1)).then_some(*s);
+    let mut leak = saved(false);
+    leak[0] = saved(true)[0].clone();
+    let routing: &[&str] = &["audio.routing"];
+    let both: &[&str] = &["av.offset", "audio.routing"];
+    for (name, tracks, down, on, fails, says) in [
+        (
+            "the Mix without any game sound",
+            mix(&|_| None),
+            0.0,
+            ROOM,
+            routing,
+            "Mix: 9 of 9 game beeps",
+        ),
+        (
+            "a Mix that loses the game sound for three seconds",
+            mix(&lost_in(4.0, 7.0)),
+            10.0,
+            ROOM,
+            both,
+            "Mix: 3 of 9 game beeps",
+        ),
+        (
+            "a Mix with its game sound 45 ms late",
+            mix(&|s| Some((s.0, s.1 + 0.045, s.2))),
+            10.0,
+            ROOM,
+            &["av.offset", "av.inter_track", "audio.routing"],
+            "off the pictures",
+        ),
+        (
+            "a Mix with its game sound 6 dB quieter",
+            mix(&|s| Some((s.0, s.1, s.2 - 6.0))),
+            10.0,
+            ROOM,
+            routing,
+            "Mix: 9 of 9 game beeps",
+        ),
+        (
+            "voices in the Mix that nobody agreed to",
+            leak,
+            10.0,
+            ROOM,
+            routing,
+            "Mix carries the voice beep at up to -",
+        ),
+        (
+            "a room that only the Mix has",
+            saved(false),
+            10.0,
+            &["Mix"],
+            both,
+            "Mix carries the voice beep at up to -",
+        ),
+        (
+            "a room on the Game track",
+            saved(false),
+            10.0,
+            &["Mix", "Game", "Mic"],
+            &["av.offset", "audio.tone_snr", "audio.routing"],
+            "Game carries the voice beep at up to -",
+        ),
+    ] {
+        let (failed, json) = with_talk(&tracks, Profile::Engine, down, on);
+        assert_eq!(failed, fails, "{name}: {json}");
+        assert!(json.contains(says), "{name}: {json}");
+    }
 }
 
 #[test]

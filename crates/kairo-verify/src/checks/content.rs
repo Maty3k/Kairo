@@ -834,6 +834,7 @@ fn audio_analysis<'d>(
         voice,
         voice_db: tone.map_or(kairo_core::testsig::BEEP_PEAK_DBFS, |log| log.header.dbfs),
         synthetic: plan.profile == Profile::Test,
+        live: matches!(plan.profile, Profile::Engine | Profile::Original),
     };
     let placeholder;
     let cue = match plan.cue.as_deref() {
