@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 
 use kairo_core::layout::Layout;
 use kairo_core::time;
-use kairo_rpc::{EngineState, FailedReason, ShortenedReason};
+use kairo_rpc::{EngineState, FailedReason, ShortenedReason, Track};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::recorder::Broke;
 use crate::service::{By, End};
 
 /// The log's file, and the older one.
@@ -44,6 +45,31 @@ pub enum Event {
     Started,
     /// This engine ends at once, because another one runs for this user.
     AnotherRuns,
+    /// This engine ends at once, for another reason or for that one.
+    NotStarted {
+        /// The program's exit code, which says why (`cli::exit`).
+        code: u8,
+    },
+    /// Nothing can be written to the clips' folder, so each save will fail until that changes. The
+    /// engine looks once, at its start.
+    NoFolder {
+        /// Windows' error: 5 if this account may not write there. Missing if it has no number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<i32>,
+    },
+    /// The engine can't make its pipe, so nobody could ask it for anything, and it ends.
+    NoPipe {
+        /// Windows' error: 5 or 231 if another program has one with this name. Missing if it has no
+        /// number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<i32>,
+    },
+    /// Windows draws its yellow border around the window that is recorded, since its user hasn't
+    /// let apps turn that off (Settings, Privacy & security, Screenshot borders). This comes before
+    /// each recording of a window. If the window fills the screen, the border is in its picture, two
+    /// pixels at each edge, and `kairo-verify`'s `content.bars` fails for that reason (GitHub's
+    /// machine, 2026-12-26).
+    Border,
     /// Windows gave the engine this.
     Ready {
         /// What it is.
@@ -70,6 +96,57 @@ pub enum Event {
     Recorder {
         /// What.
         state: EngineState,
+    },
+    /// The recording broke off, although its window or monitor is still there.
+    Broke {
+        /// What did it.
+        what: Broke,
+        /// How long until it is tried again. Missing if it isn't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again_ms: Option<u32>,
+    },
+    /// The game or the microphone is recorded now, or it isn't any more.
+    Sound {
+        /// Its track. Missing if there won't be any sound at all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<Track>,
+        /// Whether it is recorded.
+        there: bool,
+    },
+    /// The recorder's video has ended, because its window closed, it broke off, or the engine ends.
+    /// This is what it did (`video::Counts`).
+    VideoEnded {
+        /// Its ticks, without those on hold.
+        ticks: u64,
+        /// Ticks for which a new picture had come.
+        fresh: u64,
+        /// Ticks with nothing to show.
+        empty: u64,
+        /// Ticks that show an older picture than their own, since the encoder was behind.
+        filled: u64,
+        /// Ticks without a packet, since the encoder was too far behind or the PC asleep.
+        left_out: u64,
+        /// Pictures that went into the encoder and never came out.
+        skipped: u64,
+        /// The mean time from a tick to its packet in the buffer.
+        delay_ms: u32,
+        /// The longest.
+        longest_delay_ms: u32,
+    },
+    /// Its sound has ended, and with it all of the recording (`sound::Counts`).
+    SoundEnded {
+        /// How often the game's sound jumped to another time.
+        game_jumps: u64,
+        /// How often the microphone's did.
+        mic_jumps: u64,
+        /// Samples of both that were thrown away because nobody took them in time.
+        lost: u64,
+        /// Samples left out because the mixer got no turn for a second, or the PC slept.
+        skipped: i64,
+        /// How often an encoder failed.
+        failures: u64,
+        /// Packets of the picture and the sound that didn't fit into the buffer.
+        refused: u64,
     },
     /// A save has begun.
     SaveBegan {

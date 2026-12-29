@@ -1059,8 +1059,8 @@ mod tests {
         assert_eq!(outcomes(&report)[4..], ["failed", "ok", "failed"]);
     }
 
-    /// The real kairo-engine takes the harness's arguments. Until it can record, it says so and
-    /// ends (docs/milestones/M3.md, PR 12).
+    /// The real kairo-engine takes the harness's arguments. The testbed's stand-in has no window, so
+    /// the engine doesn't find it, says so and ends, and the harness understands its exit code.
     #[test]
     fn an_engine_that_ends_before_it_records_says_why() {
         let _alone = platform::desktop();
@@ -1071,8 +1071,14 @@ mod tests {
             ..run.paths()
         });
         assert_eq!(code, exit::FAILED);
-        assert_eq!(report["reason"], "kairo-engine ended before it recorded");
-        assert!(report["engine"]["message"].is_string());
+        let reason = "kairo-engine didn't find the testbed's window";
+        assert_eq!(report["reason"], reason);
+        let engine = &report["engine"];
+        let said = "kairo-engine: the window or monitor isn't there";
+        assert_eq!(
+            (&engine["exit_code"], &engine["message"]),
+            (&json!(3), &json!(said))
+        );
         assert_eq!(report["decided_by"], json!(["engine"]));
     }
 

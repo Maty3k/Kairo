@@ -399,6 +399,26 @@ fn windows_waits_for_a_save_at_its_end() {
     assert_eq!(engine.control.ending(), Some(End::Windows));
 }
 
+/// The first thread waits for the save already when Windows ends, and then does so once more inside
+/// that wait.
+#[test]
+fn windows_ends_while_the_engine_is_ending() {
+    let Some(_desktop) = desktop() else { return };
+    let engine = engine(Duration::from_millis(1_500));
+    let window = found();
+    let job = engine.save();
+    send(window, WM_CLOSE, 0, 0);
+    assert_eq!(engine.control.ending(), Some(End::Asked));
+    assert_eq!(send(window, WM_QUERYENDSESSION, 0, 0), 1);
+    let why = Some("A clip is being saved.".to_owned());
+    assert_eq!(reason(window), why);
+    send(window, WM_ENDSESSION, 1, 0);
+    let heard: Vec<_> = engine.heard.try_iter().collect();
+    assert_eq!(heard, [Some(Notification::ClipSaved(clip(&job))), None]);
+    assert_eq!(engine.first.join().unwrap(), exit::OK);
+    assert_eq!(engine.control.ending(), Some(End::Asked));
+}
+
 #[test]
 fn closing_the_window_ends_the_engine_in_order() {
     let Some(_desktop) = desktop() else { return };

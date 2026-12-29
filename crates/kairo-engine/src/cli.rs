@@ -4,14 +4,15 @@
 
 use std::path::PathBuf;
 
-use kairo_core::layout::DEFAULT_ROOT;
+use kairo_core::layout::Layout;
 use kairo_core::ring::MAX_CLIP_SECONDS;
 use kairo_encode::settings::{Encoder, Frames};
 
 pub use kairo_capture::cli::Device;
 
 /// The usage text.
-pub const USAGE: &str = "usage: kairo-engine [--window <HWND> | --monitor <monitorDevicePath> | --front] [--keep S]
+pub const USAGE: &str =
+    "usage: kairo-engine [--window <HWND> | --monitor <monitorDevicePath> | --front] [--keep S]
                     [--out FOLDER] [--encoder amf|mf] [--frames textures|memory]
                     [--device monitor|software]
        kairo-engine --probe [--out FOLDER] [--encoder amf|mf] [--frames textures|memory]
@@ -19,11 +20,11 @@ pub const USAGE: &str = "usage: kairo-engine [--window <HWND> | --monitor <monit
        kairo-engine --version | --help
 Records a window or a monitor, with the game's sound and the microphone, and keeps the last S
 seconds in memory (1 to 300, default 120). Alt+F8 saves the last 30 as a clip, and kairo-cli save as
-many as it is asked for, in FOLDER (default C:\\kairo\\clips). --front, the default, takes the window
-that fills its screen. --monitor takes the monitor's device path (pc harness displays lists them).
---encoder is AMD's (amf, the default) or Windows' own (mf). --frames says whether the pictures stay on
-the graphics card (textures, the default) or go through memory. --device software uses Windows'
-software renderer instead of the monitor's graphics card; it is never used unasked.
+many as it is asked for, in FOLDER (default C:\\kairo\\logs\\clips). --front, the default, takes the
+window that fills its screen. --monitor takes the monitor's device path (pc harness displays lists
+them). --encoder is AMD's (amf, the default) or Windows' own (mf). --frames says whether the
+pictures stay on the graphics card (textures, the default) or go through memory. --device software
+uses Windows' software renderer instead of the monitor's graphics card; it is never used unasked.
 --probe records nothing: it prints what this PC can do with these settings, as JSON, and writes ten
 seconds of the test pattern to FOLDER.
 Exit codes: 0 ok, 1 failed, 2 usage, 3 window or monitor not found, 4 graphics card or encoder.";
@@ -173,12 +174,18 @@ fn options(args: &[String]) -> Result<(Option<Target>, Option<u32>, Setup), Stri
         }
     }
     let setup = Setup {
-        out: out.unwrap_or_else(|| PathBuf::from(format!(r"{DEFAULT_ROOT}\clips"))),
+        out: out.unwrap_or_else(clips_folder),
         encoder: encoder.unwrap_or(Encoder::Amf),
         frames: frames.unwrap_or(Frames::Textures),
         device: device.unwrap_or(Device::Monitor),
     };
     Ok((target, keep, setup))
+}
+
+/// The clips' folder without `--out`. It is in `logs` because the account that runs the engine may
+/// write there and not beside it (`Initialize-KairoTree` in tools/pc/bootstrap.ps1).
+fn clips_folder() -> PathBuf {
+    PathBuf::from(format!(r"{}\clips", Layout::default().logs_dir()))
 }
 
 #[cfg(test)]
@@ -191,7 +198,7 @@ mod tests {
 
     fn defaults() -> Setup {
         Setup {
-            out: PathBuf::from(r"C:\kairo\clips"),
+            out: PathBuf::from(r"C:\kairo\logs\clips"),
             encoder: Encoder::Amf,
             frames: Frames::Textures,
             device: Device::Monitor,
@@ -207,6 +214,7 @@ mod tests {
         };
         assert_eq!(parse(&[]), Ok(Command::Record(config)));
         assert_eq!(parse_line("--probe"), Ok(Command::Probe(defaults())));
+        assert!(USAGE.contains(r"(default C:\kairo\logs\clips)"));
     }
 
     #[test]

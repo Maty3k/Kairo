@@ -31,6 +31,7 @@ pub type Tell = Arc<dyn Fn(Told) + Send + Sync>;
 pub struct Sound {
     /// Each call of [`Sound::hold`] with its QPC time. The thread ends when this does.
     hold: Option<Sender<(i64, bool)>>,
+    now_hns: fn() -> i64,
     counts: Arc<Mutex<Counts>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -52,6 +53,18 @@ impl Sound {
         store: Arc<dyn Store>,
         tell: impl Fn(Told) + Send + Sync + 'static,
     ) -> Result<Sound, String> {
+        Sound::start_with(now_hns, start_hns, game, mic, store, tell)
+    }
+
+    /// [`Sound::start`] with another clock than Windows' QPC, for a test in which the PC sleeps.
+    pub fn start_with(
+        now_hns: fn() -> i64,
+        start_hns: i64,
+        game: Receiver<Event>,
+        mic: Receiver<Event>,
+        store: Arc<dyn Store>,
+        tell: impl Fn(Told) + Send + Sync + 'static,
+    ) -> Result<Sound, String> {
         let tell: Tell = Arc::new(tell);
         let aac = Aac::new(store, Arc::clone(&tell));
         let mixing = Mixing::new(start_hns, game, mic, aac)?;
@@ -60,13 +73,14 @@ impl Sound {
         let shared = Arc::clone(&counts);
         let thread = thread::Builder::new().name("mixer".to_owned());
         let thread = thread.spawn(move || {
-            let ran = catch_unwind(AssertUnwindSafe(|| run(mixing, &holds, &shared)));
+            let ran = catch_unwind(AssertUnwindSafe(|| run(mixing, &holds, now_hns, &shared)));
             if ran.is_err() {
                 tell(Told::Ended("the sound's thread broke down".to_owned()));
             }
         });
         Ok(Sound {
             hold: Some(hold),
+            now_hns,
             counts,
             thread: Some(thread.map_err(|e| format!("couldn't start the sound's thread: {e}"))?),
         })
@@ -79,7 +93,7 @@ impl Sound {
     pub fn hold(&self, on: bool) {
         if let Some(hold) = &self.hold {
             // It fails only if the thread is gone, which `tell` has said.
-            let _ = hold.send((now_hns(), on));
+            let _ = hold.send(((self.now_hns)(), on));
         }
     }
 
@@ -112,7 +126,12 @@ impl Drop for Sound {
     }
 }
 
-fn run(mut mixing: Mixing<Aac>, holds: &Receiver<(i64, bool)>, counts: &Mutex<Counts>) {
+fn run(
+    mut mixing: Mixing<Aac>,
+    holds: &Receiver<(i64, bool)>,
+    now_hns: fn() -> i64,
+    counts: &Mutex<Counts>,
+) {
     loop {
         match holds.recv_timeout(LOOK) {
             Ok((at_hns, on)) => {

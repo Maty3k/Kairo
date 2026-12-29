@@ -5,7 +5,7 @@
 //!
 //! - [`cli`]: `kairo-engine.exe`'s command line.
 //! - [`pipeline`]: the recorder as the control side sees it.
-//! - [`parts`] (Windows): what the recorder's parts give each other.
+//! - `parts` (Windows): what the recorder's parts give each other.
 //! - Control (PR 11): `shell`, `service`, `log` and `platform`.
 //! - The recorder: `video` and `encoder` (PR 8), `sound` (PR 9), `store` and `save` (PR 10),
 //!   `recorder` and `target` (PR 12), `watchdog` (PR 14).

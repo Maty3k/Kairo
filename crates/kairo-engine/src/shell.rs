@@ -9,9 +9,11 @@
 //!
 //! 1. No save begins from here on, and the log says so if one is asked for. The recorder is told to
 //!    stop, and finishes the saves it has.
-//! 2. The news' thread passes on what the recorder tells until that has stopped, for at most 15 s.
-//!    A save that has no end by then ends as `clip.failed`. Then this thread closes the pipe,
-//!    which sends what is still queued.
+//! 2. The news' thread passes on what the recorder tells until that has stopped. A clip that is
+//!    being written gets the time it needs: on a slow disk, five minutes of footage take longer than
+//!    anything else here. After the last one the recorder has 15 s to stop. A save that has no end by
+//!    then ends as `clip.failed`. Then this thread closes the pipe, which sends what is still
+//!    queued.
 //! 3. The first thread waits for that, for at most 3 s more, and still hears its messages. Then it
 //!    sees to it that the log is in its file, for at most 1 s. [`Shell::run`] returns, and the
 //!    window goes with all it asked Windows for, such as the key.
@@ -21,7 +23,8 @@
 //! the process can be gone right after. For that Windows gives a program without a visible window
 //! 5 s, and 30 s if it said why when it was asked. (Microsoft Learn, "Application Shutdown Changes
 //! in Windows Vista", ms700677.) So if a clip is being saved, the engine says so in its answer to
-//! `WM_QUERYENDSESSION`. The answer itself is always yes.
+//! `WM_QUERYENDSESSION`. The answer itself is always yes. The 15 s are then for the saves too, also
+//! if the engine was already ending: a clip that takes longer is lost.
 //!
 //! [`OnlyEngine`]: crate::platform::OnlyEngine
 

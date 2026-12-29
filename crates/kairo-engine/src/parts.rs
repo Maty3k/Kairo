@@ -21,6 +21,8 @@ use kairo_encode::settings::VideoSettings;
 use kairo_gpu::{Gpu, Shape};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
+use crate::log::Log;
+
 /// Where the encoders' threads put their packets.
 pub trait Store: Send + Sync {
     /// The epoch's parameters, before its first picture.
@@ -69,13 +71,27 @@ impl Pictures for Source {
     }
 }
 
-/// Starts the pictures, on the video thread. It is called again after a pause or a lost card.
+/// Starts the pictures, on the video thread. It is called again after a pause.
 pub type OpenPictures = Box<dyn FnMut(&Gpu) -> Result<Box<dyn Pictures>, Ended> + Send>;
+
+/// Gives each new session of the video an [`OpenPictures`] of its own, since a thread that hangs in
+/// a driver keeps the one it has.
+pub type NewPictures = Box<dyn Fn() -> OpenPictures + Send>;
+
+/// Reads how bright the monitor is that HDR pictures come from, in nits: white in programs without
+/// HDR, and the most it can show. 0 means that Windows doesn't know. `None` if the monitor isn't in
+/// HDR or can't be read just now. It asks Windows, which takes a few milliseconds.
+pub type ReadLevels = Box<dyn FnMut() -> Option<(f64, f64)> + Send>;
+
+/// Makes the graphics card's device anew after it was lost.
+pub type NewGpu = Box<dyn FnMut() -> Result<Gpu, String> + Send>;
 
 /// Everything that is recorded.
 pub struct Sources {
     /// The picture.
-    pub pictures: OpenPictures,
+    pub pictures: NewPictures,
+    /// The monitor's brightness, for pictures in HDR.
+    pub levels: ReadLevels,
     /// The game's sound.
     pub game: Receiver<Event>,
     /// The microphone.
@@ -86,10 +102,14 @@ pub struct Sources {
 pub struct Settings {
     /// The graphics card.
     pub gpu: Gpu,
+    /// Another device on it, if this one is lost.
+    pub new_gpu: NewGpu,
     /// The picture's encoder.
     pub video: VideoSettings,
     /// The longest clip that can be saved.
     pub keep_seconds: u32,
     /// The folder for the clips.
     pub folder: PathBuf,
+    /// The engine's log.
+    pub log: Log,
 }

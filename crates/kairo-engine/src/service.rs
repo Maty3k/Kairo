@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use kairo_core::rpc::RpcError;
 use kairo_core::time;
-use kairo_pipe::Service;
+use kairo_pipe::{Server, Service};
 use kairo_rpc::{
     ClipFailed, ClipLength, ClipSaveParams, EngineState, EngineStatus, ErrorData, FailedReason,
     JobRef, Notification,
@@ -53,21 +53,50 @@ pub struct SaveKey {
     pub vk: u32,
 }
 
-/// How long the recorder may take to finish its saves and stop. With [`CLOSE_LIMIT`] it stays below
-/// the 30 s that Windows gives an engine which is saving a clip (`shell`).
-const STOP_LIMIT: Duration = Duration::from_secs(15);
+/// How long the engine's end may wait.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// For the recorder to stop, once its saves have ended. When Windows ends, this is all the time
+    /// there is, for the saves too.
+    stop: Duration,
+    /// For one save to end.
+    save: Duration,
+}
+
+/// - `stop`: with [`CLOSE_LIMIT`] it stays below the 30 s that Windows gives an engine which is
+///   saving a clip (`shell`).
+/// - `save`: the saver gives each save its end, and gives up a disk that needs more than 300 s for
+///   one file. It may first be busy with a file that an earlier engine left. So only a bug takes
+///   longer than this.
+const LIMITS: Limits = Limits {
+    stop: Duration::from_secs(15),
+    save: Duration::from_secs(620),
+};
 /// How long the pipe may take after that to send what it still has, and close.
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 /// How often the news' thread looks at the clock.
 const LOOK: Duration = Duration::from_millis(500);
+/// The most that counts between two looks at the clock. If it was longer, the PC slept: its clocks
+/// go on meanwhile, and nothing else does.
+const COUNTS: Duration = Duration::from_secs(1);
 
-/// Who hears what the engine tells: `kairo_pipe::Server`. The tests have their own.
+/// Who hears what the engine tells: the pipe's [`Server`]. The tests have their own.
 pub trait Clients: Send {
     /// Tells every client that wants to know. It never waits.
     fn tell(&self, news: Notification);
 
     /// Sends what is still queued, and closes the pipe.
     fn close(self: Box<Self>);
+}
+
+impl Clients for Server {
+    fn tell(&self, news: Notification) {
+        Server::tell(self, news);
+    }
+
+    fn close(self: Box<Self>) {
+        Server::close(*self);
+    }
 }
 
 /// Why the engine ends. The first reason counts.
@@ -172,7 +201,7 @@ pub struct Control {
     log: Log,
     /// Begins the job ids, so that no two runs of the engine have one in common.
     run: u64,
-    stop_limit: Duration,
+    limits: Limits,
     state: Mutex<State>,
     /// Wakes the first thread, once there is one.
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -186,10 +215,23 @@ struct State {
     saves: Vec<Save>,
     sight: Sight,
     recorder: Option<EngineState>,
-    /// Why the engine ends, and since when.
-    ending: Option<(End, Instant)>,
+    /// Once the engine ends.
+    ending: Option<Ending>,
     /// The clients have heard everything, and the pipe is closed.
     ended: bool,
+}
+
+/// The engine's end, and what it waits for: one save after the other, and then the recorder.
+struct Ending {
+    why: End,
+    /// Windows ends, whatever the engine's own reason is.
+    windows: bool,
+    /// How many saves hadn't ended at the last look.
+    saves: usize,
+    /// How long it has waited for the next one to end, or for the recorder.
+    waited: Duration,
+    /// When that was looked at.
+    looked: Instant,
 }
 
 struct Save {
@@ -202,29 +244,40 @@ impl Control {
     /// The control side of a recorder that runs already.
     pub fn new(pipeline: Arc<dyn Pipeline>, log: Log) -> Arc<Control> {
         log.write(Event::Started);
-        Arc::new(Control::with_limit(pipeline, log, STOP_LIMIT))
+        Arc::new(Control::with_limits(pipeline, log, LIMITS))
     }
 
-    fn with_limit(pipeline: Arc<dyn Pipeline>, log: Log, stop_limit: Duration) -> Control {
+    fn with_limits(pipeline: Arc<dyn Pipeline>, log: Log, limits: Limits) -> Control {
         Control {
             pipeline,
             log,
             run: time::unix_millis_now(),
-            stop_limit,
+            limits,
             state: Mutex::default(),
             wake: OnceLock::new(),
         }
     }
 
-    /// Begins to end the engine. Only the first call does anything. It waits for nothing: `shell`
-    /// says what follows.
+    /// Begins to end the engine. It waits for nothing: `shell` says what follows. Only the first
+    /// call does anything, except that Windows' end leaves less time from then on.
     pub fn end(&self, why: End) {
+        let windows = why == End::Windows;
         let saving = {
             let mut state = self.state();
-            if state.ending.is_some() {
+            if let Some(ending) = &mut state.ending {
+                if windows && !ending.windows {
+                    ending.windows = true;
+                    ending.waited = Duration::ZERO;
+                }
                 return;
             }
-            state.ending = Some((why, Instant::now()));
+            state.ending = Some(Ending {
+                why,
+                windows,
+                saves: state.saves.len(),
+                waited: Duration::ZERO,
+                looked: Instant::now(),
+            });
             count(&state.saves)
         };
         self.log.write(Event::Ending { why, saving });
@@ -266,14 +319,14 @@ impl Control {
 
     /// Why the engine ends, once it does.
     pub(crate) fn ending(&self) -> Option<End> {
-        self.state().ending.map(|(why, _)| why)
+        self.state().ending.as_ref().map(|ending| ending.why)
     }
 
     /// Whether the clients have heard everything and the pipe is closed, or nobody waits for that
     /// any longer.
     pub(crate) fn has_ended(&self) -> bool {
         let ended = self.state().ended;
-        ended || self.ending_for() > self.stop_limit + CLOSE_LIMIT
+        ended || self.is_late(CLOSE_LIMIT)
     }
 
     /// Calls this whenever the first thread has something to look at.
@@ -329,7 +382,7 @@ impl Control {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            if self.ending_for() > self.stop_limit {
+            if self.is_late(Duration::ZERO) {
                 self.log.write(Event::TimeUp);
                 break;
             }
@@ -401,10 +454,27 @@ impl Control {
         });
     }
 
-    /// For how long the engine has been ending.
-    fn ending_for(&self) -> Duration {
-        let ending = self.state().ending;
-        ending.map_or(Duration::ZERO, |(_, since)| since.elapsed())
+    /// Whether the engine's end has waited too long for what comes next, and `more` than that.
+    fn is_late(&self, more: Duration) -> bool {
+        let mut state = self.state();
+        let saves = state.saves.len();
+        let Some(ending) = &mut state.ending else {
+            return false;
+        };
+        let now = Instant::now();
+        ending.waited += (now - ending.looked).min(COUNTS);
+        ending.looked = now;
+        // Windows doesn't wait longer because a save has ended.
+        if saves < ending.saves && !ending.windows {
+            ending.waited = Duration::ZERO;
+        }
+        ending.saves = saves;
+        let limit = if saves == 0 || ending.windows {
+            self.limits.stop
+        } else {
+            self.limits.save
+        };
+        ending.waited >= limit + more
     }
 
     fn wake(&self) {
@@ -650,13 +720,19 @@ mod tests {
     use std::sync::mpsc;
 
     use kairo_core::rpc::INVALID_PARAMS;
-    use kairo_rpc::{BUSY, BufferStatus, NOT_FOUND};
+    use kairo_pipe::{CallError, Client};
+    use kairo_rpc::{
+        BUSY, BufferStatus, EngineInfo, HelloParams, NOT_FOUND, PROTOCOL, ShutdownParams,
+        StatusParams,
+    };
 
     use super::testing::{Asked, Listening, MadeUp, PRIVATE, clip, failed};
     use super::*;
     use crate::log::testing::Folder;
 
     const LIMIT: Duration = Duration::from_secs(10);
+    /// A limit that is over at once.
+    const SHORT: Duration = Duration::from_millis(100);
 
     struct Test {
         folder: Folder,
@@ -666,12 +742,12 @@ mod tests {
     }
 
     /// A control side with its news' thread. The recorder's saves never end by themselves.
-    fn test(stop_limit: Duration) -> Test {
+    fn test(limits: Limits) -> Test {
         let folder = Folder::new();
         let (recorder, news) = MadeUp::new(None);
         let log = folder.log();
         let pipeline: Arc<MadeUp> = Arc::clone(&recorder);
-        let control = Arc::new(Control::with_limit(pipeline, log, stop_limit));
+        let control = Arc::new(Control::with_limits(pipeline, log, limits));
         let (tell, heard) = mpsc::channel();
         pass_on(&control, news, Box::new(Listening(tell)));
         Test {
@@ -716,7 +792,7 @@ mod tests {
 
     #[test]
     fn the_key_and_the_call_begin_the_same_kind_of_save() {
-        let test = test(STOP_LIMIT);
+        let test = test(LIMITS);
         let binding = |id: &str| ClipSaveParams {
             binding_id: Some(id.to_owned()),
             qpc: Some(1),
@@ -752,6 +828,65 @@ mod tests {
         assert_eq!(status.buffer.bytes, 3);
     }
 
+    /// As `kairo-cli` and the interface see the engine: over the real pipe.
+    #[test]
+    fn every_call_comes_over_the_pipe() {
+        let folder = Folder::new();
+        let (recorder, news) = MadeUp::new(Some(Duration::from_millis(100)));
+        let pipeline: Arc<MadeUp> = Arc::clone(&recorder);
+        let control = Control::new(pipeline, folder.log());
+        let name = format!("kairo-engine-pipe-{}", std::process::id());
+        let address = if cfg!(windows) {
+            format!(r"\\.\pipe\{name}")
+        } else {
+            std::env::temp_dir().join(name).display().to_string()
+        };
+        let engine = EngineInfo {
+            name: "kairo-engine".to_owned(),
+            version: "0.1.0".to_owned(),
+            pid: std::process::id(),
+            started_at: "2026-12-26T00:00:00Z".to_owned(),
+        };
+        let server = Server::start(&address, engine, Arc::clone(&control) as _).unwrap();
+        pass_on(&control, news, Box::new(server));
+        let hello = HelloParams {
+            protocol: PROTOCOL,
+            client: None,
+            topics: None,
+        };
+        let mut client = Client::connect(&address, &hello, LIMIT).unwrap();
+        let save = |seconds| ClipSaveParams {
+            length_s: Some(seconds),
+            ..ClipSaveParams::default()
+        };
+        let saved = |job: JobRef| Ok(Some(Notification::ClipSaved(clip(&job.job_id))));
+
+        let job = client.call(&save(45), LIMIT).unwrap();
+        assert_eq!(client.news(LIMIT), saved(job));
+        let refused = client.call(&save(0), LIMIT);
+        assert!(matches!(refused, Err(CallError::Refused(error)) if error.code == INVALID_PARAMS));
+        let status = client.call(&StatusParams {}, LIMIT).unwrap();
+        assert_eq!(status, control.status());
+
+        // The engine ends with a save to finish, and the client still hears of that.
+        let last = client.call(&save(300), LIMIT).unwrap();
+        client.call(&ShutdownParams::default(), LIMIT).unwrap();
+        assert_eq!(client.news(LIMIT), saved(last));
+        assert_eq!(client.news(LIMIT), Err(CallError::Closed));
+        let asked = recorder.asked();
+        let [Asked::Save(_, 45, _), Asked::Save(_, 300, _), Asked::Stop] = asked[..] else {
+            panic!("{asked:?}");
+        };
+        let began = Instant::now();
+        while !control.has_ended() {
+            assert!(began.elapsed() < LIMIT);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(control.ending(), Some(End::Asked));
+        let gone = Client::open(&address, LIMIT);
+        assert!(matches!(gone, Err(CallError::NotRunning)));
+    }
+
     /// Every order of lock, session, screens and sleep, five in a row, each said once or twice.
     #[test]
     fn the_recorder_hears_of_each_hold_once() {
@@ -761,7 +896,7 @@ mod tests {
             Change::ScreensOn,
             Change::Asleep,
         ];
-        let test = test(STOP_LIMIT);
+        let test = test(LIMITS);
         let holds = |why| {
             let asked = test.recorder.asked().into_iter();
             asked
@@ -800,7 +935,7 @@ mod tests {
 
     #[test]
     fn each_save_ends_once_for_the_clients() {
-        let test = test(STOP_LIMIT);
+        let test = test(LIMITS);
         let jobs = [test.save(), test.save(), test.save()];
         let news = &test.recorder.news;
         let buffer = BufferStatus {
@@ -839,7 +974,7 @@ mod tests {
 
     #[test]
     fn an_engine_that_ends_begins_no_save_and_ends_once() {
-        let test = test(STOP_LIMIT);
+        let test = test(LIMITS);
         let job = test.save();
         test.control.shutdown();
         test.control.end(End::Windows);
@@ -859,9 +994,104 @@ mod tests {
         assert!(matches!(asked[..], [Asked::Save(..), Asked::Stop]));
     }
 
+    /// Looks at the clock `apart` after the last look: does the engine's end take too long? Nobody
+    /// else may look meanwhile.
+    fn look(control: &Control, apart: Duration) -> bool {
+        if let Some(ending) = &mut control.state().ending {
+            ending.looked -= apart;
+        }
+        control.is_late(Duration::ZERO)
+    }
+
+    /// How many such looks it is until then.
+    fn looks(control: &Control, apart: Duration) -> usize {
+        assert!(!look(control, Duration::ZERO));
+        (1..1_000).find(|_| look(control, apart)).unwrap()
+    }
+
     #[test]
-    fn a_recorder_that_never_stops_is_given_up() {
-        let test = test(Duration::from_millis(100));
+    fn each_save_has_its_own_time_at_the_end() {
+        const SECOND: Duration = Duration::from_secs(1);
+        let folder = Folder::new();
+        let begin = |saves: usize| {
+            let (recorder, _) = MadeUp::new(None);
+            let control = Control::with_limits(recorder, folder.log(), LIMITS);
+            let save = |_| control.begin(300, None, By::Call).unwrap().job_id;
+            let jobs: Vec<String> = (0..saves).map(save).collect();
+            (control, jobs)
+        };
+        let (control, jobs) = begin(2);
+        control.shutdown();
+        for job in &jobs {
+            assert_eq!(looks(&control, SECOND), 620);
+            assert!(control.over(job).is_some());
+        }
+        // Then the recorder has its 15 s, also if the PC sleeps for a minute before each look.
+        assert_eq!(looks(&control, 60 * SECOND), 15);
+
+        // Windows' end leaves 15 s for everything from then on, whatever ends meanwhile.
+        let (control, jobs) = begin(2);
+        control.shutdown();
+        assert_eq!(looks(&control, SECOND), 620);
+        control.end(End::Windows);
+        assert!((0..8).all(|_| !look(&control, SECOND)));
+        control.over(&jobs[0]);
+        control.end(End::Windows);
+        assert_eq!(looks(&control, SECOND), 7);
+        assert_eq!(control.ending(), Some(End::Asked));
+    }
+
+    /// Five minutes of footage can take a slow disk longer than the recorder may take to stop.
+    #[test]
+    fn a_save_is_waited_for_unless_windows_ends() {
+        let limits = Limits {
+            stop: SHORT,
+            ..LIMITS
+        };
+        // The news' thread has looked at the clock by then.
+        let long = || thread::sleep(LOOK + 2 * SHORT);
+        let time_is_up = |test: &Test| {
+            let events = test.folder.events(test.control.log());
+            events.contains(&Event::TimeUp)
+        };
+        let asked = test(limits);
+        let jobs = [asked.save(), asked.save()];
+        asked.control.shutdown();
+        for job in &jobs {
+            long();
+            assert!(!time_is_up(&asked));
+            asked.recorder.news.send(News::Saved(clip(job))).unwrap();
+        }
+        // The recorder never says that it has stopped.
+        let saved = jobs.map(|job| Notification::ClipSaved(clip(&job)));
+        assert_eq!(asked.heard(), saved);
+        asked.wait_for_the_end();
+        assert!(time_is_up(&asked));
+
+        for first in [End::Windows, End::Asked] {
+            let test = test(limits);
+            let job = test.save();
+            test.control.end(first);
+            if first == End::Asked {
+                long();
+                assert!(!time_is_up(&test));
+                test.control.end(End::Windows);
+            }
+            let heard = test.heard();
+            assert!(matches!(&heard[..], [Notification::ClipFailed(left)] if left.job_id == job));
+            test.wait_for_the_end();
+            assert!(time_is_up(&test));
+            assert_eq!(test.control.ending(), Some(first));
+        }
+    }
+
+    /// The recorder promises an end for each save. With a bug in it, the engine still ends.
+    #[test]
+    fn a_save_without_an_end_is_given_up() {
+        let test = test(Limits {
+            save: SHORT,
+            ..LIMITS
+        });
         let job = test.save();
         test.control.end(End::Pipe);
         let heard = test.heard();
@@ -884,7 +1114,11 @@ mod tests {
         let folder = Folder::new();
         let (recorder, news) = MadeUp::new(Some(Duration::ZERO));
         let log = folder.log();
-        let control = Arc::new(Control::with_limit(recorder, log, Duration::ZERO));
+        let limits = Limits {
+            stop: Duration::ZERO,
+            ..LIMITS
+        };
+        let control = Arc::new(Control::with_limits(recorder, log, limits));
         pass_on(&control, news, Box::new(Hangs));
         let began = Instant::now();
         control.shutdown();
@@ -897,14 +1131,14 @@ mod tests {
 
     #[test]
     fn the_engine_ends_with_the_recorder_and_the_news() {
-        let stops = test(STOP_LIMIT);
+        let stops = test(LIMITS);
         stops.recorder.news.send(News::Stopped).unwrap();
         stops.wait_for_the_end();
         assert_eq!(stops.control.ending(), Some(End::Recorder));
         assert_eq!(End::Recorder.code(), exit::FAILED);
 
         // The clients are gone, so telling them panics, and the news' thread with it.
-        let mut panics = test(STOP_LIMIT);
+        let mut panics = test(LIMITS);
         panics.heard = mpsc::channel().1;
         let job = panics.save();
         panics.recorder.news.send(News::Saved(clip(&job))).unwrap();
@@ -914,7 +1148,7 @@ mod tests {
 
     #[test]
     fn no_text_from_outside_gets_into_the_log() {
-        let test = test(STOP_LIMIT);
+        let test = test(LIMITS);
         let news = &test.recorder.news;
         let unknown = ClipSaveParams {
             binding_id: Some(PRIVATE.to_owned()),
