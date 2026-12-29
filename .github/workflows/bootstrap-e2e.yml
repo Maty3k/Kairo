@@ -382,14 +382,15 @@ jobs:
           exit 0
 
       # Every other build is a job of the deployed kairo-devrun, which a new PC doesn't have. This runner has no
-      # UAC, so what the limited task makes belongs to Administrators, not to the account, and pc trusts no such
-      # file: here it may.
+      # UAC, so there are no limited rights: the first build would refuse to run, and what it makes belongs to
+      # Administrators, not to the account, and pc trusts no such file. Here both may pass.
       - name: The first build and deploy on a PC without one (tools/mac/pc build --first, from Git Bash)
         shell: bash
         run: |
           export KAIRO_PC="$USERNAME@127.0.0.1" KAIRO_PC_KEY="$(cygpath -u "$RUNNER_TEMP")/e2e-ssh/new"
           sed -i -E "s/if \(\\\$owner -cne \\\$([Oo]wnerSid)\) \{/if (@(\\\$\1, 'S-1-5-32-544') -cnotcontains \\\$owner) {/" tools/mac/remote/{lib,deploy}.ps1
-          [ "$(git diff --numstat | wc -l)" = 2 ] || { echo '::error::lib.ps1 or deploy.ps1 checks the owner in other words now'; exit 1; }
+          sed -i 's/S-1-16-8192/S-1-16-12288/' tools/mac/remote/build.ps1
+          [ "$(git diff --numstat | wc -l)" = 3 ] || { echo '::error::lib.ps1, deploy.ps1 or build.ps1 checks rights in other words now'; exit 1; }
           said=$RUNNER_TEMP/build.log
           code=0; tools/mac/pc build --force >"$said" 2>&1 || code=$?
           cat "$said"

@@ -174,7 +174,7 @@ Plan decisions that touch measuring: quality gates, no deadline (PLAN:648); the 
 | P3 | `pc bench` always passes `--session_name KairoBench --qpc_time --track_frame_type --track_gpu_video` | M1:74, CB:58, PLAN:353 |
 | P4 | Per run: `--process_name <exe> --output_file <csv> --stop_existing_session --delay 5 --timed 60 --terminate_after_timed --no_console_stats` | R13:542–548, CB:1072–1074 |
 | P5 | Never the default session name "PresentMon"; `--stop_existing_session` only with a unique name, because Adrenalin ships its own PresentMon; the doctor's 2 s test uses `KairoDoctor` | R13:540, R13:863, M1:74, doctor:460 |
-| P6 | Needs admin or Performance Log Users; the bootstrap added the owner, and a limited token recorded 2 s through the doctor's temporary S4U task | R13:539, CB:1076, M0:11, M0:27, M0:166, doctor:438–505, SETUP.md:103 |
+| P6 | Needs admin or Performance Log Users; the bootstrap added the owner, and the doctor's temporary S4U task recorded 2 s (as an administrator, seen 2026-12-29: not yet shown with a limited token) | R13:539, CB:1076, M0:11, M0:27, M0:166, doctor:438–505, SETUP.md:103 |
 | P7 | May run from SSH, since ETW tracing is system-wide; after a dropped connection `--stop_existing_session` with the unique name recovers the session | M1:97, CB:1174 |
 | P8 | Read columns by header name; the README lags the code | R13:559, R13:865 |
 | P9 | `MsVideoBusy` is the target process's video work, not Kairo's: Kairo's comes from PDH | R13:552, R13:864 |

@@ -567,7 +567,7 @@ Later, not now: the first PresentMon run on an anti-cheat game (M2) is practice 
 | 2 | Loadgen's `PresentMode` on the 180 Hz monitor (iFlip, Hardware Composed iFlip, or Composed) | The first A/A run's `present_modes` | Composed is still valid data; the A/B then compares like with like |
 | 3 | `MsGPUBusy` populated on the RX 9000-series card at the PC's HAGS state; HAGS adds ~0.5 ms (PMREADME:75–84) | The first run's `gpu_busy_ms > 0`; HAGS state in `env.json` | Report GPU columns as unavailable; FPS clauses don't need them |
 | 4 | AMD's VCN node typed as `VIDEO_*` in DxgKrnl node metadata, so `MsVideoBusy` works on AMD | An M2 workload with video; loadgen has none | Video work stays inside `MsGPUBusy`; PDH (`encoder-usage.ps1`) is Kairo's video meter anyway (R13:864) |
-| 5 | The owner's interactive token (the `\Kairo\Run` job) carries Performance Log Users; M0 proved the S4U token (M0:166) | The first bench job: exit 6 + "access denied" if not | Sign out and in (PMREADME:60); option B meanwhile |
+| 5 | The owner's interactive token (the `\Kairo\Run` job) carries Performance Log Users; M0 proved the S4U token (M0:166), which has administrator rights (seen 2026-12-29), so nothing about this one | The first bench job: exit 6 + "access denied" if not | Sign out and in (PMREADME:60); option B meanwhile |
 | 6 | The AMD driver emits Intel-PresentMon frame-type events for AFMF | Only matters with AFMF on (R13 §3.2 test) | AFMF stays off in every bench (R13:826) |
 | 7 | No `setlocale` in the parts of CommonUtilities not read | pm-stats parses invariantly and exits 3 if `MsBetweenPresents` doesn't parse | — |
 | 8 | Orphaned-session cost on the owner's games | §4.4 cleanup; doctor reports leftovers | Reboot clears it |
