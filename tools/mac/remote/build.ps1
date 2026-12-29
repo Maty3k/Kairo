@@ -14,7 +14,7 @@
 # so a build that never finishes can't leave the last success in place. This session writes and
 # deletes nothing in logs, state or build (lib.ps1).
 # With --first (a new or wiped PC, which has no kairo-devrun yet): kairo-devrun alone, through a task that
-# exists only for this one build, with the same limited token; see Invoke-FirstBuild.
+# exists only for this one build, in the owner's session and with the same limited token; see Invoke-FirstBuild.
 # Exit code: 0 built, 1 failed (a time-out included), 3 stopped because the owner became active.
 
 Assert-PcIdle 'build'
@@ -107,6 +107,7 @@ function Assert-CargoConfig {
 # Builds run as kairo-devrun jobs, so they need a deployed kairo-devrun. A new or wiped PC has none: there
 # "pc build --first" builds kairo-devrun alone, once, through a task of its own (Invoke-FirstBuild below).
 $first = ($Pc['First'] -eq $true)
+$elevatedExit = 77      # how the first build's task ends if Windows gave it administrator rights
 $hasDevrun = [IO.File]::Exists((Join-Path $Kairo.Current 'kairo-devrun.exe'))
 if ($first -and $hasDevrun) {
     Fail 'a kairo-devrun is deployed, so builds run as its jobs: run tools/mac/pc build without --first'
@@ -162,7 +163,7 @@ $what = $commit
 if (-not $what) { $what = '(no commit)' }
 if ($dirty) { $what += ' with uncommitted changes on the PC' }
 if ($first) {
-    Say ('building kairo-devrun of ' + $what + ' as ' + $id + ' through the temporary task \Kairo\FirstBuild, as the owner: cargo ' + ($cargoArgs -join ' '))
+    Say ('building kairo-devrun of ' + $what + ' as ' + $id + ' through the temporary task \Kairo\FirstBuild, in a window in the owner''s session: cargo ' + ($cargoArgs -join ' '))
 } else {
     Say ('building ' + $what + ' as job ' + $id + ' in the owner''s session: cargo ' + ($cargoArgs -join ' '))
 }
@@ -197,10 +198,13 @@ function Write-BuildRecord($Id, $Fields) {
 
 function Invoke-FirstBuild([int]$MaxSeconds) {
     # kairo-devrun runs every job, so without one nothing runs a job. This build gets a task that exists only for
-    # it, like the doctor's PresentMon test: the owner's account with its limited token, never this session's (S4U:
-    # no window, and it also works while the owner is signed out), below-normal priority, ended after $MaxSeconds
-    # even if this session is gone. It doesn't stop for the owner's input or a game, since kairo-devrun is what
-    # sees them. That is why it builds kairo-devrun alone and needs the owner's OK.
+    # it, and that starts as \Kairo\Run does: in the session the owner is signed in to, with its limited token.
+    # A task that needs no sign-in (S4U) would show no window, but it has administrator rights even when it asks
+    # for the limited ones (seen on the owner's PC on 2026-12-29; GitHub's machines have no UAC and can't show
+    # it). So the task looks at its own rights first, and as an administrator it builds nothing.
+    # Below-normal priority, ended after $MaxSeconds even if this session is gone, or when the owner closes its
+    # window. It doesn't stop for their input or a game, since kairo-devrun is what sees them. That is why it
+    # builds kairo-devrun alone and needs the owner's OK.
     $name = 'FirstBuild'
     $running = 4                            # TASK_STATE_RUNNING
     $unfinished = @(0x41301, 0x41303)       # SCHED_S_TASK_RUNNING, SCHED_S_TASK_HAS_NOT_RUN
@@ -215,7 +219,7 @@ function Invoke-FirstBuild([int]$MaxSeconds) {
     $definition = $service.NewTask(0)
     $definition.RegistrationInfo.Description = 'Kairo dev: the first build on a PC without one (deleted right after).'
     $definition.Principal.UserId = $me
-    $definition.Principal.LogonType = 2     # TASK_LOGON_S4U
+    $definition.Principal.LogonType = 3     # TASK_LOGON_INTERACTIVE_TOKEN
     $definition.Principal.RunLevel = 0      # TASK_RUNLEVEL_LUA: the limited token
     $definition.Settings.Priority = 7       # below normal
     $definition.Settings.ExecutionTimeLimit = 'PT' + [int]($MaxSeconds / 60) + 'M'
@@ -223,23 +227,35 @@ function Invoke-FirstBuild([int]$MaxSeconds) {
     $definition.Settings.DisallowStartIfOnBatteries = $false
     $definition.Settings.StopIfGoingOnBatteries = $false
     $action = $definition.Actions.Create(0) # TASK_ACTION_EXEC
-    $action.Path = Join-Path $env:SystemRoot 'System32\cmd.exe'
-    # The task's result is cmd's exit code, which is cargo's. With /s cmd takes off only the outer quotes. The
-    # owner's cmd writes the logs: this session writes nothing there.
-    $action.Arguments = '/d /s /c ""' + $cargo + '" ' + ($cargoArgs -join ' ') + ' >' + $run.OutFile + ' 2>' + $run.ErrFile + '"'
+    $system = Join-Path $env:SystemRoot 'System32'
+    $action.Path = Join-Path $system 'cmd.exe'
+    # The task's result is cmd's exit code: cargo's, or $elevatedExit without the integrity level "medium", which
+    # is what the limited token has. With /s cmd takes off only the outer quotes. The owner's cmd writes the logs
+    # and clears what an earlier try left, which may belong to someone else: this session changes nothing there.
+    $action.Arguments = '/d /s /c "title Kairo: the first build' +
+        '& echo Kairo is building its helper program. That takes about a minute, and this window closes by itself.' +
+        '& (' + $system + '\whoami.exe /groups | ' + $system + '\findstr.exe /c:S-1-16-8192 >nul || exit ' + $elevatedExit + ')' +
+        '& rd /s /q ' + $targetDir + ' 2>nul' +
+        '& "' + $cargo + '" ' + ($cargoArgs -join ' ') + ' >' + $run.OutFile + ' 2>' + $run.ErrFile + '"'
     $action.WorkingDirectory = $repo
 
-    $task = $folder.RegisterTaskDefinition($name, $definition, 6, $me, $null, 2) # TASK_CREATE_OR_UPDATE, TASK_LOGON_S4U
+    $task = $folder.RegisterTaskDefinition($name, $definition, 6, $me, $null, 3) # TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN
     try {
         $run.Started = [DateTime]::UtcNow
         $null = $task.Run($null)
         $nextNote = 60
+        $idle = 0
         while ($true) {
             Start-Sleep -Milliseconds 500
             Stop-CompilerHelper $run.Started
             $now = $folder.GetTask($name)
-            if (([int]$now.State -ne $running) -and ($unfinished -notcontains [int]$now.LastTaskResult)) {
+            if ([int]$now.State -eq $running) {
+                $idle = 0
+            } elseif ($unfinished -notcontains [int]$now.LastTaskResult) {
                 return [ordered]@{ exit_code = [int]$now.LastTaskResult; aborted = $false; reason = 'exited' }
+            } else {
+                $idle += 1                      # 20 s of this: nobody is signed in, so Windows doesn't start it
+                if ($idle -ge 40) { return [ordered]@{ exit_code = $null; aborted = $true; reason = 'not started' } }
             }
             $elapsed = ([DateTime]::UtcNow - $run.Started).TotalSeconds
             if ($elapsed -ge $MaxSeconds) {
@@ -349,6 +365,9 @@ if ($stoppedFor -or ($aborted -and (@('input', 'game', 'fullscreen', 'blind') -c
     Show-Tail $run.ErrFile 10 -Since $run.Started
     Exit-Pc 3
 }
+if ($first -and ($reason -ceq 'not started')) {
+    Fail 'the temporary task did not start: Windows runs it only while the owner is signed in'
+}
 if ($aborted) {
     $by = 'kairo-devrun'
     if ($first) { $by = 'this session' }
@@ -356,6 +375,9 @@ if ($aborted) {
     Show-Tail $run.OutFile $tail -Since $run.Started
     Show-Tail $run.ErrFile $tail -Since $run.Started
     Exit-Pc 1
+}
+if ($first -and ($exitCode -eq $elevatedExit)) {
+    Fail 'Windows gave the temporary task administrator rights, so it built nothing (is User Account Control off?)'
 }
 if ($first -and ($exitCode -ne 0) -and -not [IO.File]::Exists($run.ErrFile)) {
     Fail ('the temporary task did not get as far as cargo (its result: 0x' + ([int]$exitCode).ToString('X8') + ')')
