@@ -72,6 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kairo-engine`'s video loop, from captured pictures to packets: one for every tick, with the newest picture that had come by then; an encoder on its own thread that never holds the capture up and is left behind when it hangs; holds and hours of sleep as a hole, not as a repeated picture; HDR by the monitor's brightness; a message for each way to end; and counters for the status (#84).
 - `kairo-engine --probe`, and the job `engine-probe` for it: one JSON report on what this PC's graphics card and its encoders do in Kairo's own code, with a ten-second clip that `kairo-verify` judges. A driver that hangs or crashes costs one step and not the report (#85).
 - `kairo-engine`'s replay buffer and saver: the last minutes of packets behind a lock that is held for a few milliseconds at most, and from a press of the key to a flushed and checked MP4 with its name; one answer for each save, whatever happens, with the reason for a clip that is shorter; and no whole clip is ever deleted: one that a crash or another program kept from its name gets it at the next start, and one that doesn't pass its check twice stays, marked as damaged (#88).
+- `pc harness engine --microphone-agreed`, M3's gate on the PC: the testbed, `kairo-engine` on its window, up to 20 saves through `kairo-cli`, and `kairo-verify --gate m3`'s word on each clip. All 20 clips have to pass, 19 have to be ready less than 1 s after the press, and the engine has to end well. What the testbed, a locked PC or a muted microphone spoiled isn't judged. The microphone is in every clip, so each is deleted once it is judged and none leaves the PC. `pc cli` learns `status`, `save` and `shutdown` (#78).
+- `kairo-engine.exe` records: it finds the window that fills the screen, keeps the last minutes of its picture and sound, saves a clip when asked, and can still save a match for a minute after its window has closed; holds, sleep, a closed window, a broken capture, a lost card and a failed encoder each have a rule, the engine's end waits for a clip that is being written, and the log says what happened (#93).
+- `pc run record`, the recorder in a game of the owner's: hidden, an hour at most, and neither their input nor the game stops it (#94).
 
 ### Changed
 
@@ -103,5 +106,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kairo-verify` expects white in a clip from an HDR monitor whose SDR white is set above the monitor's peak; it wanted a light grey there (#81).
 - AMF's option list has `-rc_init_occupancy`: at peaks above 44.7 Mbps, FFmpeg gave AMD's driver a negative start for its rate buffer (#73).
 - `kairo-devrun` gives a job's result after 10 s even if its program is stuck in a driver and can't be ended (#87).
+- After a pause of an hour or more, such as a PC locked over lunch, Windows' encoder gave the picture 1.3 Mbit a second instead of 16.3 until the engine was started again. It now gets a time that only counts the pictures (#91).
 
 [Unreleased]: https://github.com/Maty3k/Kairo/commits/main
