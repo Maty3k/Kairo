@@ -260,6 +260,17 @@ mod tests {
         }
     }
 
+    /// `pc run record`, for the owner's own try in a game.
+    #[test]
+    fn the_owner_s_try_records_what_is_in_front_and_nothing_they_do_stops_it() {
+        let job = include_str!("../../../tools/mac/jobs/record.json");
+        let job = kairo_core::job::parse_job(job.as_bytes()).unwrap();
+        assert_eq!(job.id, "record");
+        assert_eq!(job.cmd[0], r"C:\kairo\bin\current\kairo-engine.exe");
+        assert_eq!(parse(&job.cmd[1..]), parse(&[]));
+        assert!(!job.abort_on_input && job.game_stops_off_owner_present);
+    }
+
     /// A refused command line says how to use the program and repeats no value: one can hold a
     /// folder.
     #[test]

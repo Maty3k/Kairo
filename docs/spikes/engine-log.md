@@ -12,6 +12,8 @@ The exit rule's public log ([M1, "The exit-rule clock"](../milestones/M1.md#the-
 |---|---|---|---|---|---|---|
 | 2026-12-25 | Before the first commit, and excluded in any case: the PC was unavailable | About 1 hour | No | `kairo-capture` and `kairo-wgc-probe`, tested on GitHub's Windows runner | 0 | None |
 | 2026-12-26 | Excluded: the PC was unavailable | About 7 hours, most of them by several helpers side by side | No | After midnight `kairo-capture` was merged (#53). From noon on, M3's parts were written and tested on GitHub's Windows machine: the crates and what they ask of each other (#67), what to record (#70), a made-up game for the tests (#71), the sound's encoder and the MP4 file (#72), the picture's encoder (#73) and a stand-in for AMD's driver to test it with (#86), the picture's conversion (#74) with HDR (#80), the pipe and `kairo-cli` (#75), the game's sound and the microphone (#76), the keys, the lock and the log (#77), the sound loop (#82), the video loop (#84), a clip from all of these that passes M3's gate (#83), the replay buffer and the saver (#88), and `kairo-engine --probe` (#85) | 0 | None |
+| 2026-12-27 | Excluded: the PC was unavailable | About 2 hours, after midnight | No | The recorder, put together from its parts, got its last fixes and tests (#93) | 0 | None |
+| 2026-12-29 | Excluded: the PC was unavailable | About 1 hour | No | #93 was tested once more with the real program, and merged | 0 | None |
 
 A loop signal is the same compile, borrow or COM error class unresolved after 3 attempts, or an `unsafe` crash unresolved after 1 day.
 
