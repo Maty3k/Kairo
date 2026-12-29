@@ -269,6 +269,8 @@ mod tests {
         assert_eq!(job.cmd[0], r"C:\kairo\bin\current\kairo-engine.exe");
         assert_eq!(parse(&job.cmd[1..]), parse(&[]));
         assert!(!job.abort_on_input && job.game_stops_off_owner_present);
+        // An evening without a second start: the Mac that would give it may be asleep by then.
+        assert_eq!(job.max_seconds, 6 * 3_600);
     }
 
     /// A refused command line says how to use the program and repeats no value: one can hold a
